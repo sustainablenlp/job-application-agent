@@ -1,6 +1,6 @@
 # job-application-agent
 
-One-click job application with this agent to free yourself from repetitive form filling and uploads.
+A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI displays help.
 
 > **Status:** Planning / proposed architecture. Features described below are not yet implemented.
 
@@ -339,3 +339,18 @@ Start with explicit acceptance tests on representative Greenhouse pages, then ex
 ## Recommendation
 
 **Build the smallest reliable version first:** local Python + Playwright + Pydantic AI + SQLite, with one application at a time and approval before submission. Add LangGraph, MCP, remote browsers, or DSPy only when the corresponding need emerges.
+
+## Local development
+
+Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To use another installed interpreter, pass `PYTHON`, for example `make PYTHON=python3.13 tests`.
+
+| Command | What it does |
+| --- | --- |
+| `make venv` | Creates the local `.venv/` if needed. Git ignores this directory. |
+| `make resolve-requirements` | Creates the environment if needed and installs from `requirements.txt`. |
+| `make tests` or `make` | Sets up the environment and runs the test suite. |
+| `make run` | Sets up the environment and launches `python -m job_application_agent`. |
+
+Set `VENV` to use a different environment directory. Use a fresh directory when switching interpreters.
+
+GitHub Actions runs `make tests` with Python 3.12 on branch pushes and pull requests.
