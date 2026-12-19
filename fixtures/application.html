@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Job agent test fixture</title></head>
+<body>
+  <h1>JOB AGENT TEST FIXTURE</h1>
+  <p>Inert browser automation test. No data is submitted or stored.</p>
+  <fieldset>
+    <legend>Applicant information</legend>
+    <p><label>First name <input required name="first_name"></label></p>
+    <p><label>Last name <input required name="last_name"></label></p>
+    <p><label>Email <input type="email" required name="email"></label></p>
+    <p><label>LinkedIn URL <input type="url" name="linkedin_url"></label></p>
+    <p><label>Website <input type="url" name="website_url"></label></p>
+    <p><label>Resume <input type="file" name="resume" accept=".txt,.pdf"></label></p>
+    <p><label>Describe your experience <textarea name="experience"></textarea></label></p>
+    <p><label>Will you need visa sponsorship?
+      <select name="sponsorship" required>
+        <option value="">Please select</option><option>Yes</option><option>No</option>
+      </select>
+    </label></p>
+    <button type="button" disabled>Submit (disabled)</button>
+  </fieldset>
+</body>
+</html>

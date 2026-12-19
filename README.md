@@ -1,8 +1,55 @@
 # job-application-agent
 
-A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI displays help.
+A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI includes a managed-browser proof of concept.
 
-> **Status:** Planning / proposed architecture. Features described below are not yet implemented.
+> **Status:** Managed OpenAI Agents API browser spike. The original custom-harness architecture below remains a fallback proposal, not an implemented system.
+
+## Managed-first experiment (current priority)
+
+Start with OpenAI's hosted Agents API and computer-use browser, rather than deploying our own Python worker or implementing an agent loop. GitHub remains the source of truth; a local CLI starts and observes remote sessions. The managed runtime handles agent execution and browser provisioning.
+
+The first spike has two commands:
+
+- **Inspect:** open a public application URL, enumerate fields and propose mappings without entering real personal information.
+- **Demo:** on an inert fixture that you control, try filling synthetic data and selecting a synthetic resume. The included fixture has no form submission mechanism.
+
+Neither command offers any submission or follow-up task API. Origin access requires an explicit interactive approval; authentication is cancelled, network access is restricted to the target hostname, and each run creates a separate session. Browser actions on the allowed origin are still model-controlled: the no-write/stop rules are prompt-level constraints, not a guaranteed per-action enforcement mechanism. Do not test on production forms with real applicant data before adding stronger execution controls.
+
+### Run locally (Make convention)
+
+Use an OpenAI Platform API key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions and a project with access to the Agents API beta. Export it in your terminal (do not commit it). The default model is `gpt-6-astra`; set `OPENAI_AGENT_MODEL` to another supported managed-agent model if needed.
+
+```sh
+make tests
+make run
+export OPENAI_API_KEY="your-key"
+make inspect JOB_URL="https://jobs.example.com/apply"
+```
+
+The example URL is a placeholder: replace it with an authorized public form. To save the last available screenshot, create a local ignored `outputs/` directory and pass `ARGS='--screenshot outputs/review.jpg'` to either `make inspect` or `make demo`. Images are private and not overwritten. The CLI displays the session ID, browser activity status and report; it deletes sessions after terminal outcomes. In case of interruption, it attempts cancellation without automatically repeating the task. After confirming that the turn is finished or cancelled, use `make cleanup SESSION_ID=sess_...`. Sessions also have a 30-minute inactivity retention setting.
+
+To examine the fixture locally, run `make serve-fixture` and open `http://127.0.0.1:8000/application.html`. To test with the **hosted** browser, publish only `fixtures/application.html` on an HTTPS test host you control (the remote browser cannot reach localhost), then run:
+
+```sh
+make demo JOB_URL="https://your-test-host.example/application.html"
+```
+
+Type TEST to confirm the inert test site, then explicitly approve access to the origin. The task uses a fixed synthetic profile and an inline test resume; it leaves sensitive questions unanswered. File selection from the hosted workspace and browser screenshots must be verified live (the browser may not support file selection); do not assume a reported result means a form was filled.
+
+### Exit criteria before using real applicant data
+
+- [ ] Run the managed spike against the inert fixture and verify actual field accuracy and resume selection.
+- [ ] Validate latency, model/hosting cost, and behavior on representative authorized ATS forms.
+- [ ] Validate auth handoff, dynamic forms and a trustworthy human approval / action-level restriction mechanism.
+- [ ] Decide whether to keep the hosted browser, use restricted Playwright tools via MCP, or fall back to a self-hosted Pydantic AI harness.
+
+LangSmith remains an optional observability/evaluation backend. Instrument application-side operations with OpenTelemetry later, but managed runtime internals may not be exportable. Do not forward raw application data, screenshots or session events to telemetry.
+
+References: [Agents API overview](https://developers.openai.com/api/docs/guides/agents-api/overview), [hosted browser](https://developers.openai.com/api/docs/guides/agents-api/tools/computer-use), [sessions](https://developers.openai.com/api/docs/guides/agents-api/sessions), [files](https://developers.openai.com/api/docs/guides/agents-api/environments/files).
+
+---
+
+## Original fallback plan: custom harness
 
 ## Project goals
 
@@ -46,7 +93,7 @@ The LLM should select *what* to fill and with *which* approved information. Play
 | Workflow orchestration | Native Python initially | Manage the application lifecycle |
 | Data validation | Pydantic | Typed profile, form fields, and action plans |
 | Persistence | SQLite | Approved answers, history, reusable mappings |
-| Observability | Pydantic Logfire | Trace decisions, failures, and latency |
+| Observability | LangSmith (via OpenTelemetry) | Trace decisions, failures, and latency; evaluate on sanitized data |
 | LLM provider | OpenAI or Anthropic | Semantic mapping and tailored answers |
 | Tool interface (optional) | MCP | Expose browser/application capabilities to other agents |
 
@@ -287,7 +334,7 @@ job-application-agent/
 - [ ] Evaluate LangGraph or Pydantic Graph for resumable workflows.
 - [ ] Add checkpointing, controlled retries, and recovery.
 - [ ] Support optional application queues.
-- [ ] Instrument traces with Logfire while redacting applicant information.
+- [ ] Instrument application-side traces with OpenTelemetry and LangSmith while redacting applicant information.
 - [ ] Add performance and reliability dashboards.
 
 **Exit criterion:** Interrupted or failed applications can be safely resumed without unintended duplicate submissions.
@@ -338,7 +385,7 @@ Start with explicit acceptance tests on representative Greenhouse pages, then ex
 
 ## Recommendation
 
-**Build the smallest reliable version first:** local Python + Playwright + Pydantic AI + SQLite, with one application at a time and approval before submission. Add LangGraph, MCP, remote browsers, or DSPy only when the corresponding need emerges.
+**Managed-first:** validate the hosted browser spike before building a custom harness. If it does not meet reliability or approval requirements, start with local Python + Playwright + Pydantic AI + SQLite. Add LangGraph, MCP, or DSPy only when the corresponding need emerges.
 
 ## Local development
 
@@ -349,7 +396,11 @@ Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To
 | `make venv` | Creates the local `.venv/` if needed. Git ignores this directory. |
 | `make resolve-requirements` | Creates the environment if needed and installs from `requirements.txt`. |
 | `make tests` or `make` | Sets up the environment and runs the test suite. |
-| `make run` | Sets up the environment and launches `python -m job_application_agent`. |
+| `make run` | Sets up the environment and launches the CLI. Use `ARGS='--help'` or other CLI arguments. |
+| `make inspect JOB_URL=...` | Start an inspection-only managed browser session. |
+| `make demo JOB_URL=...` | Start a synthetic-data test on an inert fixture. |
+| `make cleanup SESSION_ID=...` | Delete a finished or cancelled managed session. |
+| `make serve-fixture` | Serve the inert fixture on localhost for manual review. |
 
 Set `VENV` to use a different environment directory. Use a fresh directory when switching interpreters.
 

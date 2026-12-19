@@ -3,3 +3,12 @@ __pycache__/
 *.egg-info/
 /build/
 /dist/
+/.env
+/.env.*
+!/.env.example
+/data/
+/outputs/
+*.jpg
+*.jpeg
+*.png
+*.pdf

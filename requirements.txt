@@ -1,1 +1,1 @@
-# The scaffold uses only the Python standard library.
+# The managed Agents API proof of concept uses the Python standard library.

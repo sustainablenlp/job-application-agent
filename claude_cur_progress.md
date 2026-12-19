@@ -19,3 +19,9 @@
 ## Thoughts and insights
 
 - The workstation's `python3` resolves to Python 3.7. Make defaults to `python3.12`, and contributors can override `PYTHON`.
+
+## Managed-first spike
+
+- Added a standard-library Agents API client, streamed turn handling, origin approval, cancellation and cleanup, and synthetic browser-test fixture.
+- Added Make targets for inspection, demo, cleanup and serving the local fixture; retained the same CI test target.
+- Next: run the live fixture experiment and validate actual browser upload support and action-level approval. LangSmith application telemetry is deferred.
