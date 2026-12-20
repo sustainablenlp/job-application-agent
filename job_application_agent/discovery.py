@@ -10,12 +10,13 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from job_application_agent.managed import ManagedError, validate_url
+from job_application_agent.ats_adapters import GENERIC, select_adapter
 
 MAX_FIELDS = 200
 
 # Evaluate only fixed discovery code; never use a model-generated selector or
 # inspect current input values, hidden inputs, cookies, storage, or page HTML.
-DISCOVER_FIELDS = r"""() => {
+DISCOVER_FIELDS = r"""(preferredAttributes) => {
     const clean = text => (text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
     const visible = el => {
         const style = getComputedStyle(el);
@@ -41,7 +42,7 @@ DISCOVER_FIELDS = r"""() => {
             el.closest('label')?.textContent || el.placeholder);
     };
     const locator = el => {
-        for (const attr of ['id', 'data-automation-id', 'name']) {
+        for (const attr of (preferredAttributes || ['id', 'data-automation-id', 'name'])) {
             const value = el.getAttribute(attr);
             if (!value || value.length > 200) continue;
             const selector = el.localName + '[' + attr + '="' + CSS.escape(value) + '"]';
@@ -125,6 +126,7 @@ class FormSchema:
     http_status: int | None = None
     human_handoff: bool = False
     notices: tuple[str, ...] = ()
+    ats: str = "generic"
 
     @property
     def snapshot_id(self) -> str:
@@ -139,11 +141,13 @@ def inspect_page(
     http_status: int | None = None, human_handoff: bool = False,
 ) -> FormSchema:
     """Snapshot a page already loaded by the caller; no interactive operations."""
-    raw = page.evaluate(DISCOVER_FIELDS)
+    adapter = select_adapter(url)
+    raw = (page.evaluate(DISCOVER_FIELDS, list(adapter.locator_attributes))
+           if adapter.locator_attributes != GENERIC.locator_attributes else page.evaluate(DISCOVER_FIELDS))
     issues = list(blockers)
     if raw["auth"] or raw["captcha"]:
         issues.append("Authentication or challenge detected; stopped without collecting fields.")
-        return FormSchema(url, (), tuple(issues), http_status, human_handoff, notices)
+        return FormSchema(url, (), tuple(issues), http_status, human_handoff, notices, adapter.name)
     if raw["frames"]:
         issues.append("Visible iframe(s) not inspected; main document only.")
     if raw["truncated"]:
@@ -166,7 +170,7 @@ def inspect_page(
             "No visible application fields found. Supply the public application form URL, "
             "or use --human-login to navigate and sign in yourself."
         )
-    return FormSchema(url, fields, tuple(issues), http_status, human_handoff, notices)
+    return FormSchema(url, fields, tuple(issues), http_status, human_handoff, notices, adapter.name)
 
 
 def allowed_request(method: str, request_url: str, host: str) -> bool:

@@ -97,3 +97,16 @@ class CommandLineTests(unittest.TestCase):
         ):
             self.assertEqual(main(), 1)
             client.assert_not_called()
+
+    def test_upload_receipt_config_forwarded(self):
+        from pathlib import Path
+        args = ["agent", "prepare-offline", "https://example.com/application",
+                "--resume", "resume.pdf", "--answers", "answers.json",
+                "--allow-post-path", "/api/upload", "--upload-receipt", "receipt.json"]
+        with (
+            patch("sys.argv", args),
+            patch("job_application_agent.__main__.AgentsClient"),
+            patch("job_application_agent.approved_executor.prepare_offline", return_value=True) as prepare,
+        ):
+            self.assertEqual(main(), 0)
+            self.assertEqual(prepare.call_args.kwargs["upload_receipt"], Path("receipt.json"))

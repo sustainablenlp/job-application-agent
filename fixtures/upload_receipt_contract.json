@@ -1,0 +1,7 @@
+{
+  "path": "/api/upload",
+  "id_keys": ["attachment", "id"],
+  "sha256_keys": ["attachment", "sha256"],
+  "status_keys": ["state"],
+  "accepted_status": "stored"
+}
