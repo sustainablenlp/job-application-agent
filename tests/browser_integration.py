@@ -182,20 +182,25 @@ class ApprovedOfflineIntegrationTests(unittest.TestCase):
                 page.set_content("""<label for="email">Email</label><input id="email" type="email">
                     <label for="work">Work authorization</label><select id="work">
                     <option>Choose</option><option>Yes</option></select>
-                    <label for="cv">Resume</label><input id="cv" type="file">""")
+                    <label for="cv">Resume</label><input id="cv" type="file">
+                    <fieldset><legend>Relocate</legend><label for="yes">Yes</label><input id="yes" name="relocate" type="radio"><label for="no">No</label><input id="no" name="relocate" type="radio"></fieldset>
+                    <label for="contact">Contact me</label><input id="contact" type="checkbox">""")
                 schema = inspect_page(page, page.url)
                 permitted = private_mappings(schema, {"email": ["test@example.invalid"]},
-                                             {"Work authorization": "Yes"})
-                self.assertEqual(len(permitted), 3)
+                                             {"Work authorization": "Yes", "Relocate": "No", "Contact me": "true"})
+                self.assertEqual(len(permitted), 5)
                 plan = parse_discovered_plan(json.dumps({"actions": [
-                    {"field": field.id, "action": permitted[field.id].action,
-                     "profile_key": permitted[field.id].profile_key}
+                    {"field": field.id, "action": permitted[field.id].action if field.id in permitted else "skip",
+                     "profile_key": permitted[field.id].profile_key if field.id in permitted else None}
                     for field in schema.fields
                 ]}), schema, permitted=permitted)
-                self.assertEqual(execute_offline(page, schema, plan, permitted, b"%PDF-fixture"), 3)
+                self.assertEqual(execute_offline(page, schema, plan, permitted, b"%PDF-fixture"), 5)
                 self.assertEqual(page.locator("#email").input_value(), "test@example.invalid")
                 self.assertEqual(page.locator("#work").input_value(), "Yes")
                 self.assertEqual(page.locator("#cv").evaluate("el => el.files[0].name"), "resume.pdf")
+                self.assertTrue(page.locator("#no").is_checked())
+                self.assertFalse(page.locator("#yes").is_checked())
+                self.assertTrue(page.locator("#contact").is_checked())
                 page.locator("#email").evaluate("el => el.disabled = true")
                 with self.assertRaises(ManagedError):
                     execute_offline(page, schema, plan, permitted, b"%PDF-fixture")
