@@ -7,7 +7,7 @@ VENV_PYTHON ?= $(VENV)/bin/python
 all: tests
 
 # Full local/CI validation, with shared prerequisites resolved once.
-ci: tests tests-browser
+ci: tests evaluate tests-browser evaluate-browser
 
 venv:
 	@test -x "$(VENV_PYTHON)" || "$(PYTHON)" -m venv "$(VENV)"
@@ -26,6 +26,11 @@ export JOB_URL SESSION_ID OPENAI_AGENT_MODEL
 RUN_DEPENDENCY := resolve-requirements
 ifneq ($(filter demo-local inspect-local draft-local prepare-offline,$(firstword $(ARGS))),)
 RUN_DEPENDENCY := install-browser
+endif
+ifeq ($(firstword $(ARGS)),evaluate)
+ifneq ($(filter --execute,$(ARGS)),)
+RUN_DEPENDENCY := install-browser
+endif
 endif
 ifneq ($(filter session-status session-turns cleanup,$(firstword $(ARGS))),)
 RUN_DEPENDENCY := venv
@@ -89,3 +94,10 @@ release: venv
 .PHONY: prepare-offline
 prepare-offline: install-browser
 	$(VENV_PYTHON) -m job_application_agent prepare-offline $(ARGS)
+
+.PHONY: evaluate evaluate-browser
+evaluate: resolve-requirements
+	$(VENV_PYTHON) -m job_application_agent evaluate --check $(ARGS)
+
+evaluate-browser: install-browser
+	$(VENV_PYTHON) -m job_application_agent evaluate --check --execute $(ARGS)

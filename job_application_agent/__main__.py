@@ -83,11 +83,31 @@ def _main() -> int:
                       help="Opt into manual online transitions or final takeover; exact same-host POST path.")
     prep.add_argument("--upload-receipt", type=Path,
                       help="Opt into validation of a local JSON receipt contract for an explicitly allowed POST path.")
+    evaluation = commands.add_parser("evaluate", help="Evaluate only bundled synthetic cases; no live ATS access.")
+    evaluation.add_argument("--split", choices=("development", "holdout", "all"), default="all")
+    evaluation.add_argument("--managed", action="store_true", help="Explicitly run managed planning (API usage).")
+    evaluation.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
+    evaluation.add_argument("--execute", action="store_true", help="Use an isolated Chromium fixture and verify execution.")
+    evaluation.add_argument("--check", action="store_true", help="Fail unless every case meets the exact regression gate.")
+    evaluation.add_argument("--baseline", type=Path, help="Compare with a compatible previously saved JSON report.")
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
         return 0
     try:
+        if args.command == "evaluate":
+            from job_application_agent.evaluation import compare_reports, run_evaluation
+            client = AgentsClient(os.getenv("OPENAI_API_KEY", "")) if args.managed else None
+            report = run_evaluation(split=args.split, client=client, model=args.model, execute=args.execute)
+            if args.baseline is not None:
+                try:
+                    baseline = json.loads(args.baseline.read_text())
+                except (OSError, ValueError):
+                    raise ValueError("Unable to read evaluation baseline report.") from None
+                report["comparison"] = compare_reports(report, baseline)
+            print(json.dumps(report, indent=2, sort_keys=True))
+            passed = (not args.check or report["gate_passed"]) and report.get("comparison", {}).get("passed", True)
+            return 0 if passed else 1
         if args.command == "prepare-offline":
             if not args.url:
                 parser.error("Set JOB_URL or provide an application URL.")

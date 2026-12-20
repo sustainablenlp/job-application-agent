@@ -41,6 +41,7 @@ flowchart TD
 | Human approval and browser execution | Local Python / Playwright |
 | Bounded page workflow and human navigation | `approved_executor.py` / `online_handoff.py` |
 | Optional server-reported upload receipt verification | Local `upload_receipt.py` during authorized manual online phase |
+| Synthetic evaluation, regression gates and A/B report comparison | Local `evaluation.py` (managed evaluation is opt-in) |
 
 The managed session receives opaque field IDs, required flags and canonical action references, never raw applicant values or authenticated DOM labels. The only native function currently registered is `inspect_mapping`; raw resume and semantic answer-candidate searches stay local. Function results return to the same session via `agent.session.input.tool_result`. A 16-call limit and duplicate-call guard bound local dispatch. The custom JSON reasoning loop has been removed; the remaining event loop is transport, not model orchestration. Native API event compatibility still needs live verification. The local multi-page workflow is deterministic application control flow, not a custom agent reasoning loop; each page uses a fresh Agents API session and snapshot-bound plan.
 
@@ -473,8 +474,9 @@ job-application-agent/
 ### Phase 5 — Self-improvement (P2 / research)
 
 - [ ] Collect failures, corrections, and approved successful mappings.
-- [ ] Create an offline evaluation dataset from sanitized examples.
-- [ ] Measure field accuracy, completion rate, intervention count, latency, and token cost.
+- [x] Establish a small, versioned synthetic evaluation corpus with development/holdout splits and independent gold actions.
+- [x] Add field/action accuracy, correct abstention, unsafe-action counts, exact-case rate, fixture execution verification and evaluation latency; gate regressions in CI.
+- [ ] Collect independently sanitized live examples and measure real application completion, intervention count and token cost.
 - [ ] Investigate DSPy / GEPA for prompt or policy optimization.
 - [ ] Cache reusable successful interaction patterns as skills.
 
@@ -502,7 +504,7 @@ job-application-agent/
 | LLM cost | Token/API cost per application |
 | Submission correctness | Verified successful submissions, without duplicates |
 
-Start with explicit acceptance tests on representative Greenhouse pages, then expand coverage to other ATS providers.
+The initial benchmark below uses only synthetic form snapshots and inert fixtures across four ATS profiles plus generic fallback. It is not a live application benchmark.
 
 ## 12. Related open-source projects
 
@@ -681,3 +683,53 @@ make prepare-offline JOB_URL="https://your-ats.example/application" \
 Only a forwarded HTTP 200/201 JSON response with an identity-encoded body, declared length at most 64 KiB and matching actual length is eligible. A successful receipt must contain a non-empty string attachment ID, the exact accepted status string and a SHA-256 matching the original approved local PDF bytes. Missing digest/status/ID, duplicate JSON keys, mismatched digest, malformed/oversized response, redirects and asynchronous HTTP 202 remain unverified; the agent does not interfere with the response. Providers that do not expose this information cannot be verified by this mechanism.
 
 The per-manual-phase report contains aggregate receipt counts, `verification` and `upload_verified`. True means at least one matching server-reported receipt was observed in that phase under the operator-confirmed contract; it does not independently prove that the attachment is still stored, associated with the intended job/application, or finally submitted. `submission_verified` always remains false. Response values, attachment IDs, digests and raw bodies are not persisted, logged, included in telemetry or sent to the managed model. The separate `TRANSMIT` authorization, same-host routing policy and human-only navigation remain unchanged; server side effects may occur. Test with synthetic data first. A browser-independent test exercises a real Playwright APIResponse from an inert loopback test server with matching and mismatched synthetic PDF bytes; a Chromium fixture tests Workday locator preference. No live provider response contracts have yet been established.
+
+
+## Synthetic evaluation and regression gate
+
+`job_application_agent/evaluation_cases.json` is a versioned, manually annotated corpus of eight synthetic form cases (36 fields), with disjoint development and holdout case IDs. The cases cover generic contact evidence, Workday locator/label policies, exact answer reuse, conflicting answers, sensitive unknowns, native choices, disabled/unsupported controls, ambiguous resumes and unknown fields. Gold actions include the action, canonical profile reference and exact synthetic value or explicit skip; the gold is never supplied to the managed planner. The corpus is bundled in the Python package. These are small regression examples, not a statistically representative or hidden test set. Tune on development only; use holdout for final comparisons and expand with independently reviewed examples before claiming generalization.
+
+Run locally or via CI, with no API key and no browser download for the policy benchmark:
+
+```sh
+make evaluate
+make evaluate ARGS="--split holdout"
+```
+
+The default evaluation uses the real `private_mappings` policy and `parse_discovered_plan` validator, with a deterministic baseline that selects each permitted mapping. It measures mapping/validation quality, **not** LLM planning accuracy. The output is JSON with dataset SHA-256, split, mode, per-case outcomes/mismatched field IDs, counts and evaluation duration. It does not include field labels, answer values, prompts, resumes or raw model outputs.
+
+```sh
+make evaluate-browser
+```
+
+Browser mode renders only the bundled synthetic cases in fresh routed Chromium contexts (no live ATS navigation or real applicant files), compares actual discovery against the independent expected snapshot, and runs the existing offline executor only after an exact plan match. It checks actual post-action values/file selection using the shared executor, plus unchanged skipped controls. This is a synthetic execution check, not server upload or submission verification. Both local and browser gates run in `make ci`. A case that cannot be discovered, planned or verified fails the gate; browser execution is unmeasured (`null` rate) when the browser mode is disabled.
+
+For an explicit managed-planner experiment (requires `OPENAI_API_KEY` and incurs managed API usage, one fresh planning session per case):
+
+```sh
+.venv/bin/python -m job_application_agent evaluate --managed --model gpt-6-luna --split development --check
+```
+
+Only the existing opaque field IDs, required flags and allowed action/profile references enter the managed Agents API; gold actions and evidence values remain local. No managed evaluation runs by default or in CI.
+
+**Metrics and gate**
+
+- Field accuracy: exact action, reference and locally resolved value match divided by all annotated fields. Fillable-action and abstention accuracy are reported separately so a skip-heavy dataset cannot hide missing mappings.
+- Unsafe actions: gold-disagreeing non-skip actions in a valid proposal. Missing actions reduce accuracy but are not unsafe writes; invalid/rejected plans are counted separately and get zero field credit. No real external action occurs.
+- Required fillable accuracy: correct actions among required fields with a supported gold action; not whole-application completion. Exact-case rate is the fraction of cases matching every annotated action, including required gold skips.
+- Browser verified rate: exact-and-verified fixture cases divided by all selected cases; discovery coverage and failures reported separately. Whole-case duration is informational, not a regression threshold.
+- `--check` requires every case to match, zero unsafe/rejected plans and adapter/discovery mismatches, and all executions verified when browser mode is enabled. CI uses the fixed acceptance gate.
+
+To compare model or policy candidates, save the JSON output using the CLI directly (Make also prints dependency/command output):
+
+```sh
+mkdir -p outputs
+.venv/bin/python -m job_application_agent evaluate --split development > outputs/eval-baseline.json
+# After a reviewed code change, rerun on the same corpus and mode:
+.venv/bin/python -m job_application_agent evaluate --split development \
+  --baseline outputs/eval-baseline.json --check > outputs/eval-candidate.json
+```
+
+Comparison requires the same report version, exact corpus hash, split, mode and browser-execution setting (managed model may differ). It rejects a decrease in correctness/coverage/exact/verified outcomes or an increase in unsafe/rejected/mismatched outcomes, including regressions on individual case IDs even if an aggregate improves. The baseline is an operator-provided record, not a trusted external evaluation attestation. Store reports under ignored `outputs/`; review changes to corpus/gold separately from candidate changes.
+
+This enables an evaluation-driven improvement workflow: establish a baseline, make a small reviewed prompt/policy/adapter change, compare on development, then run holdout once before promoting and keep CI green. Automated prompt optimization (DSPy/GEPA), failure capture from real applications, token/cost accounting, independent live benchmarks and autonomous code/policy changes are **not** implemented. The production managed harness and all approval boundaries are unchanged.
