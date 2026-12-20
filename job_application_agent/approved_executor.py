@@ -98,7 +98,7 @@ def execute_offline(page, schema, plan, permitted, pdf):
     return len(expected)
 
 
-def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(), ask=input, show=print):
+def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(), embedding_model=None, ask=input, show=print):
     from playwright.sync_api import sync_playwright, Error
     from job_application_agent.online_handoff import validate_paths, manual_online
     online_paths = validate_paths(online_paths)
@@ -132,7 +132,13 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
             if any(f.required and f.id not in permitted for f in schema.fields):
                 if _manual_decision("Resolve missing required answers locally? RESOLVE or CANCEL: ", "RESOLVE", ask, show):
                     from job_application_agent.human_evidence import resolve_required
-                    permitted = resolve_required(schema, permitted, ask=ask, show=show, confirmed=confirmed)
+                    evidence_tools = None
+                    if embedding_model is not None:
+                        from job_application_agent.evidence_tools import EvidenceTools
+                        from job_application_agent.semantic_evidence import LocalSentenceEncoder
+                        evidence_tools = EvidenceTools(candidates, configured, encode=LocalSentenceEncoder(embedding_model))
+                    permitted = resolve_required(schema, permitted, ask=ask, show=show,
+                                                 confirmed=confirmed, evidence_tools=evidence_tools)
                 else:
                     return False
             with span("planning"):

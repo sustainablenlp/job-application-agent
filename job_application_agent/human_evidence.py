@@ -3,7 +3,7 @@ from collections import Counter
 from job_application_agent.discovered_planning import Mapping
 
 
-def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None):
+def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None, evidence_tools=None):
     result = dict(permitted)
     labels = Counter(f.label.casefold().strip() for f in schema.fields)
     for field in schema.fields:
@@ -27,6 +27,11 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
         show("Unresolved required field: " + repr(field.label))
         if options:
             show("Allowed answers: " + repr(options))
+        if evidence_tools is not None and len(field.label) <= 500:
+            suggestions = evidence_tools.call("search_semantic_evidence", {"query": field.label})
+            if any(suggestions.values()):
+                show("Local evidence suggestions (not equivalent answers; verify relevance and currency):")
+                show(repr(suggestions))
         value = ask("Enter answer (blank to skip): ").strip()
         if not value or len(value) > 4000 or (options and value not in options):
             continue

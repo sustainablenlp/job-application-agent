@@ -55,3 +55,24 @@ class CommandLineTests(unittest.TestCase):
                     self.assertEqual(main(), 0)
                     operation.assert_called_once()
                     self.assertEqual(operation.call_args.args[2], expected)
+
+    def test_semantic_evidence_cli_is_local(self):
+        with (
+            patch("sys.argv", ["agent", "applicant-evidence", "--resume", "resume.pdf", "--answers", "answers.json",
+                               "--query", "backend", "--embedding-model", "model"]),
+            patch("job_application_agent.applicant_tools.cached_resume_candidates", return_value={"section_skills": ["Python"]}),
+            patch("job_application_agent.applicant_tools.load_answers", return_value={}),
+            patch("job_application_agent.semantic_evidence.LocalSentenceEncoder", return_value=lambda texts: [[1, 0] for _ in texts]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("builtins.print") as show,
+        ):
+            self.assertEqual(main(), 0)
+            client.assert_not_called()
+            self.assertIn("semantic_candidate", show.call_args.args[0])
+            self.assertIn("Python", show.call_args.args[0])
+
+    def test_semantic_evidence_cli_requires_explicit_model(self):
+        with patch("sys.argv", ["agent", "applicant-evidence", "--resume", "resume.pdf", "--answers", "answers.json", "--query", "backend"]):
+            with self.assertRaises(SystemExit) as ctx:
+                main()
+            self.assertEqual(ctx.exception.code, 2)
