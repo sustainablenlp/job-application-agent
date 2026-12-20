@@ -10,6 +10,7 @@ import json
 import re
 import sys
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from dataclasses import dataclass
@@ -191,6 +192,10 @@ class AgentsClient:
 
     def retrieve(self, session_id: str) -> dict:
         return self._json("GET", self._path(session_id))
+
+    def turns(self, session_id: str) -> dict:
+        """Read the session's turn records, including API-reported errors."""
+        return self._json("GET", self._path(session_id) + "/turns")
 
     def send(self, session_id: str, event: dict) -> None:
         with self._open("POST", self._path(session_id) + "/events", {"events": [event]}):
@@ -507,6 +512,7 @@ def run_demo(
     client: AgentsClient, url: str, model: str, *,
     ask: Callable[[str], str] = input, show: Callable[[str], Any] = print,
     screenshot_path: Path | None = None,
+    local: bool = False, headless: bool = False,
 ) -> bool:
     """Iterate sandbox revisions and browser results until approved or cancelled.
 
@@ -533,34 +539,53 @@ def run_demo(
             continue
 
         attempt += 1
-        report = run_browser(
-            client, url, model, fixture=True, approved_plan=approved, ask=ask,
-            show=show, screenshot_path=_attempt_screenshot(screenshot_path, attempt),
-        )
-        if not report.strip():
-            raise ManagedError("No browser result to review; no submission was attempted.")
-        show(
-            "Execution finished. Review the actual result and any unanswered questions. "
-            "This fixture cannot submit anything; this is only a rehearsal of the final gate."
-        )
-        decision = review_decision(
-            "Review #2: REVIEWED, REVISE, or CANCEL? ", "REVIEWED", ask, show,
-        )
-        if decision == "approve":
-            show("Final review acknowledged. No submission was attempted.")
-            return True
-        if decision == "revise":
-            correction = request_feedback("result", ask, show)
-            if correction is not None:
-                feedback.append(correction)
-                show(
-                    "Returning feedback and the prior browser report to the sandbox. "
-                    "The corrected plan must pass review #1 again; a new fixture "
-                    "browser session will only start after approval."
-                )
-                continue
-        show("Final review cancelled. No submission was attempted.")
-        return False
+        path = _attempt_screenshot(screenshot_path, attempt)
+        if local:
+            from job_application_agent.local_browser import local_execution
+            execution = local_execution(
+                url, approved, screenshot_path=path, headless=headless, show=show,
+            )
+        else:
+            execution = nullcontext(run_browser(
+                client, url, model, fixture=True, approved_plan=approved, ask=ask,
+                show=show, screenshot_path=path,
+            ))
+        # The local browser stays open during the second review; close it
+        # before replanning, cancellation, or returning to the caller.
+        with execution as report:
+            if not report.strip():
+                raise ManagedError("No browser result to review; no submission was attempted.")
+            show(
+                "Execution finished. Review the actual result and any unanswered questions. "
+                "This fixture cannot submit anything; this is only a rehearsal of the final gate."
+            )
+            decision = review_decision(
+                "Review #2: REVIEWED, REVISE, or CANCEL? ", "REVIEWED", ask, show,
+            )
+            if decision == "approve":
+                show("Final review acknowledged. No submission was attempted.")
+                return True
+            if decision == "revise":
+                correction = request_feedback("result", ask, show)
+                if correction is not None:
+                    feedback.append(correction)
+                    show(
+                        "Returning feedback and the prior browser report to the sandbox. "
+                        "The corrected plan must pass review #1 again; a new fixture "
+                        "browser session will only start after approval."
+                    )
+                    continue
+            show("Final review cancelled. No submission was attempted.")
+            return False
+
+
+def validate_approved_plan(url: str, approved_plan: ApprovedPlan | None) -> DraftPlan:
+    """Revalidate the immutable approved plan at the execution boundary."""
+    if not isinstance(approved_plan, ApprovedPlan) or approved_plan.draft.url != url:
+        raise ManagedError("An approved fixture plan is required before browser execution.")
+    return parse_plan(json.dumps({
+        "actions": [action.as_dict() for action in approved_plan.draft.actions],
+    }), url, revised=approved_plan.draft.revised)
 
 
 def run_browser(
@@ -572,17 +597,35 @@ def run_browser(
     """Run one managed turn; fixture execution requires an approved draft."""
     host = validate_url(url)
     if fixture:
-        if not isinstance(approved_plan, ApprovedPlan) or approved_plan.draft.url != url:
-            raise ManagedError("An approved fixture plan is required before browser execution.")
-        # Revalidate at the browser boundary, not just when model output is parsed.
-        parse_plan(json.dumps({
-            "actions": [action.as_dict() for action in approved_plan.draft.actions],
-        }), url, revised=approved_plan.draft.revised)
+        validate_approved_plan(url, approved_plan)
     return _run_turn(
         client, create_payload(url, model, fixture=fixture),
         task_message(url, fixture=fixture, plan=approved_plan.draft if approved_plan else None),
         host=host, ask=ask, show=show, screenshot_path=screenshot_path,
     )
+
+
+def _failure_message(event: dict, fallback: str) -> str:
+    """Recognize billing failures without echoing arbitrary API response bodies."""
+    candidates = (event, event.get("error"), event.get("turn"))
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        error = candidate.get("error")
+        for detail in (candidate, error):
+            if not isinstance(detail, dict):
+                continue
+            code = detail.get("code")
+            message = detail.get("message")
+            if (
+                code in ("insufficient_quota", "billing_hard_limit_reached", "usage_limit_reached")
+                or isinstance(message, str) and "usage or billing limit" in message.lower()
+            ):
+                return (
+                    "OpenAI organization usage or billing limit reached. Check your "
+                    "Platform billing/usage settings before retrying."
+                )
+    return fallback
 
 
 def _run_turn(
@@ -639,10 +682,10 @@ def _run_turn(
                     terminal = True
                     completed = kind == "agent.session.turn.completed"
                     if not completed:
-                        raise ManagedError(f"Agent turn ended: {kind}.")
+                        raise ManagedError(_failure_message(event, f"Agent turn ended: {kind}."))
                     break
                 elif kind in {"error", "agent.session.failed", "agent.session.environment.failed"}:
-                    raise ManagedError(f"Agent lifecycle failure: {kind}.")
+                    raise ManagedError(_failure_message(event, f"Agent lifecycle failure: {kind}."))
             if not completed:
                 raise ManagedError("Event stream ended before the root turn completed.")
         if screenshot_path is not None and screenshot is not None:
@@ -658,18 +701,22 @@ def _run_turn(
             show("Turn completed. Review the report; this is not proof of successful form filling.")
         return output
     finally:
-        if terminal:
+        if completed:
             try:
                 client.delete(session_id)
             except ManagedError:
                 print(f"Cleanup failed. Run make cleanup SESSION_ID={session_id}", file=sys.stderr)
         else:
-            try:
-                client.send(session_id, {"type": "agent.session.input.cancel"})
-            except ManagedError:
-                pass
+            if not terminal:
+                try:
+                    client.send(session_id, {"type": "agent.session.input.cancel"})
+                except ManagedError:
+                    pass
             print(
-                f"Turn not confirmed terminal. Check and clean up session {session_id}; "
-                "do not automatically retry the task.",
+                ("Turn not confirmed terminal. " if not terminal else "Turn unsuccessful. ")
+                + f"Inspect with make session-status SESSION_ID={session_id} and "
+                f"make session-turns SESSION_ID={session_id}. "
+                "After confirming the turn is finished, run make cleanup "
+                f"SESSION_ID={session_id}; do not automatically retry the task.",
                 file=sys.stderr,
             )

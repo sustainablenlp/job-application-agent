@@ -21,7 +21,7 @@ run: venv resolve-requirements
 # Pass URL/ID through the environment, not through shell evaluation.
 ARGS ?=
 export JOB_URL SESSION_ID OPENAI_AGENT_MODEL
-.PHONY: inspect draft demo cleanup serve-fixture
+.PHONY: inspect draft demo demo-local cleanup session-status session-turns serve-fixture install-browser tests-browser
 
 inspect: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent inspect $(ARGS)
@@ -32,8 +32,26 @@ draft: resolve-requirements
 demo: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent demo $(ARGS)
 
+demo-local: resolve-requirements
+	"$(VENV_PYTHON)" -m job_application_agent demo-local $(ARGS)
+
+session-status: venv
+	"$(VENV_PYTHON)" -m job_application_agent session-status
+
+session-turns: venv
+	"$(VENV_PYTHON)" -m job_application_agent session-turns
+
 cleanup: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent cleanup
 
 serve-fixture: venv
 	"$(VENV_PYTHON)" -m http.server 8000 --bind 127.0.0.1 --directory fixtures
+
+
+# Browser downloads are explicit; CI installs OS dependencies as needed.
+BROWSER_INSTALL_ARGS ?=
+install-browser: resolve-requirements
+	"$(VENV_PYTHON)" -m playwright install $(BROWSER_INSTALL_ARGS) chromium
+
+tests-browser: resolve-requirements
+	"$(VENV_PYTHON)" -m unittest discover -s tests -p browser_integration.py

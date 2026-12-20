@@ -1,1 +1,1 @@
-# The managed Agents API proof of concept uses the Python standard library.
+playwright==1.62.0

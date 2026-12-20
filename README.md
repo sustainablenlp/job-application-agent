@@ -1,18 +1,19 @@
 # job-application-agent
 
-A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI includes a managed-browser proof of concept.
+A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI includes managed GPT planning and local Playwright fixture execution.
 
-> **Status:** Managed OpenAI Agents API browser spike. The original custom-harness architecture below remains a fallback proposal, not an implemented system.
+> **Status:** Hybrid local-first proof of concept: managed OpenAI GPT planning, deterministic local Playwright execution on an inert fixture, and two human review loops. The original custom-harness architecture below remains a fallback proposal, not an implemented system.
 
-## Managed-first experiment (current priority)
+## Hybrid local-first experiment (current priority)
 
-Start with OpenAI's hosted Agents API and computer-use browser, rather than deploying our own Python worker or implementing an agent loop. GitHub remains the source of truth; a local CLI starts and observes remote sessions. The managed runtime handles agent execution and browser provisioning.
+Keep OpenAI's hosted Agents API for GPT planning and revisions in a network-disabled sandbox. Run deterministic browser preparation locally with Playwright on the laptop, without Vercel, a server, or a public fixture host. GitHub remains the source of truth. The hosted computer-use browser remains available for public-form inspection and the earlier hosted fixture experiment.
 
-The first spike has three workflow commands:
+The CLI has four workflow commands:
 
 - **Inspect:** open a public application URL, enumerate fields and propose mappings without entering real personal information.
 - **Draft:** create a complete typed fixture action plan in a separate OpenAI-hosted sandbox with outbound network disabled and no browser tools. The plan contains ordered field operations, all website URLs, the resume upload and explicit skips. No external browser action is possible from this planning session.
-- **Demo:** run the sandbox-first workflow with two iterative human review gates. Review #1 shows the exact action plan and requires explicit `APPROVE` before opening a fresh browser on the user-controlled inert fixture. Review #2 shows the browser report and requires `REVIEWED` to rehearse final review. At either gate, `REVISE` collects specific feedback and returns it to an isolated sandbox to draft a correction. `CANCEL` ends the workflow. The fixture has no submission mechanism.
+- **Demo (hosted):** run the sandbox-first workflow with two iterative human review gates. Review #1 shows the exact action plan and requires explicit `APPROVE` before opening a fresh browser on the user-controlled inert fixture. Review #2 shows the browser report and requires `REVIEWED` to rehearse final review. At either gate, `REVISE` collects specific feedback and returns it to an isolated sandbox to draft a correction. `CANCEL` ends the workflow. The fixture has no submission mechanism.
+- **Demo-local:** use the same GPT sandbox and review loops with the bundled HTML fixture in a fresh local Chromium browser. The executor checks the approved plan again, uses fixed selectors, selects the synthetic resume from memory, checks every final field and leaves the browser open for review #2. No public URL is loaded and no submission is available.
 
 ```mermaid
 flowchart TD
@@ -22,7 +23,7 @@ flowchart TD
     D -->|Revise| R1[Collect draft feedback]
     R1 --> B
     D -->|Cancel| X[Stop]
-    D -->|Approve| E[Separate hosted browser session]
+    D -->|Approve| E[Fresh local Playwright browser or hosted fixture]
     E --> F[Report filled fields and blockers]
     F --> G{Human approves result?}
     G -->|Revise| R2[Collect result feedback and prior browser report]
@@ -36,29 +37,46 @@ The website profile field is an ordered list, `website_urls`, and the inert fixt
 ### Iterative human review
 
 1. The sandbox produces a validated draft. The operator chooses **APPROVE**, **REVISE**, or **CANCEL**. Rejecting the draft prompts for feedback, then starts a new network-disabled sandbox with the previous draft and accumulated feedback. No browser session is started until the latest valid draft is approved.
-2. The separate hosted browser executes the approved fixture plan and reports results. The operator chooses **REVIEWED**, **REVISE**, or **CANCEL**. Rejecting the result collects feedback and returns the prior report and plan to the network-disabled sandbox. The revision goes through review #1 again before a fresh fixture browser execution; review #2 repeats on the new result. Never automatically continue into browser actions from a rejected review.
+2. The browser executor executes the approved fixture plan and reports results. In local mode Chromium remains open during review #2 and closes before replanning, returning or cancellation. The operator chooses **REVIEWED**, **REVISE**, or **CANCEL**. Rejecting the result collects feedback and returns the prior report and plan to the network-disabled sandbox. The revision goes through review #1 again before a fresh fixture browser execution; review #2 repeats on the new result. Never automatically continue into browser actions from a rejected review.
 3. Both loops continue until the operator approves or explicitly cancels (API failures and invalid plans fail closed). Blank feedback prompts again. Feedback histories remain local to the active demo invocation and are supplied to the sandbox on revision. Do not include real applicant data, credentials, or sensitive information in fixture feedback.
 
 The sandbox may revise execution order, skip optional fixture fields, select or reorder a subset of the configured website URLs, or rewrite the synthetic experience answer. Required identity values and sensitive fields remain fixed; new fields, click/submit operations and unconfigured URLs are rejected. The operator reviews the entire revised plan. If an execution problem requires the same plan to be retried, it still requires a new approval. Each execution attempt uses a fresh inert fixture session, not an uncontrolled replay on a production site.
 
 For the future production workflow, use the same sandbox **plan → validate → review #1 (feedback loop) → execute → validate → review #2 (feedback loop) → submit** boundaries. The executor must enforce the approved actions and stop/replan on any deviation; a final positive approval must be distinct from preparation approval. A website's autosave/navigation can have effects even if no Submit button is clicked, so the generic managed browser is not yet suitable for real data entry without action-level restrictions.
 
-None of these commands offers any submission or follow-up task API. The sandbox draft is fixture-specific; public-form inspection remains separate. Origin access requires an explicit interactive approval; authentication is cancelled, network access is restricted to the target hostname, and the demo creates separate planning and execution sessions. Browser actions on the allowed origin are still model-controlled: the no-write/stop rules are prompt-level constraints, not a guaranteed per-action enforcement mechanism. Do not test on production forms with real applicant data before adding stronger execution controls.
+None of these commands offers any submission or follow-up task API. The sandbox draft is fixture-specific; public-form inspection remains separate. In hosted mode, origin access requires explicit interactive approval; authentication is cancelled, network access is restricted to the target hostname, and the demo creates separate planning and execution sessions. Hosted browser actions on the allowed origin are still model-controlled: the no-write/stop rules are prompt-level constraints, not a guaranteed per-action enforcement mechanism. Do not test on production forms with real applicant data before adding stronger execution controls.
 
 ### Run locally (Make convention)
 
-Use an OpenAI Platform API key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions and a project with access to the Agents API beta. Export it in your terminal (do not commit it). The default model is `gpt-6-astra`; set `OPENAI_AGENT_MODEL` to another supported managed-agent model if needed.
+Use an OpenAI Platform API key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions and a project with access to the Agents API beta. Export it in your terminal (do not commit it). The default model is `gpt-6-astra`; set `OPENAI_AGENT_MODEL` to another supported managed-agent model if needed. GPT planning still requires an authorized API key and available OpenAI Platform usage/billing quota; local Playwright does not use an additional model or hosted browser session.
 
 ```sh
 make tests
+make install-browser
+make tests-browser
 make run
 export OPENAI_API_KEY="your-key"
-make inspect JOB_URL="https://jobs.example.com/apply"
+make demo-local
 ```
 
-The example URL is a placeholder: replace it with an authorized public form. To save the last available screenshot, create a local ignored `outputs/` directory and pass `ARGS='--screenshot outputs/review.jpg'` to either `make inspect` or `make demo`. Images are private and not overwritten. Successive demo execution attempts use distinct names (for example, `outputs/review-attempt-2.jpg`). The CLI displays the session ID, browser activity status and report; it deletes sessions after terminal outcomes. In case of interruption, it attempts cancellation without automatically repeating the task. After confirming that the turn is finished or cancelled, use `make cleanup SESSION_ID=sess_...`. Sessions also have a 30-minute inactivity retention setting.
+The local demo does not accept a job URL: the fixture is read directly from the repository into a new browser context. Web requests from the page are blocked and service workers are disabled. The plan uses a reserved fixture identifier that is never navigated to. The browser is visible by default; use `make demo-local ARGS='--headless'` for headless operation. Only the synthetic profile and resume are available, and the resume path in the plan is mapped to predefined bytes rather than to a local file. There is no login, live-site write, or submission path. `make tests-browser` uses real Chromium and mocked GPT responses, so it does not require an API key or incur API charges.
 
-To examine the fixture locally, run `make serve-fixture` and open `http://127.0.0.1:8000/application.html`. To test with the **hosted** browser, publish only `fixtures/application.html` on an HTTPS test host you control (the remote browser cannot reach localhost), then run:
+To save a review screenshot, create a local ignored `outputs/` directory and pass `ARGS='--screenshot outputs/review.png'` to `make demo-local` (for hosted commands, use `ARGS='--screenshot outputs/review.jpg'`). Images are private and not overwritten. Successive demo attempts use distinct names (for example, `outputs/review-attempt-2.png`).
+
+### Diagnose managed sessions
+
+When a managed turn fails, the CLI prints the session ID and leaves the unsuccessful session available for investigation. If terminal status was not confirmed, the CLI attempts cancellation without replaying the request. Use the read-only targets (equivalent to authenticated GETs on `/v1/agents/sessions/{session_id}` and `/v1/agents/sessions/{session_id}/turns`) before cleanup:
+
+```sh
+make session-status SESSION_ID=sess_...
+make session-turns SESSION_ID=sess_...
+# After confirming the turn is finished or cancelled:
+make cleanup SESSION_ID=sess_...
+```
+
+The targets print the raw JSON response, including turn errors when present, and do not create, resume, cancel, or delete sessions. Do not share the output without redacting sensitive session data. A usage/billing failure requires resolving the OpenAI Platform organization's usage/billing limit before retrying the GPT step. Successful sessions are still deleted automatically; inactive sessions expire after 30 minutes.
+
+To manually examine the fixture locally, run `make serve-fixture` and open `http://127.0.0.1:8000/application.html` (not required by `make demo-local`). To inspect a real public form, use `make inspect JOB_URL="https://jobs.example.com/apply"` with an authorized URL. To test with the **hosted** browser, publish only `fixtures/application.html` on an HTTPS test host you control (the remote browser cannot reach localhost), then run:
 
 ```sh
 make draft JOB_URL="https://your-test-host.example/application.html"
@@ -72,14 +90,14 @@ make demo JOB_URL="https://your-test-host.example/application.html"
 | Draft (review #1) | `APPROVE` | `REVISE` (or `REJECT` / `NO`), then enter feedback | `CANCEL` |
 | Browser result (review #2) | `REVIEWED` | `REVISE` (or `REJECT` / `NO`), then enter feedback | `CANCEL` |
 
-For example, at review #1 enter `REVISE` and "Omit the second website", then review the new draft. At review #2 enter `REVISE` and "Retry resume selection and verify it"; the agent replans in the sandbox, asks for approval #1 again, then executes the newly approved fixture plan and asks for final review again. Each new execution session separately prompts for browser origin access. `REVIEWED` acknowledges the final result but does not submit anything. The task uses synthetic profile data and an inline test resume; it leaves sensitive questions unanswered. File selection from the hosted workspace and browser screenshots must be verified live (the browser may not support file selection); do not assume a reported result means a form was filled.
+For example, at review #1 enter `REVISE` and "Omit the second website", then review the new draft. At review #2 enter `REVISE` and "Retry resume selection and verify it"; the agent replans in the sandbox, asks for approval #1 again, then executes the newly approved fixture plan and asks for final review again. Each hosted execution session separately prompts for browser origin access; a local attempt uses a new isolated browser context instead. `REVIEWED` acknowledges the final result but does not submit anything. The task uses synthetic profile data and an inline test resume; it leaves sensitive questions unanswered. The local executor verifies values, the order of websites, skipped fields, and the synthetic resume file contents. Hosted file selection and screenshots still need live validation; do not assume a model report proves successful filling.
 
 ### Exit criteria before using real applicant data
 
-- [ ] Run the managed spike against the inert fixture and verify actual field accuracy and resume selection.
+- [ ] Run local browser integration tests and the end-to-end GPT planning + local fixture demo on the laptop. Hosted browser live validation remains optional.
 - [ ] Validate latency, model/hosting cost, and behavior on representative authorized ATS forms.
 - [ ] Validate auth handoff and dynamic forms. Enforce the reviewed action plan inside the production executor and add a separately approved final submission capability. Human review gates are implemented for the fixture only.
-- [ ] Decide whether to keep the hosted browser, use restricted Playwright tools via MCP, or fall back to a self-hosted Pydantic AI harness.
+- [ ] Extend the deterministic local Playwright executor to authorized ATS pages with explicit action-level safeguards; keep hosted GPT planning unless a later harness change is warranted.
 
 LangSmith remains an optional observability/evaluation backend. Instrument application-side operations with OpenTelemetry later, but managed runtime internals may not be exportable. Do not forward raw application data, screenshots or session events to telemetry.
 
@@ -448,10 +466,15 @@ Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To
 | `make run` | Sets up the environment and launches the CLI. Use `ARGS='--help'` or other CLI arguments. |
 | `make inspect JOB_URL=...` | Start an inspection-only managed browser session. |
 | `make draft JOB_URL=...` | Generate a fixture plan in a network-disabled sandbox without opening a browser. |
-| `make demo JOB_URL=...` | Run both iterative feedback and approval loops around an inert synthetic-data fixture. |
+| `make demo JOB_URL=...` | Run both iterative feedback and approval loops on a hosted inert fixture. |
+| `make install-browser` | Install Playwright Chromium; on Linux CI use `BROWSER_INSTALL_ARGS=--with-deps`. |
+| `make tests-browser` | Run real Chromium integration tests with mocked GPT responses; install Chromium first. |
+| `make demo-local` | Launch the preferred local browser fixture workflow with managed GPT planning; install Chromium first. |
+| `make session-status SESSION_ID=...` | Read session metadata and state without modifying it. |
+| `make session-turns SESSION_ID=...` | Read session turn records, including error details, without modifying it. |
 | `make cleanup SESSION_ID=...` | Delete a finished or cancelled managed session. |
 | `make serve-fixture` | Serve the inert fixture on localhost for manual review. |
 
 Set `VENV` to use a different environment directory. Use a fresh directory when switching interpreters.
 
-GitHub Actions runs `make tests` with Python 3.12 on branch pushes and pull requests.
+GitHub Actions runs `make tests`, `make install-browser BROWSER_INSTALL_ARGS=--with-deps` and `make tests-browser` with Python 3.12 on branch pushes and pull requests.
