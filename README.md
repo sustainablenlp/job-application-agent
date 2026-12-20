@@ -2,11 +2,38 @@
 
 A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI includes managed GPT planning, local Playwright fixture execution, and read-only discovery and proposal generation for public application forms.
 
-> **Status:** Hybrid local-first proof of concept: managed OpenAI GPT planning, deterministic local Playwright execution on an inert fixture, two human review loops, and read-only local inspection of public forms. The original custom-harness architecture below remains a fallback proposal, not an implemented system.
+> **Status:** Hybrid local-first proof of concept. OpenAI Agents API owns private planning orchestration; local Python owns evidence, validation, human approval and Playwright execution. No automated submission. Native function protocol awaits live validation.
 
-## Hybrid local-first experiment (current priority)
+## Current architecture: managed-first, local evidence and execution
 
-Keep OpenAI's hosted Agents API for GPT planning and revisions in a network-disabled sandbox. Run deterministic browser preparation locally with Playwright on the laptop, without Vercel, a server, or a public fixture host. GitHub remains the source of truth. The hosted computer-use browser remains available for public-form inspection and the earlier hosted fixture experiment.
+Use OpenAI's Agents API for planning. Private planning registers native functions in a single managed session with environment type `none`; synthetic fixture planning retains its network-disabled sandbox. Run deterministic browser preparation locally with Playwright on the laptop, without Vercel, a server, or a public fixture host. GitHub remains the source of truth. The hosted computer-use browser remains available for public-form inspection and the earlier hosted fixture experiment.
+
+### Private planning and execution
+
+```mermaid
+flowchart TD
+    A[Local Playwright discovery] --> B[Local evidence mapping]
+    B --> H[Optional human resolution]
+    H --> M[OpenAI Agents API: single managed session]
+    M -->|Native function request| T[Local inspect_mapping handler]
+    T -->|Opaque tool result| M
+    M -->|Final proposal| V[Local schema validation]
+    V --> P{Human approves?}
+    P -->|Yes| E[Offline Playwright execution]
+    P -->|No| X[Stop]
+    E --> R[Local verification and review]
+```
+
+| Responsibility | Owner |
+| --- | --- |
+| Reasoning, tool selection, session context | OpenAI Agents API |
+| Native function event transport | `managed.py` / `_run_turn()` |
+| Tool schema and safe mapping observations | `managed_tools.py` |
+| Private resume and answer evidence | Local Python / `evidence_tools.py` |
+| Plan validation | `discovered_planning.py` |
+| Human approval and browser execution | Local Python / Playwright |
+
+The managed session receives opaque field IDs, required flags and canonical action references, never raw applicant values or authenticated DOM labels. The only native function currently registered is `inspect_mapping`; raw resume search stays local. Function results return to the same session via `agent.session.input.tool_result`. A 16-call limit and duplicate-call guard bound local dispatch. The custom JSON reasoning loop has been removed; the remaining event loop is transport, not model orchestration. Native API event compatibility still needs live verification.
 
 The CLI provides these workflow commands:
 
@@ -490,9 +517,9 @@ Start with explicit acceptance tests on representative Greenhouse pages, then ex
 - [LangGraph](https://github.com/langchain-ai/langgraph) — graph orchestration
 - [DSPy](https://github.com/stanfordnlp/dspy) — LLM program optimization
 
-## Recommendation
+## Architectural direction
 
-**Managed-first:** validate the hosted browser spike before building a custom harness. If it does not meet reliability or approval requirements, start with local Python + Playwright + Pydantic AI + SQLite. Add LangGraph, MCP, or DSPy only when the corresponding need emerges.
+**Managed-first:** use the Agents API for reasoning, native tool selection and session context. Do not introduce a second reasoning harness. Keep domain tools, private data and execution policy local. Consider additional frameworks only for demonstrated gaps.
 
 ## Local development
 
@@ -560,12 +587,13 @@ Default prepare-offline remains offline. To opt into manual online takeover afte
 
 Manual online takeover now prints local aggregate network diagnostics by HTTP method, outcome, authorized POST flag and status class. No URL, path, query, header, request/response body or applicant value is retained in the report. A successful HTTP response does not establish server-side resume acceptance; upload_verified remains false. Endpoint identification and ATS-specific verification remain pending. Run make ci.
 
-Private planning now uses a local curated question-equivalence resolver for relocation, work arrangement and referral source. It returns answer provenance (source question and exact/curated_alias match), rejects conflicting/null entries, and does not fuzzy-match sensitive questions. Checkbox matching remains exact. No LLM/embedding inference, new resume extraction or managed tool registration yet. Run make ci.
+Private planning now uses a local curated question-equivalence resolver for relocation, work arrangement and referral source. It returns answer provenance (source question and exact/curated_alias match), rejects conflicting/null entries, and does not fuzzy-match sensitive questions. Checkbox matching remains exact. No LLM/embedding inference is used for question matching. Run make ci.
 
 Local applicant-evidence now includes bounded verbatim resume lines grouped under recognized experience, education, skills, projects, certifications and other headings. Cache schema v2 invalidates older caches and rejects identical resume/cache paths and detected PDF changes during extraction. Section lines are candidates for local review only, not parsed employment records or automatic answers. No model receives section text. Unrecognized layouts and scanned PDFs remain unsupported. Run make ci.
 
-Local EvidenceTools dispatcher exposes JSON-schema-described lookup_common_answer and search_resume read-only functions. Private planning invokes the answer tool; resume search returns up to ten verbatim section lines with section and zero-based line index, ranked by keyword overlap. Tool results contain private data and must stay local. Managed model tool registration, autonomous tool selection and semantic retrieval are not implemented. Run make ci.
+Local EvidenceTools dispatcher exposes JSON-schema-described lookup_common_answer and search_resume read-only functions. Private planning invokes the answer tool; resume search returns up to ten verbatim section lines with section and zero-based line index, ranked by keyword overlap. Tool results contain private data and must stay local. These raw-evidence tools are not registered with the managed model; semantic retrieval remains pending. Run make ci.
 
-Private managed planning supports an optional bounded JSON tool loop: inspect_mapping takes an opaque field ID and returns only its existing allowed action/reference and required flag. Maximum four managed turns per draft; malformed requests and exhaustion fail closed. Final plans still undergo existing schema validation and human approval. This is application-level orchestration, not native managed function registration; private resume search, human-input tools and token budgets remain pending. Run make ci.
 
 Offline preparation now offers RESOLVE or CANCEL when required fields lack mappings. Session-local human answers for unique supported text, checkbox and single-select controls are collected before planning; blank skips, choice answers must exactly match enabled unique options. No answer-bank writes or private values sent to the model. Existing final approval and snapshot checks remain required. Radio groups, unsupported controls and full HTML constraint validation remain pending. Run make ci.
+
+Private planning now uses native Agents API function registration (inspect_mapping), environment type none, and same-session tool_result events instead of the four-turn JSON loop. Up to 16 distinct function calls per draft; final schema validation and local approval remain. The superseded custom planning loop and its tests have been removed. Raw evidence tools remain local. Native API live validation and stream integration tests pending. Reference: https://developers.openai.com/api/docs/guides/agents-api/tools/functions . Run make ci.

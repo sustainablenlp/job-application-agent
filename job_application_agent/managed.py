@@ -641,11 +641,13 @@ def _run_turn(
     client: AgentsClient, payload: dict, message: str, *, host: str | None,
     ask: Callable[[str], str] = input, show: Callable[[str], Any] = print,
     screenshot_path: Path | None = None, show_output: bool = True,
+    function_handler=None,
 ) -> str:
     """Stream a single managed turn and return its last completed text output."""
     session_id = client.create(payload)
     show(f"Session ID: {session_id}")
     handled: set[str] = set()
+    function_calls = set()
     screenshot = None
     terminal = False
     completed = False
@@ -661,6 +663,23 @@ def _run_turn(
             for event in sse_events(stream):
                 kind = event["type"]
                 if kind == "agent.session.requires_action":
+                    if function_handler is not None:
+                        for action in client.retrieve(session_id).get("required_actions", []):
+                            if action.get("type") != "function_call":
+                                raise ManagedError("Unexpected managed action.")
+                            identity = (action["turn_id"], action["call_id"])
+                            if identity in function_calls:
+                                continue
+                            if len(function_calls) >= 16:
+                                raise ManagedError("Managed function call budget exhausted.")
+                            result = function_handler(action["name"], action["arguments"])
+                            client.send(session_id, {
+                                "type": "agent.session.input.tool_result",
+                                "turn_id": identity[0], "call_id": identity[1],
+                                "success": True, "output": json.dumps(result),
+                            })
+                            function_calls.add(identity)
+                        continue
                     if host is None:
                         raise ManagedError("Unexpected tool or approval request in sandbox draft.")
                     for action in client.retrieve(session_id).get("required_actions", []):
