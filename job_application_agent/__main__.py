@@ -74,6 +74,8 @@ def _main() -> int:
     prep.add_argument("--answers", type=Path, required=True)
     prep.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
     prep.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
+    prep.add_argument("--allow-post-path", action="append", default=[],
+                      help="Opt into manual online takeover after review; exact same-host POST path.")
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
@@ -85,7 +87,7 @@ def _main() -> int:
             from job_application_agent.approved_executor import prepare_offline
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
             return 0 if prepare_offline(client, args.url, args.model, args.resume,
-                                        args.answers, args.resume_cache) else 1
+                                        args.answers, args.resume_cache, online_paths=args.allow_post_path) else 1
         if args.command == "applicant-evidence":
             from job_application_agent.applicant_tools import cached_resume_candidates, load_answers
             with span("resume_read"):
