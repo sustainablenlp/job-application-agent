@@ -1,4 +1,4 @@
-"""Offline preparation only; never reconnect or submit."""
+"""Offline automated preparation; optional explicitly authorized manual takeover."""
 import hashlib
 from pathlib import Path
 
@@ -98,8 +98,10 @@ def execute_offline(page, schema, plan, permitted, pdf):
     return len(expected)
 
 
-def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, ask=input, show=print):
+def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(), ask=input, show=print):
     from playwright.sync_api import sync_playwright, Error
+    from job_application_agent.online_handoff import validate_paths, manual_online
+    online_paths = validate_paths(online_paths)
     host = validate_url(url)
     if not _manual_decision("Open authorized site for manual sign-in? START or CANCEL: ", "START", ask, show):
         return False
@@ -135,8 +137,12 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
             with span("execution"):
                 count = execute_offline(page, schema, plan, permitted, pdf)
             show(f"Verified {count} approved controls locally. No server upload or submission verified.")
-            return _manual_decision("Review offline browser: REVIEWED or CANCEL: ", "REVIEWED", ask, show)
+            if not _manual_decision("Review offline browser: REVIEWED or CANCEL: ", "REVIEWED", ask, show):
+                return False
+            if online_paths:
+                return manual_online(context, page, host, online_paths, ask=ask, show=show)
+            return True
         except Error:
-            raise ManagedError("Browser preparation stopped; partial local changes discarded.") from None
+            raise ManagedError("Browser preparation stopped; any authorized online changes may persist.") from None
         finally:
             browser.close()
