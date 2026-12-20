@@ -51,16 +51,15 @@ None of these commands offers any submission or follow-up task API. The sandbox 
 Use an OpenAI Platform API key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions and a project with access to the Agents API beta. Export it in your terminal (do not commit it). The default model is the cost-efficient `gpt-6-luna`; set `OPENAI_AGENT_MODEL` to another supported managed-agent model if needed (for example, `make demo-local OPENAI_AGENT_MODEL=gpt-6.2-sol`). An explicit CLI `--model` option takes precedence over the environment variable. GPT planning still requires an authorized API key and available OpenAI Platform usage/billing quota; local Playwright does not use an additional model or hosted browser session.
 
 ```sh
-make tests
-make tests-browser
+make ci
 make run
 export OPENAI_API_KEY="your-key"
 make demo-local
 ```
 
-Both `make tests-browser` and `make demo-local` automatically install the required Playwright Chromium browser and reuse the existing browser installation on subsequent runs. No separate setup command is necessary. On Linux, pass `BROWSER_INSTALL_ARGS=--with-deps` if system dependencies also need installation. The local demo does not accept a job URL: the fixture is read directly from the repository into a new browser context. Web requests from the page are blocked and service workers are disabled. The plan uses a reserved fixture identifier that is never navigated to. The browser is visible by default; use `make demo-local ARGS='--headless'` for headless operation. Only the synthetic profile and resume are available, and the resume path in the plan is mapped to predefined bytes rather than to a local file. There is no login, live-site write, or submission path. `make tests-browser` uses real Chromium and mocked GPT responses, so it does not require an API key or incur API charges.
+`make ci` runs the fast unit and real-browser integration tests together, sharing dependency setup. Use `make tests` for unit tests only. Both `make tests-browser` and `make demo-local` automatically install the required Playwright Chromium browser and reuse the existing browser installation on subsequent runs. No separate setup command is necessary. On Linux, pass `BROWSER_INSTALL_ARGS=--with-deps` if system dependencies also need installation. The local demo does not accept a job URL: the fixture is read directly from the repository into a new browser context. Web requests from the page are blocked and service workers are disabled. The plan uses a reserved fixture identifier that is never navigated to. The browser is visible by default; use `make demo-local ARGS='--headless'` for headless operation. Only the synthetic profile and resume are available, and the resume path in the plan is mapped to predefined bytes rather than to a local file. There is no login, live-site write, or submission path. `make tests-browser` uses real Chromium and mocked GPT responses, so it does not require an API key or incur API charges.
 
-To save a review screenshot, create a local ignored `outputs/` directory and pass `ARGS='--screenshot outputs/review.png'` to `make demo-local` (for hosted commands, use `ARGS='--screenshot outputs/review.jpg'`). Images are private and not overwritten. Successive demo attempts use distinct names (for example, `outputs/review-attempt-2.png`).
+To save a review screenshot under the ignored `outputs/` directory, pass `ARGS='--screenshot outputs/review.png'` to `make demo-local` (for hosted commands, use `ARGS='--screenshot outputs/review.jpg'`). Missing screenshot parent directories are created automatically. Images are private and not overwritten. Successive demo attempts use distinct names (for example, `outputs/review-attempt-2.png`).
 
 ### Diagnose managed sessions
 
@@ -73,7 +72,7 @@ make session-turns SESSION_ID=sess_...
 make cleanup SESSION_ID=sess_...
 ```
 
-The targets print the raw JSON response, including turn errors when present, and do not create, resume, cancel, or delete sessions. Do not share the output without redacting sensitive session data. A usage/billing failure requires resolving the OpenAI Platform organization's usage/billing limit before retrying the GPT step. Successful sessions are still deleted automatically; inactive sessions expire after 30 minutes.
+The diagnostic targets print the raw JSON response, including turn errors when present, and do not create, resume, cancel, or delete sessions. Diagnostics and cleanup require only the Python virtual environment and an API key, so a failed package or browser installation does not prevent investigation. Do not share the output without redacting sensitive session data. A usage/billing failure requires resolving the OpenAI Platform organization's usage/billing limit before retrying the GPT step. Successful sessions are still deleted automatically; inactive sessions expire after 30 minutes.
 
 To manually examine the fixture locally, run `make serve-fixture` and open `http://127.0.0.1:8000/application.html` (not required by `make demo-local`). To inspect a real public form, use `make inspect JOB_URL="https://jobs.example.com/apply"` with an authorized URL. To test with the **hosted** browser, publish only `fixtures/application.html` on an HTTPS test host you control (the remote browser cannot reach localhost), then run:
 
@@ -461,8 +460,9 @@ Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To
 | --- | --- |
 | `make venv` | Creates the local `.venv/` if needed. Git ignores this directory. |
 | `make resolve-requirements` | Creates the environment if needed and installs from `requirements.txt`. |
-| `make tests` or `make` | Sets up the environment and runs the test suite. |
-| `make run` | Sets up the environment and launches the CLI. Use `ARGS='--help'` or other CLI arguments. |
+| `make tests` or `make` | Sets up the environment and runs the fast unit tests without Chromium. |
+| `make ci` | Runs unit and browser integration tests with shared setup; same target as GitHub CI. |
+| `make run` | Launches the CLI with the selected subcommand's prerequisites. Use `ARGS='--help'` or other CLI arguments. |
 | `make inspect JOB_URL=...` | Start an inspection-only managed browser session. |
 | `make draft JOB_URL=...` | Generate a fixture plan in a network-disabled sandbox without opening a browser. |
 | `make demo JOB_URL=...` | Run both iterative feedback and approval loops on a hosted inert fixture. |
@@ -476,4 +476,4 @@ Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To
 
 Set `VENV` to use a different environment directory. Use a fresh directory when switching interpreters.
 
-GitHub Actions runs `make tests` and `make tests-browser BROWSER_INSTALL_ARGS=--with-deps` with Python 3.12 on branch pushes and pull requests.
+GitHub Actions runs `make ci BROWSER_INSTALL_ARGS=--with-deps` with Python 3.12 on branch pushes and pull requests.

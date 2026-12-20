@@ -1,11 +1,13 @@
 """Offline local provider gating and debug CLI tests."""
 
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 from job_application_agent.__main__ import main
-from job_application_agent.local_browser import LOCAL_FIXTURE_URL, _apply, local_execution
+from job_application_agent.local_browser import LOCAL_FIXTURE_URL, _apply, _save_screenshot, local_execution
 from job_application_agent.managed import ApprovedPlan, DraftAction, ManagedError, SYNTHETIC_RESUME, parse_plan, run_demo
 from test_planning import draft_json, finished_draft
 
@@ -38,6 +40,19 @@ class LocalProviderTests(unittest.TestCase):
         page.reset_mock()
         _apply(page, DraftAction("sponsorship", "skip", None))
         page.locator.assert_not_called()
+
+    def test_local_screenshot_creates_parent_and_never_overwrites(self):
+        page = Mock()
+        page.screenshot.return_value = b"synthetic image"
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "outputs" / "review.png"
+            _save_screenshot(page, path)
+            self.assertEqual(path.read_bytes(), b"synthetic image")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            page.screenshot.return_value = b"replacement"
+            with self.assertRaises(FileExistsError):
+                _save_screenshot(page, path)
+            self.assertEqual(path.read_bytes(), b"synthetic image")
 
     def test_local_provider_rejects_forged_actions_before_browser(self):
         draft = parse_plan(draft_json(), LOCAL_FIXTURE_URL)

@@ -15,7 +15,7 @@ class LocalBrowserIntegrationTests(unittest.TestCase):
     def test_verified_fields_and_file_selection(self):
         approved = ApprovedPlan(parse_plan(draft_json(), LOCAL_FIXTURE_URL))
         with TemporaryDirectory() as directory:
-            screenshot = Path(directory) / "review.png"
+            screenshot = Path(directory) / "outputs" / "review.png"
             with local_execution(
                 LOCAL_FIXTURE_URL, approved, headless=True,
                 screenshot_path=screenshot, show=Mock(),
@@ -64,7 +64,7 @@ class LocalBrowserIntegrationTests(unittest.TestCase):
             return answer
 
         with TemporaryDirectory() as directory:
-            screenshot = Path(directory) / "review.png"
+            screenshot = Path(directory) / "outputs" / "review.png"
             self.assertTrue(run_demo(
                 client, LOCAL_FIXTURE_URL, "model", local=True, headless=True,
                 ask=ask, show=Mock(), screenshot_path=screenshot,

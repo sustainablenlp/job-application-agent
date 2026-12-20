@@ -7,6 +7,7 @@ is deliberately small so a future harness can replace it.
 import base64
 import ipaddress
 import json
+import os
 import re
 import sys
 from collections.abc import Callable, Iterable, Iterator
@@ -502,6 +503,14 @@ def draft_plan(
     return parse_plan(output, url, revised=revised)
 
 
+def write_screenshot(path: Path, image: bytes) -> None:
+    """Create missing output directories and save a private, non-overwritten image."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as output:
+        output.write(image)
+
+
 def _attempt_screenshot(path: Path | None, attempt: int) -> Path | None:
     if path is None or attempt == 1:
         return path
@@ -689,11 +698,7 @@ def _run_turn(
             if not completed:
                 raise ManagedError("Event stream ended before the root turn completed.")
         if screenshot_path is not None and screenshot is not None:
-            # Never overwrite a previous image; restrict permissions on creation.
-            import os
-            fd = os.open(screenshot_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as image:
-                image.write(screenshot)
+            write_screenshot(screenshot_path, screenshot)
             show(f"Review screenshot: {screenshot_path}")
         elif screenshot_path is not None:
             show("No browser screenshot was returned.")

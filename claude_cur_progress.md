@@ -49,3 +49,5 @@
 - Changed the default managed model from GPT-6 Astra to GPT-6 Luna to reduce token costs; retained the Make/environment and CLI model overrides.
 
 - Made Chromium provisioning a Make prerequisite of browser integration tests and local demo launches (including the generic launcher); CI passes its Linux dependency-install flag directly to the browser test target.
+
+- Audited the Make dependency graph: removed redundant virtualenv dependencies, kept session diagnostics/cleanup independent of third-party installs, matched generic launcher prerequisites to dedicated commands, added `make ci` for local/CI parity, and made screenshot parent directory creation automatic.

@@ -9,6 +9,7 @@ from typing import Any
 
 from job_application_agent.managed import (
     ApprovedPlan, DraftAction, ManagedError, SYNTHETIC_RESUME, validate_approved_plan,
+    write_screenshot,
 )
 
 # Logical plan identity only. Never navigated to or sent to the planner.
@@ -76,9 +77,7 @@ def _save_screenshot(page: Any, path: Path) -> None:
     if path.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
         raise ManagedError("Local screenshot must use .png, .jpg or .jpeg.")
     image = page.screenshot(type="png" if path.suffix.lower() == ".png" else "jpeg")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as output:
-        output.write(image)
+    write_screenshot(path, image)
 
 
 @contextmanager

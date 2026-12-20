@@ -2,9 +2,12 @@ PYTHON ?= python3.12
 VENV ?= .venv
 VENV_PYTHON ?= $(VENV)/bin/python
 
-.PHONY: all venv resolve-requirements tests run
+.PHONY: all ci venv resolve-requirements tests run
 
 all: tests
+
+# Full local/CI validation, with shared prerequisites resolved once.
+ci: tests tests-browser
 
 venv:
 	@test -x "$(VENV_PYTHON)" || "$(PYTHON)" -m venv "$(VENV)"
@@ -12,15 +15,25 @@ venv:
 resolve-requirements: venv
 	"$(VENV_PYTHON)" -m pip install --disable-pip-version-check -r requirements.txt
 
-tests: venv resolve-requirements
+tests: resolve-requirements
 	"$(VENV_PYTHON)" -m unittest discover -s tests
-
-run: venv resolve-requirements
-	"$(VENV_PYTHON)" -m job_application_agent $(ARGS)
 
 # Pass URL/ID through the environment, not through shell evaluation.
 ARGS ?=
 export JOB_URL SESSION_ID OPENAI_AGENT_MODEL
+
+# Match the dedicated target's prerequisites for generic CLI dispatch.
+RUN_DEPENDENCY := resolve-requirements
+ifeq ($(firstword $(ARGS)),demo-local)
+RUN_DEPENDENCY := install-browser
+endif
+ifneq ($(filter session-status session-turns cleanup,$(firstword $(ARGS))),)
+RUN_DEPENDENCY := venv
+endif
+
+run: $(RUN_DEPENDENCY)
+	"$(VENV_PYTHON)" -m job_application_agent $(ARGS)
+
 .PHONY: inspect draft demo demo-local cleanup session-status session-turns serve-fixture install-browser tests-browser
 
 inspect: resolve-requirements
@@ -41,7 +54,7 @@ session-status: venv
 session-turns: venv
 	"$(VENV_PYTHON)" -m job_application_agent session-turns
 
-cleanup: resolve-requirements
+cleanup: venv
 	"$(VENV_PYTHON)" -m job_application_agent cleanup
 
 serve-fixture: venv
@@ -56,9 +69,3 @@ install-browser: resolve-requirements
 
 tests-browser: install-browser
 	"$(VENV_PYTHON)" -m unittest discover -s tests -p browser_integration.py
-
-
-# The generic launcher can also dispatch demo-local.
-ifeq ($(firstword $(ARGS)),demo-local)
-run: install-browser
-endif

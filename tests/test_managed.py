@@ -99,7 +99,7 @@ class ManagedTests(unittest.TestCase):
         ask = Mock(return_value="y")
         show = Mock()
         with TemporaryDirectory() as temp:
-            image = Path(temp) / "review.jpg"
+            image = Path(temp) / "outputs" / "review.jpg"
             run_browser(client, URL, "model", fixture=False, ask=ask, show=show,
                         screenshot_path=image)
             self.assertEqual(image.read_bytes(), b"image")
