@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 from job_application_agent.local_browser import LOCAL_FIXTURE_URL
-from job_application_agent.discovery import inspect_local
+from job_application_agent.tools import inspect_form as inspect_local
 from job_application_agent.discovered_planning import review_discovered_plan
 from job_application_agent.managed import (
     AgentsClient, DEFAULT_MODEL, ManagedError, draft_plan, run_browser, run_demo, validate_url,
@@ -84,12 +84,15 @@ def _main() -> int:
     prep.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
     prep.add_argument("--max-pages", type=int, default=1, metavar="N",
                       help="Opt into up to N separately reviewed application pages (1-10).")
+    prep.add_argument("--auto-next", action="store_true",
+                      help="Opt into a separately approved offline Next click (requires --max-pages >=2; no online paths).")
     prep.add_argument("--allow-post-path", action="append", default=[],
                       help="Opt into manual online transitions or final takeover; exact same-host POST path.")
     prep.add_argument("--upload-receipt", type=Path,
                       help="Opt into validation of a local JSON receipt contract for an explicitly allowed POST path.")
     prep.add_argument("--capture-feedback", action="store_true",
                       help="Opt into a local structural feedback preview and optional save after browser closure.")
+    commands.add_parser("tools", help="List the public application tools and their execution boundaries.")
     feedback = commands.add_parser("review-feedback", help="Validate and review a saved structural feedback report locally.")
     feedback.add_argument("path", type=Path)
     evaluation = commands.add_parser("evaluate", help="Evaluate only bundled synthetic cases; no live ATS access.")
@@ -152,6 +155,11 @@ def _main() -> int:
             print(json.dumps(report, indent=2, sort_keys=True))
             passed = (not args.check or report["gate_passed"]) and report.get("comparison", {}).get("passed", True)
             return 0 if passed else 1
+        if args.command == "tools":
+            from dataclasses import asdict
+            from job_application_agent.tools import TOOL_CATALOG
+            print(json.dumps([asdict(spec) for spec in TOOL_CATALOG], indent=2))
+            return 0
         if args.command == "review-feedback":
             from job_application_agent.feedback_capture import load_report, summarize_report
             report = load_report(args.path)
@@ -160,27 +168,26 @@ def _main() -> int:
         if args.command == "prepare-offline":
             if not args.url:
                 parser.error("Set JOB_URL or provide an application URL.")
-            from job_application_agent.approved_executor import prepare_offline, validate_page_limit
-            validate_page_limit(args.max_pages)
+            from job_application_agent.approved_executor import validate_navigation_options
+            from job_application_agent.tools import prepare_application
+            validate_navigation_options(args.max_pages, args.auto_next, args.allow_post_path)
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
-            return 0 if prepare_offline(client, args.url, args.model, args.resume,
+            return 0 if prepare_application(client, args.url, args.model, args.resume,
                                         args.answers, args.resume_cache, online_paths=args.allow_post_path,
                                         embedding_model=args.embedding_model, max_pages=args.max_pages,
                                         upload_receipt=args.upload_receipt,
-                                        capture_feedback=args.capture_feedback) else 1
+                                        capture_feedback=args.capture_feedback, auto_next=args.auto_next) else 1
         if args.command == "applicant-evidence":
             if (args.query is None) != (args.embedding_model is None):
                 parser.error("Semantic search requires both --query and --embedding-model.")
-            from job_application_agent.applicant_tools import cached_resume_candidates, load_answers
+            from job_application_agent.tools import load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers
             with span("resume_read"):
                 candidates = cached_resume_candidates(args.resume, args.resume_cache)
             with span("answer_load"):
                 answers = load_answers(args.answers)
             if args.query is not None:
-                from job_application_agent.evidence_tools import EvidenceTools
-                from job_application_agent.semantic_evidence import LocalSentenceEncoder
-                tools = EvidenceTools(candidates, answers, encode=LocalSentenceEncoder(args.embedding_model))
-                output = tools.call("search_semantic_evidence", {"query": args.query})
+                from job_application_agent.tools import search_semantic_evidence
+                output = search_semantic_evidence(candidates, answers, args.query, args.embedding_model)
             else:
                 output = {"resume_candidates": candidates, "configured_answers": answers}
             print(json.dumps(output, indent=2))
@@ -219,8 +226,8 @@ def _main() -> int:
                     parser.error("Private planning requires both --resume and --answers.")
                 if input("Use private applicant evidence for local review only? [y/N] ").strip().lower() != "y":
                     return 1
-                from job_application_agent.applicant_tools import cached_resume_candidates, load_answers
-                from job_application_agent.private_planning import private_mappings
+                from job_application_agent.tools import load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers
+                from job_application_agent.tools import map_fields as private_mappings
                 with span("resume_read"):
                     candidates = cached_resume_candidates(args.resume, args.resume_cache)
                 with span("answer_load"):

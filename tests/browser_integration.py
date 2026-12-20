@@ -240,6 +240,12 @@ class AriaListboxIntegrationTests(unittest.TestCase):
 
 class MultiPageIntegrationTests(unittest.TestCase):
     def test_same_url_browser_steps_get_separate_offline_approvals(self):
+        self._same_url_steps(auto_next=False)
+
+    def test_approved_offline_next_gets_fresh_plan_without_manual_handoff(self):
+        self._same_url_steps(auto_next=True)
+
+    def _same_url_steps(self, *, auto_next):
         import os
         from unittest.mock import patch
         from playwright.sync_api import sync_playwright
@@ -255,7 +261,7 @@ class MultiPageIntegrationTests(unittest.TestCase):
           <div id="step2" hidden><label for="second">Last name</label>
           <input id="second" required><button id="submit" type="button"
           onclick="window.submitted=true">Submit</button></div>"""
-        decisions = iter(["APPROVE", "REVIEWED", "NEXT", "APPROVE", "REVIEWED"])
+        decisions = iter(["APPROVE", "REVIEWED", "NEXT"] + (["CLICK NEXT"] if auto_next else []) + ["APPROVE", "REVIEWED"])
         plans = []
 
         def draft(client, schema, model, *, permitted, show):
@@ -293,7 +299,7 @@ class MultiPageIntegrationTests(unittest.TestCase):
                     reviewed = prepare_pages(Mock(), context, page, "jobs.example.com", url, "gpt-6-luna",
                                              {}, {"First name": "Alex", "Last name": "Example"}, b"pdf",
                                              max_pages=2, online_paths=(), embedding_model=None,
-                                             ask=lambda _: next(decisions), show=Mock(), capture=capture)
+                                             ask=lambda _: next(decisions), show=Mock(), capture=capture, auto_next=auto_next)
                 self.assertEqual(reviewed, [{}, {}])
                 report = capture.finish("completed")
                 self.assertEqual(summarize_report(report)["locally_verified"], 2)
@@ -301,7 +307,10 @@ class MultiPageIntegrationTests(unittest.TestCase):
                 serialized = json.dumps(report)
                 for private in (url, "First name", "Last name", "Alex", "Example", "configured_answer"):
                     self.assertNotIn(private, serialized)
-                handoff.assert_called_once()
+                if auto_next:
+                    handoff.assert_not_called()
+                else:
+                    handoff.assert_called_once()
                 self.assertNotEqual(plans[0].snapshot_id, plans[1].snapshot_id)
                 self.assertEqual(plans[0].actions[0].field, plans[1].actions[0].field)
                 self.assertEqual(page.locator("#second").input_value(), "Example")

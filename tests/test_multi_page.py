@@ -140,3 +140,25 @@ class MultiPageTests(unittest.TestCase):
         ])
         self.assertEqual(reviewed, [{"Question": "first answer"}, {"Question": "different answer"}])
         self.assertEqual(self.execute.call_args_list[1].args[3]["f001"].value, "different answer")
+
+    def test_typed_but_skipped_answer_is_not_offered_for_memory(self):
+        def skip(client, schema, model, *, permitted, show):
+            return parse_discovered_plan(json.dumps({"actions": [
+                {"field": field.id, "action": "skip", "profile_key": None}
+                for field in schema.fields
+            ]}), schema, permitted=permitted)
+        self.draft.side_effect = skip
+        self.assertEqual(self.run_pages([form("Question")],
+            ["RESOLVE", "typed", "APPROVE", "REVIEWED"], max_pages=1), [{}])
+
+    def test_auto_next_uses_click_tool_not_manual_transition(self):
+        self.snapshots.side_effect = [form("First"), form("Second")]
+        with patch("job_application_agent.approved_executor.click_next_offline", return_value=True) as click:
+            reviewed = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
+                {}, {}, b"pdf", max_pages=2, online_paths=(), embedding_model=None,
+                ask=Mock(side_effect=["RESOLVE", "one", "APPROVE", "REVIEWED", "NEXT",
+                                      "RESOLVE", "two", "APPROVE", "REVIEWED"]),
+                show=self.show, auto_next=True)
+        self.assertEqual(reviewed, [{"First": "one"}, {"Second": "two"}])
+        click.assert_called_once()
+        self.transition.assert_not_called()

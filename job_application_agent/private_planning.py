@@ -59,6 +59,8 @@ def private_mappings(schema, candidates, answers):
         elif (label in {"phone", "phone number", "mobile phone", "telephone"} | adapter.phone_labels
               and field.kind in {"text", "tel"}):
             key = "phone"
+        elif label in KNOWN_LABELS["linkedin_url"] and field.kind in {"text", "url"}:
+            key = "linkedin_url"
         elif label in {"website", "website url", "portfolio", "portfolio url"} and field.kind in {"text", "url"}:
             key = "website_urls"
         values = candidates.get(key, [])

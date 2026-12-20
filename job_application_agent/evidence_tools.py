@@ -4,17 +4,7 @@ import re
 from job_application_agent.evidence_matching import resolve_answer
 from job_application_agent.semantic_evidence import SemanticEvidenceIndex
 
-TOOL_SCHEMAS = (
-    {"name": "lookup_common_answer", "description": "Resolve a configured answer with provenance.",
-     "parameters": {"type": "object", "properties": {"question": {"type": "string"}},
-                    "required": ["question"], "additionalProperties": False}},
-    {"name": "search_resume", "description": "Find verbatim resume evidence by keyword.",
-     "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
-                    "required": ["query"], "additionalProperties": False}},
-    {"name": "search_semantic_evidence", "description": "Find local resume and answer candidates for human review only.",
-     "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
-                    "required": ["query"], "additionalProperties": False}},
-)
+from job_application_agent.tools import LOCAL_EVIDENCE_SCHEMAS as TOOL_SCHEMAS
 
 
 class EvidenceTools:

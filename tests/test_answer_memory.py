@@ -41,3 +41,16 @@ class AnswerMemoryTests(unittest.TestCase):
             {"willing to relocate": "Yes", "Preferred work arrangement": "Remote", "Salary": "100"},
             {"Are you willing to relocate?": "No", "Work arrangement preference": "Remote"},
         ]), {"Preferred work arrangement": "Remote"})
+
+    def test_new_exact_question_and_nonportable_filter(self):
+        eligible = merge_reviewed_answers([
+            {"What languages do you speak?": "English", "C++ experience?": "Yes",
+             "Current salary?": "100", "Will you require sponsorship?": "No",
+             "Why this company?": "Great", "Password": "private"},
+            {" what languages do you speak? ": "English", "C# experience?": "No"},
+        ])
+        self.assertEqual(eligible, {"What languages do you speak?": "English",
+                                    "C++ experience?": "Yes", "C# experience?": "No"})
+        self.assertEqual(merge_reviewed_answers([
+            {"What languages do you speak?": "English"}, {"WHAT LANGUAGES DO YOU SPEAK?": "French"},
+        ]), {})

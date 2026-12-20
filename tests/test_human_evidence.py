@@ -46,3 +46,23 @@ class HumanEvidenceTests(unittest.TestCase):
                                   confirmed=confirmed, evidence_tools=tools)
         self.assertEqual(result["f1"].value, "Yes")
         self.assertEqual(confirmed, {"Current question": "Yes"})
+
+    def test_optional_and_radio_group_resolution(self):
+        from job_application_agent.human_evidence import needs_human_input
+        schema = NS(fields=[
+            field("f1", "Additional skills", required=False),
+            field("f2", "Yes", "radio", name="travel", group="Can you travel?"),
+            field("f3", "No", "radio", name="travel", group="Can you travel?"),
+        ])
+        self.assertTrue(needs_human_input(schema, {}))
+        confirmed, confirmed_fields = {}, {}
+        answers = iter(["Python", "No"])
+        resolved = resolve_required(schema, {}, ask=lambda _: next(answers), show=Mock(),
+                                    include_optional=True, confirmed=confirmed,
+                                    confirmed_fields=confirmed_fields)
+        self.assertEqual(resolved["f1"].value, "Python")
+        self.assertEqual((resolved["f3"].action, resolved["f3"].value), ("check", "true"))
+        self.assertNotIn("f2", resolved)
+        self.assertEqual(confirmed, {"Additional skills": "Python", "Can you travel?": "No"})
+        self.assertEqual(confirmed_fields, {"f1": "Additional skills", "f3": "Can you travel?"})
+        self.assertFalse(needs_human_input(schema, resolved))

@@ -2,12 +2,7 @@
 import json
 from job_application_agent.managed import ManagedError
 
-INSPECT_MAPPING = {
-    "type": "function", "name": "inspect_mapping",
-    "description": "Inspect the permitted action reference for an observed field.",
-    "parameters": {"type": "object", "properties": {"field": {"type": "string"}},
-                   "required": ["field"], "additionalProperties": False},
-}
+from job_application_agent.tools import INSPECT_MAPPING
 
 
 def mapping_handler(schema, mappings):

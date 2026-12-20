@@ -1,0 +1,73 @@
+"""Public surface, private evidence and approval boundary regression tests."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import tools
+from job_application_agent import tools as api
+from job_application_agent.managed import ManagedError
+
+
+class PublicToolsTests(unittest.TestCase):
+    def test_catalog_and_native_tool_boundary(self):
+        names = [tool.name for tool in api.TOOL_CATALOG]
+        self.assertEqual(len(names), len(set(names)))
+        for name in names:
+            self.assertIs(getattr(tools, name), getattr(api, name))
+            self.assertTrue(callable(getattr(api, name)))
+        schemas, _ = api.bind_managed_tools(Mock(fields=[]), {})
+        self.assertEqual([schema["name"] for schema in schemas], ["inspect_mapping"])
+        self.assertEqual([s.name for s in api.TOOL_CATALOG if s.owner == "managed"], ["inspect_mapping"])
+        schemas[0]["name"] = "changed"
+        self.assertEqual(api.INSPECT_MAPPING["name"], "inspect_mapping")
+
+    def test_execute_requires_approval_before_browser_access(self):
+        page = Mock()
+        with self.assertRaisesRegex(ManagedError, "approval"):
+            api.execute_approved_plan(page, Mock(), Mock(), {}, b"pdf", approved=False)
+        self.assertEqual(page.mock_calls, [])
+
+    def test_resume_freshness_and_confirmation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pdf, cache = [Path(directory) / name for name in ("resume.pdf", "cache.json")]
+            pdf.write_bytes(b"synthetic pdf")
+            self.assertEqual(api.resume_status(pdf, cache), "new")
+            with patch("job_application_agent.applicant_tools.read_resume", return_value="a@example.com") as read:
+                ask = Mock(return_value="yes")
+                original = api.load_resume_evidence(pdf, cache, ask=ask)
+                ask.assert_not_called()
+                self.assertEqual(api.resume_status(pdf, cache), "unchanged")
+                self.assertEqual(api.load_resume_evidence(pdf, cache, ask=ask), original)
+                read.assert_called_once()
+                ask.assert_called_once()
+                api.load_resume_evidence(pdf, cache, ask=lambda _: "no")
+                self.assertEqual(read.call_count, 2)
+                pdf.write_bytes(b"updated pdf")
+                self.assertEqual(api.resume_status(pdf, cache), "updated")
+                api.load_resume_evidence(pdf, cache, ask=ask)
+                self.assertEqual(read.call_count, 3)
+                ask.assert_called_once()
+                record = json.loads(cache.read_text())
+                record["schema_version"] = 2
+                cache.write_text(json.dumps(record))
+                self.assertEqual(api.resume_status(pdf, cache), "refresh_required")
+                api.load_resume_evidence(pdf, cache, ask=ask)
+                self.assertEqual(read.call_count, 4)
+
+                def changes_pdf(_):
+                    pdf.write_bytes(b"newer pdf")
+                    return "yes"
+
+                with self.assertRaisesRegex(ValueError, "changed during confirmation"):
+                    api.load_resume_evidence(pdf, cache, ask=changes_pdf)
+
+    def test_common_answer_duplicate_keys_and_linkedin_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "answers.json"
+            path.write_text('{"Question": "a", "Question": "b"}')
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                api.load_common_answers(path)
+        result = api.extract_resume("https://www.linkedin.com/in/alex-example https://linkedin.com/company/example https://example.com/in/example")
+        self.assertEqual(result["linkedin_url"], ["https://www.linkedin.com/in/alex-example"])
