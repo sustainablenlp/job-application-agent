@@ -7,7 +7,7 @@ import sys
 import time
 import uuid
 
-OPERATIONS = frozenset({"cli", "resume_read", "answer_load", "discovery", "planning"})
+OPERATIONS = frozenset({"cli", "resume_read", "answer_load", "discovery", "planning", "execution"})
 
 
 _parent = ContextVar('telemetry_parent', default=None)
