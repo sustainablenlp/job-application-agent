@@ -1,6 +1,12 @@
 """Private evidence mapping; values never enter the managed planner."""
 from job_application_agent.discovered_planning import Mapping, KNOWN_LABELS, _normalized
 from job_application_agent.applicant_tools import lookup_answer
+from job_application_agent.evidence_matching import resolve_answer
+
+
+def _resolved(answers, question):
+    evidence = resolve_answer(answers, question)
+    return evidence.value if evidence else None
 
 
 def private_mappings(schema, candidates, answers):
@@ -19,14 +25,14 @@ def private_mappings(schema, candidates, answers):
             continue
         if field.kind == "radio":
             if field.group and field.name and field.label and field.locator.matches == 1:
-                answer = lookup_answer(answers, field.group)
+                answer = _resolved(answers, field.group)
                 group = [f for f in schema.fields if f.kind == "radio" and f.name == field.name]
                 if (answer == field.label and all(f.group == field.group for f in group)
                         and sum(f.label == answer for f in group) == 1):
                     result[field.id] = Mapping("check", "configured_answer", "true")
             continue
         if field.kind in {"select", "aria_listbox"}:
-            answer = lookup_answer(answers, field.label)
+            answer = _resolved(answers, field.label)
             if answer and not field.options_truncated:
                 matches = [o for o in field.options if o.label == answer]
                 if len(matches) == 1 and not matches[0].disabled:
@@ -34,7 +40,7 @@ def private_mappings(schema, candidates, answers):
             continue
         if field.kind not in {"text", "textarea", "email", "url", "tel"}:
             continue
-        answer = lookup_answer(answers, field.label)
+        answer = _resolved(answers, field.label)
         if answer is not None and answer.strip():
             result[field.id] = Mapping("fill", "configured_answer", answer)
             continue
