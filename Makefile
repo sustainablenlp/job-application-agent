@@ -81,3 +81,7 @@ install-browser: resolve-requirements
 
 tests-browser: install-browser
 	"$(VENV_PYTHON)" -m unittest discover -s tests -p browser_integration.py
+
+.PHONY: release
+release: venv
+	$(VENV_PYTHON) scripts/prepare_release.py
