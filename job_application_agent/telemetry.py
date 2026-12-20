@@ -1,5 +1,6 @@
 """Opt-in local telemetry; never record arguments, results or exceptions."""
 from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 import sys
@@ -7,6 +8,9 @@ import time
 import uuid
 
 OPERATIONS = frozenset({"cli", "resume_read", "answer_load", "discovery", "planning"})
+
+
+_parent = ContextVar('telemetry_parent', default=None)
 
 
 @contextmanager
@@ -22,18 +26,23 @@ def span(operation):
     if remote:
         try:
             from langsmith import RunTree
-            run = RunTree(name=operation, run_type="chain", inputs={},
-                          project_name=os.getenv("LANGSMITH_PROJECT", "job-application-agent"))
+            parent = _parent.get()
+            run = (parent.create_child(name=operation, run_type="chain", inputs={})
+                   if parent is not None else
+                   RunTree(name=operation, run_type="chain", inputs={},
+                           project_name=os.getenv("LANGSMITH_PROJECT", "job-application-agent")))
             run.post()
         except Exception:
             run = None
             print("LangSmith telemetry unavailable", file=sys.stderr)
+    token = _parent.set(run or _parent.get())
     try:
         yield
     except BaseException:
         outcome = "error"
         raise
     finally:
+        _parent.reset(token)
         if run is not None:
             try:
                 run.end(outputs={"outcome": outcome}, error="operation failed" if outcome == "error" else None)
