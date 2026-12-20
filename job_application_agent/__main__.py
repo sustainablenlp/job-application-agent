@@ -1,10 +1,12 @@
 """Command-line entry point for the job application agent."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import sys
 
+from job_application_agent.local_browser import LOCAL_FIXTURE_URL
 from job_application_agent.managed import (
     AgentsClient, DEFAULT_MODEL, ManagedError, draft_plan, run_browser, run_demo, validate_url,
 )
@@ -13,7 +15,7 @@ from job_application_agent.managed import (
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="job-application-agent",
-        description="Managed browser proof of concept for job application preparation.",
+        description="Sandbox planning and browser preparation proof of concept.",
     )
     commands = parser.add_subparsers(dest="command")
     for name, description in [
@@ -26,20 +28,46 @@ def main() -> int:
         command.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
         if name != "draft":
             command.add_argument("--screenshot", type=Path, default=None)
-    cleanup = commands.add_parser("cleanup", help="Delete a finished or cancelled session.")
-    cleanup.add_argument("session_id", nargs="?", default=os.getenv("SESSION_ID"))
+    local = commands.add_parser("demo-local", help="Run the review workflow on the bundled local fixture.")
+    local.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
+    local.add_argument("--screenshot", type=Path, default=None)
+    local.add_argument("--headless", action="store_true")
+    for name, description in [
+        ("cleanup", "Delete a finished or cancelled session."),
+        ("session-status", "Print managed session metadata (may contain sensitive data)."),
+        ("session-turns", "Print managed turn records (may contain sensitive data)."),
+    ]:
+        command = commands.add_parser(name, help=description)
+        command.add_argument("session_id", nargs="?", default=os.getenv("SESSION_ID"))
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
         return 0
     try:
-        if args.command == "cleanup":
+        if args.command in {"cleanup", "session-status", "session-turns"}:
             if not args.session_id:
-                cleanup.error("Set SESSION_ID or provide a session ID.")
+                parser.error("Set SESSION_ID or provide a session ID.")
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
-            client.delete(args.session_id)
-            print("Session deletion confirmed.")
+            if args.command == "cleanup":
+                client.delete(args.session_id)
+                print("Session deletion confirmed.")
+            else:
+                record = (
+                    client.retrieve(args.session_id) if args.command == "session-status"
+                    else client.turns(args.session_id)
+                )
+                # Explicit diagnostic request; JSON escaping protects the terminal.
+                print(json.dumps(record, indent=2))
             return 0
+        if args.command == "demo-local":
+            if input("Confirm local synthetic fixture (type TEST): ") != "TEST":
+                print("Demo cancelled.")
+                return 1
+            client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
+            return 0 if run_demo(
+                client, LOCAL_FIXTURE_URL, args.model, local=True,
+                headless=args.headless, screenshot_path=args.screenshot,
+            ) else 1
         if not args.url:
             parser.error("Set JOB_URL or provide an application URL.")
         validate_url(args.url)

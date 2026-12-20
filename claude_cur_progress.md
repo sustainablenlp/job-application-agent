@@ -39,3 +39,15 @@
 - A rejected browser result invalidates the prior plan approval for any future execution; the revised draft must pass review #1 again. A fresh inert fixture session is created only after approval, and review #2 repeats.
 - Constrained revisions support optional-field skips, configured website subsets/order, and synthetic experience rewrites; sensitive/fixed identity values and submission remain locked. Distinct screenshot paths preserve attempt history.
 - README diagrams and CLI usage describe both loops and production limitations. Offline validation covers multiple revisions and cancellation.
+
+## Local-first hybrid execution and diagnostics
+
+- Added read-only `make session-status SESSION_ID=...` and `make session-turns SESSION_ID=...` against the managed session and turns endpoints. Failure output points to these targets and cleanup; known billing errors are classified without echoing arbitrary error bodies. Unsuccessful sessions are preserved for diagnosis.
+- Added `make install-browser`, `make demo-local`, and `make tests-browser`. Local Playwright executes only the validated approved fixture plan, maps the synthetic resume to fixed bytes, checks final field values and ordered websites, blocks page network routes, and keeps the browser open through review #2. Revisions close the browser and require fresh sandbox approval.
+- Hosted inspection/demo remain available. No Vercel or other deployment is required. Local browser integration tests use mock GPT responses and are included in CI. Production ATS adapters, real applicant data and submission remain future work.
+
+- Changed the default managed model from GPT-6 Astra to GPT-6 Luna to reduce token costs; retained the Make/environment and CLI model overrides.
+
+- Made Chromium provisioning a Make prerequisite of browser integration tests and local demo launches (including the generic launcher); CI passes its Linux dependency-install flag directly to the browser test target.
+
+- Audited the Make dependency graph: removed redundant virtualenv dependencies, kept session diagnostics/cleanup independent of third-party installs, matched generic launcher prerequisites to dedicated commands, added `make ci` for local/CI parity, and made screenshot parent directory creation automatic.

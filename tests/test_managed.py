@@ -99,7 +99,7 @@ class ManagedTests(unittest.TestCase):
         ask = Mock(return_value="y")
         show = Mock()
         with TemporaryDirectory() as temp:
-            image = Path(temp) / "review.jpg"
+            image = Path(temp) / "outputs" / "review.jpg"
             run_browser(client, URL, "model", fixture=False, ask=ask, show=show,
                         screenshot_path=image)
             self.assertEqual(image.read_bytes(), b"image")
@@ -126,7 +126,30 @@ class ManagedTests(unittest.TestCase):
         )
         with self.assertRaises(ManagedError):
             run_browser(client, URL, "model", fixture=False, show=Mock())
-        client.delete.assert_called_once_with("sess_3")
+        client.delete.assert_not_called()  # Failed session retained for diagnostics.
+
+    def test_debug_requests_are_read_only(self):
+        client = AgentsClient("test-key")
+        client._opener = Mock()
+        for operation, suffix in [(client.retrieve, ""), (client.turns, "/turns")]:
+            client._opener.open.return_value = io.BytesIO(b'{"error":null}')
+            self.assertEqual(operation("sess_test"), {"error": None})
+            request = client._opener.open.call_args.args[0]
+            self.assertEqual(request.get_method(), "GET")
+            self.assertEqual(request.full_url, "https://api.openai.com/v1/agents/sessions/sess_test" + suffix)
+        with self.assertRaises(ManagedError):
+            client.turns("../other")
+
+    def test_billing_error_is_actionable_and_session_retained(self):
+        client = Mock()
+        client.create.return_value = "sess_billing"
+        client.stream.return_value = stream(
+            event("error", error={"message": "Your organization has reached a usage or billing limit."}),
+        )
+        with self.assertRaisesRegex(ManagedError, "usage or billing limit"):
+            run_browser(client, URL, "model", fixture=False, show=Mock())
+        client.delete.assert_not_called()
+        client.send.assert_called_with("sess_billing", {"type": "agent.session.input.cancel"})
 
     def test_transport_uses_agents_beta_header(self):
         client = AgentsClient("test-key")

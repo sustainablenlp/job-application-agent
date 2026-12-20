@@ -26,5 +26,5 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run tests
-        run: make tests
+      - name: Run full CI suite
+        run: make ci BROWSER_INSTALL_ARGS=--with-deps
