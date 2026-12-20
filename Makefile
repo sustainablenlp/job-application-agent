@@ -35,7 +35,7 @@ endif
 ifeq ($(firstword $(ARGS)),optimize-prompts)
 RUN_DEPENDENCY := install-optimizer
 endif
-ifneq ($(filter session-status session-turns cleanup,$(firstword $(ARGS))),)
+ifneq ($(filter session-status session-turns cleanup review-feedback,$(firstword $(ARGS))),)
 RUN_DEPENDENCY := venv
 endif
 

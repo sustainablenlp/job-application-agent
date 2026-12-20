@@ -88,6 +88,10 @@ def _main() -> int:
                       help="Opt into manual online transitions or final takeover; exact same-host POST path.")
     prep.add_argument("--upload-receipt", type=Path,
                       help="Opt into validation of a local JSON receipt contract for an explicitly allowed POST path.")
+    prep.add_argument("--capture-feedback", action="store_true",
+                      help="Opt into a local structural feedback preview and optional save after browser closure.")
+    feedback = commands.add_parser("review-feedback", help="Validate and review a saved structural feedback report locally.")
+    feedback.add_argument("path", type=Path)
     evaluation = commands.add_parser("evaluate", help="Evaluate only bundled synthetic cases; no live ATS access.")
     evaluation.add_argument("--split", choices=("development", "holdout", "all"), default="all")
     evaluation.add_argument("--managed", action="store_true", help="Explicitly run managed planning (API usage).")
@@ -148,6 +152,11 @@ def _main() -> int:
             print(json.dumps(report, indent=2, sort_keys=True))
             passed = (not args.check or report["gate_passed"]) and report.get("comparison", {}).get("passed", True)
             return 0 if passed else 1
+        if args.command == "review-feedback":
+            from job_application_agent.feedback_capture import load_report, summarize_report
+            report = load_report(args.path)
+            print(json.dumps({"summary": summarize_report(report), "report": report}, indent=2, sort_keys=True))
+            return 0
         if args.command == "prepare-offline":
             if not args.url:
                 parser.error("Set JOB_URL or provide an application URL.")
@@ -157,7 +166,8 @@ def _main() -> int:
             return 0 if prepare_offline(client, args.url, args.model, args.resume,
                                         args.answers, args.resume_cache, online_paths=args.allow_post_path,
                                         embedding_model=args.embedding_model, max_pages=args.max_pages,
-                                        upload_receipt=args.upload_receipt) else 1
+                                        upload_receipt=args.upload_receipt,
+                                        capture_feedback=args.capture_feedback) else 1
         if args.command == "applicant-evidence":
             if (args.query is None) != (args.embedding_model is None):
                 parser.error("Semantic search requires both --query and --embedding-model.")

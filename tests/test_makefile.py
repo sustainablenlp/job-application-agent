@@ -61,7 +61,7 @@ class MakefileTests(unittest.TestCase):
     def test_standard_library_targets_need_only_venv(self):
         for args in [
             ["venv"], ["serve-fixture"], ["session-status"], ["session-turns"], ["cleanup"],
-            ["run", "ARGS=session-status"], ["run", "ARGS=session-turns"], ["run", "ARGS=cleanup"],
+            ["run", "ARGS=session-status"], ["run", "ARGS=session-turns"], ["run", "ARGS=cleanup"], ["run", "ARGS=review-feedback feedback.json"],
         ]:
             with self.subTest(args=args):
                 output = self.dry_run(*args)

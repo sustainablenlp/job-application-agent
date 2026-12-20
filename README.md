@@ -44,6 +44,7 @@ flowchart TD
 | Synthetic evaluation, regression gates and A/B report comparison | Local `evaluation.py` (managed evaluation is opt-in) |
 | Controlled prompt experiments | `planner_prompts.py` / `prompt_experiment.py` (evaluation only; no automatic deployment) |
 | Reflective prompt search | Optional `gepa_optimizer.py` using the standalone GEPA engine and managed reflection sessions |
+| Opt-in local structural feedback and human review | `feedback_capture.py` (research observations only; no automatic corpus admission) |
 
 The managed session receives opaque field IDs, required flags and canonical action references, never raw applicant values or authenticated DOM labels. The only native function currently registered is `inspect_mapping`; raw resume and semantic answer-candidate searches stay local. Function results return to the same session via `agent.session.input.tool_result`. A 16-call limit and duplicate-call guard bound local dispatch. The custom JSON reasoning loop has been removed; the remaining event loop is transport, not model orchestration. Native API event compatibility still needs live verification. The local multi-page workflow is deterministic application control flow, not a custom agent reasoning loop; each page uses a fresh Agents API session and snapshot-bound plan.
 
@@ -475,7 +476,8 @@ job-application-agent/
 
 ### Phase 5 — Self-improvement (P2 / research)
 
-- [ ] Collect failures, corrections, and approved successful mappings.
+- [x] Capture opt-in structural preparation failures, human-resolved missing answers and reviewed outcomes without raw evidence.
+- [ ] Curate independently annotated synthetic reconstructions from reviewed feedback and measure improvement.
 - [x] Establish a small, versioned synthetic evaluation corpus with development/holdout splits and independent gold actions.
 - [x] Add field/action accuracy, correct abstention, unsafe-action counts, exact-case rate, fixture execution verification and evaluation latency; gate regressions in CI.
 - [ ] Collect independently sanitized live examples and measure real application completion, intervention count and token cost.
@@ -735,7 +737,7 @@ mkdir -p outputs
 
 Comparison requires the same report version, exact corpus hash, split, mode and browser-execution setting (managed model may differ). It rejects a decrease in correctness/coverage/exact/verified outcomes or an increase in unsafe/rejected/mismatched outcomes, including regressions on individual case IDs even if an aggregate improves. The baseline is an operator-provided record, not a trusted external evaluation attestation. Store reports under ignored `outputs/`; review changes to corpus/gold separately from candidate changes.
 
-This enables an evaluation-driven improvement workflow: establish a baseline, make a small reviewed prompt/policy/adapter change, compare on development, then run holdout once before promoting and keep CI green. The bounded prompt experiment below automates comparison and candidate selection, not prompt generation or deployment. The optional GEPA research runner below adds generated candidates. Failure capture from real applications, token/cost accounting, independent live benchmarks and autonomous code/policy changes are **not** implemented. The production managed harness and all approval boundaries are unchanged.
+This enables an evaluation-driven improvement workflow: establish a baseline, make a small reviewed prompt/policy/adapter change, compare on development, then run holdout once before promoting and keep CI green. The bounded prompt experiment below automates comparison and candidate selection, not prompt generation or deployment. The optional GEPA research runner below adds generated candidates. Local structural failure capture is described below. Token/cost accounting, independent live benchmarks and autonomous code/policy changes are **not** implemented. The production managed harness and all approval boundaries are unchanged.
 
 
 ## Controlled managed-planner prompt experiments
@@ -900,3 +902,86 @@ GEPA search engine with mocked managed model turns (including selection, budgets
 safety gates, refusal to evaluate holdout during search, and no deployment).
 GitHub Actions runs it as a separate job; `make ci` continues to test the default
 runtime and synthetic browser evaluation without installing GEPA.
+
+
+## Opt-in structural feedback for evaluation curation
+
+To collect a privacy-minimized account of an authorized application preparation
+attempt, add `--capture-feedback` to the existing `prepare-offline` command:
+
+```sh
+make prepare-offline ARGS="https://your-authorized-site.example/application --resume data/resume.pdf --answers data/answers.json --capture-feedback"
+```
+
+Capture is **off by default**. It does not change allowed mappings, the managed
+Agents API payload, approvals, local execution, online handoff, or answer-bank
+persistence. No additional site requests are made. Beginning at the first
+discovery attempt, it keeps a bounded structural observation in memory (at most
+10 pages and 200 fields per complete page). Incomplete or repeated snapshots are
+recorded as such, without field records.
+
+Each page records a coarse ATS category, terminal workflow stage and outcome.
+Each field uses only a fresh page-local ordinal and bounded enums/booleans:
+
+| Dimension | Recorded |
+| --- | --- |
+| Control | Allowlisted kind (otherwise other), required/disabled flags, locator missing/ambiguous/unique, truncated-options flag |
+| Evidence | Initial and post-resolution action category; no mapping references or values |
+| Human resolution | Not attempted, ineligible, blank skipped, invalid choice, or supplied answer; supplied means that the operator entered an accepted form input, not that its truth was independently verified |
+| Planning | Proposed action category or not planned, including explicit skip |
+| Execution | Not attempted, action loop entered, action returned, verification started, or locally verified |
+| Review | Page reviewed, cancelled or failed; last workflow stage, optional fixed operator issue category |
+
+An execution attempt can fail before the browser action (e.g. snapshot
+revalidation); an applied action is not verified. A field marked locally
+verified passed the existing local check at that moment, not a server receipt
+or submission, and a later page or session can still fail. Correctness of a
+mapped value is not inferred from execution success. Cancellation at a plan or
+browser review is not interpreted as a mapping error unless the operator
+categorizes the issue. The current workflow only resolves missing required
+answers; it does not directly edit rejected existing mappings.
+
+After the temporary browser closes (including on a normal failure or cancellation
+after discovery), optionally select a fixed issue category such as
+`missing_evidence`, `wrong_mapping`, `unsupported_control`, `planner_output`,
+`verification` or `navigation`. Unrecognized input is discarded, not stored as
+free text. Review the complete structural JSON preview and type **SAVE FEEDBACK**
+to publish a new, randomly named mode-0600 JSON file under ignored
+`outputs/feedback/`. Any other response discards it. No reports are persisted
+before that consent; interruption/EOF or an unconfirmed browser close discards
+pending feedback. Preview/save failures do not authorize new actions or change
+the workflow result. Existing
+reports are never overwritten. Symlinked output directories are rejected.
+This is local data minimization, not an OS sandbox or an anonymity guarantee.
+
+No labels, option strings, raw field IDs, names, URLs, locators, snapshot hashes,
+applicant values, resume/answer-bank contents, model text, raw errors, timestamps
+or job identifiers are persisted in the structural report. The optional
+feedback does not enter telemetry, OpenAI Agents API, GEPA, or the corpus.
+Structural patterns may nevertheless be sensitive or identifying; keep the
+files local, do not sync them to shared drives, and delete them when no longer
+needed. Existing terminal review output is unchanged and can contain private
+values; this feature does not sanitize terminal scrollback or other logs.
+
+For a browser-free review, use the actual saved filename:
+
+```sh
+.venv/bin/python -m job_application_agent review-feedback outputs/feedback/feedback-REPLACE_WITH_ID.json
+```
+
+The reader validates exact versioned keys, allowlisted enums, ordinal bounds,
+basic workflow consistency and maximum size; malformed or unexpected fields
+are rejected without echoing input. It prints the structural report and summary
+counts (including initially/still unmapped required fields, human-supplied
+answers, mapped-but-skipped fields, and attempted-but-unverified controls).
+A report is an untrusted observation, not a signed attestation or a gold label.
+
+**Curation workflow:** review locally; select a failure pattern worth covering;
+hand-author a new synthetic fixture with fabricated labels/values and independent
+gold actions; review the new development case separately from the code/prompt
+candidate. Do not reconstruct private answers, automatically import actual
+reports or treat a human-supplied answer as truth. Existing evaluation and GEPA
+commands continue to read only the bundled corpus. Preserve a separate untouched
+holdout and use a different corpus hash/version after reviewed dataset updates.
+This PR adds the feedback collection substrate, not automated conversion of
+live observations into training data or measured improvements.

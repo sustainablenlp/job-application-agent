@@ -245,7 +245,9 @@ class MultiPageIntegrationTests(unittest.TestCase):
         from playwright.sync_api import sync_playwright
         from job_application_agent.approved_executor import prepare_pages
         from job_application_agent.discovered_planning import parse_discovered_plan
+        from job_application_agent.feedback_capture import FeedbackCapture, summarize_report
 
+        capture = FeedbackCapture()
         url = "https://jobs.example.com/application"
         fixture = """<div id="step1"><label for="first">First name</label>
           <input id="first" required><button id="next" type="button"
@@ -291,8 +293,14 @@ class MultiPageIntegrationTests(unittest.TestCase):
                     reviewed = prepare_pages(Mock(), context, page, "jobs.example.com", url, "gpt-6-luna",
                                              {}, {"First name": "Alex", "Last name": "Example"}, b"pdf",
                                              max_pages=2, online_paths=(), embedding_model=None,
-                                             ask=lambda _: next(decisions), show=Mock())
+                                             ask=lambda _: next(decisions), show=Mock(), capture=capture)
                 self.assertEqual(reviewed, [{}, {}])
+                report = capture.finish("completed")
+                self.assertEqual(summarize_report(report)["locally_verified"], 2)
+                self.assertEqual([p["outcome"] for p in report["pages"]], ["reviewed", "reviewed"])
+                serialized = json.dumps(report)
+                for private in (url, "First name", "Last name", "Alex", "Example", "configured_answer"):
+                    self.assertNotIn(private, serialized)
                 handoff.assert_called_once()
                 self.assertNotEqual(plans[0].snapshot_id, plans[1].snapshot_id)
                 self.assertEqual(plans[0].actions[0].field, plans[1].actions[0].field)
