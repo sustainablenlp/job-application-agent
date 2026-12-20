@@ -1,19 +1,22 @@
 # job-application-agent
 
-A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI includes managed GPT planning and local Playwright fixture execution.
+A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI includes managed GPT planning, local Playwright fixture execution, and read-only discovery and proposal generation for public application forms.
 
-> **Status:** Hybrid local-first proof of concept: managed OpenAI GPT planning, deterministic local Playwright execution on an inert fixture, and two human review loops. The original custom-harness architecture below remains a fallback proposal, not an implemented system.
+> **Status:** Hybrid local-first proof of concept: managed OpenAI GPT planning, deterministic local Playwright execution on an inert fixture, two human review loops, and read-only local inspection of public forms. The original custom-harness architecture below remains a fallback proposal, not an implemented system.
 
 ## Hybrid local-first experiment (current priority)
 
 Keep OpenAI's hosted Agents API for GPT planning and revisions in a network-disabled sandbox. Run deterministic browser preparation locally with Playwright on the laptop, without Vercel, a server, or a public fixture host. GitHub remains the source of truth. The hosted computer-use browser remains available for public-form inspection and the earlier hosted fixture experiment.
 
-The CLI has four workflow commands:
+The CLI provides these workflow commands:
 
 - **Inspect:** open a public application URL, enumerate fields and propose mappings without entering real personal information.
 - **Draft:** create a complete typed fixture action plan in a separate OpenAI-hosted sandbox with outbound network disabled and no browser tools. The plan contains ordered field operations, all website URLs, the resume upload and explicit skips. No external browser action is possible from this planning session.
 - **Demo (hosted):** run the sandbox-first workflow with two iterative human review gates. Review #1 shows the exact action plan and requires explicit `APPROVE` before opening a fresh browser on the user-controlled inert fixture. Review #2 shows the browser report and requires `REVIEWED` to rehearse final review. At either gate, `REVISE` collects specific feedback and returns it to an isolated sandbox to draft a correction. `CANCEL` ends the workflow. The fixture has no submission mechanism.
 - **Demo-local:** use the same GPT sandbox and review loops with the bundled HTML fixture in a fresh local Chromium browser. The executor checks the approved plan again, uses fixed selectors, selects the synthetic resume from memory, checks every final field and leaves the browser open for review #2. No public URL is loaded and no submission is available.
+
+- **Inspect-local:** inspect visible application controls on an authorized public HTTPS page in a fresh local Chromium context, without interacting with the form or using GPT.
+- **Draft-local:** inspect a public page, send only the minimal discovered field descriptors and permitted profile references into the network-disabled GPT sandbox, validate a synthetic proposal against the snapshot, and repeat review #1 until approved or cancelled. This path has no executor or submission capability.
 
 ```mermaid
 flowchart TD
@@ -61,6 +64,27 @@ make demo-local
 
 To save a review screenshot under the ignored `outputs/` directory, pass `ARGS='--screenshot outputs/review.png'` to `make demo-local` (for hosted commands, use `ARGS='--screenshot outputs/review.jpg'`). Missing screenshot parent directories are created automatically. Images are private and not overwritten. Successive demo attempts use distinct names (for example, `outputs/review-attempt-2.png`).
 
+### Discover a real application form (read-only)
+
+Use a public application **form** URL you are authorized to access. A job-description page may not contain application fields. Both targets automatically provision local Chromium. Inspection does not need an OpenAI API key.
+
+```sh
+make inspect-local JOB_URL="https://your-ats.example/application"
+make draft-local JOB_URL="https://your-ats.example/application"
+```
+
+The first command prints a JSON form snapshot (URL, snapshot hash, field IDs, types, labels, group, required/disabled state, locator candidates and observed native-select options). The second performs a fresh read-only inspection, prints that snapshot, then asks GPT to propose mappings. Use `ARGS='--headed --settle-ms 3000'` to watch the initial load and allow more time for dynamic controls (bounded to 10 seconds). No page interaction is automated. The browser closes after discovery, before the sandbox is invoked.
+
+Discovery covers visible native inputs, selects and textareas plus common ARIA controls in the main document. Radio buttons are individual observations with group labels and repeated controls have locator occurrence indices. Locators are candidates for the specific snapshot, not executable or durable selectors. Hidden inputs, current field values, cookies, storage and full page HTML are not collected; a visible authentication/challenge stops field collection. The page request guard permits only same-host HTTPS GET/HEAD, blocks HTTP redirects, other methods, cross-origin requests and WebSockets, and disables service workers. This is a conservative inspection guard, **not** an OS/browser security sandbox or a guarantee that GET requests have no server-side effects. ATS pages that need redirects, third-party assets, POST-based queries, sign-in, manual Apply navigation, iframes or custom widgets may be incomplete or blocked. Do not bypass those restrictions. If the job description has no fields, provide the public application form URL when available. Workday compatibility must be tested against authorized real pages; no ATS-specific write adapter is implemented.
+
+The planner uses **synthetic** data only. It can propose a fixed permitted profile reference for a compatible, recognized field or explicitly skip it. Values are resolved locally, not invented by GPT. Discovered repeated website slots map to the provided list in order; no additional controls are created. Unknown, sensitive, disabled, or unlocatable fields are skipped, and unresolved required fields are explicitly listed. The model receives no target URL, selectors, option values, current field values or real applicant profile. Treat observed labels as untrusted data. Each proposal is bound to the schema fingerprint and must contain every observed field exactly once with allowed actions only. No page is changed after approval: **review #1 is planning-only**, with the same feedback/revision loop as the fixture demo. The existing fixture workflow still supports both review gates. Real applicant data, authentication, execution and final submission remain separate future milestones.
+
+```sh
+make ci
+```
+
+The CI suite includes discovery policy and proposal validation tests with mocked GPT responses, and a Chromium integration test for dynamic public-form-like controls, repeatable websites and non-collection of prefilled/hidden values.
+
 ### Diagnose managed sessions
 
 When a managed turn fails, the CLI prints the session ID and leaves the unsuccessful session available for investigation. If terminal status was not confirmed, the CLI attempts cancellation without replaying the request. Use the read-only targets (equivalent to authenticated GETs on `/v1/agents/sessions/{session_id}` and `/v1/agents/sessions/{session_id}/turns`) before cleanup:
@@ -95,7 +119,7 @@ For example, at review #1 enter `REVISE` and "Omit the second website", then rev
 - [ ] Run local browser integration tests and the end-to-end GPT planning + local fixture demo on the laptop. Hosted browser live validation remains optional.
 - [ ] Validate latency, model/hosting cost, and behavior on representative authorized ATS forms.
 - [ ] Validate auth handoff and dynamic forms. Enforce the reviewed action plan inside the production executor and add a separately approved final submission capability. Human review gates are implemented for the fixture only.
-- [ ] Extend the deterministic local Playwright executor to authorized ATS pages with explicit action-level safeguards; keep hosted GPT planning unless a later harness change is warranted.
+- [ ] Validate read-only discovery and synthetic planning on actual authorized Workday forms; then extend the deterministic local Playwright executor to approved real-site actions with explicit safeguards.
 
 LangSmith remains an optional observability/evaluation backend. Instrument application-side operations with OpenTelemetry later, but managed runtime internals may not be exportable. Do not forward raw application data, screenshots or session events to telemetry.
 
@@ -464,6 +488,8 @@ Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To
 | `make ci` | Runs unit and browser integration tests with shared setup; same target as GitHub CI. |
 | `make run` | Launches the CLI with the selected subcommand's prerequisites. Use `ARGS='--help'` or other CLI arguments. |
 | `make inspect JOB_URL=...` | Start an inspection-only managed browser session. |
+| `make inspect-local JOB_URL=...` | Inspect an authorized public form locally; no model call. |
+| `make draft-local JOB_URL=...` | Discover the form and review an isolated synthetic schema-bound proposal; no execution. |
 | `make draft JOB_URL=...` | Generate a fixture plan in a network-disabled sandbox without opening a browser. |
 | `make demo JOB_URL=...` | Run both iterative feedback and approval loops on a hosted inert fixture. |
 | `make install-browser` | Install Playwright Chromium (normally invoked automatically as a prerequisite). |

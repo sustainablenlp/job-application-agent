@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 
 from job_application_agent.local_browser import LOCAL_FIXTURE_URL
+from job_application_agent.discovery import inspect_local
+from job_application_agent.discovered_planning import review_discovered_plan
 from job_application_agent.managed import (
     AgentsClient, DEFAULT_MODEL, ManagedError, draft_plan, run_browser, run_demo, validate_url,
 )
@@ -32,6 +34,16 @@ def main() -> int:
     local.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
     local.add_argument("--screenshot", type=Path, default=None)
     local.add_argument("--headless", action="store_true")
+    for name, description in [
+        ("inspect-local", "Inspect visible fields on an authorized public form locally."),
+        ("draft-local", "Inspect a public form and review a synthetic plan; never execute it."),
+    ]:
+        command = commands.add_parser(name, help=description)
+        command.add_argument("url", nargs="?", default=os.getenv("JOB_URL"))
+        command.add_argument("--headed", action="store_true")
+        command.add_argument("--settle-ms", type=int, default=1500)
+        if name == "draft-local":
+            command.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
     for name, description in [
         ("cleanup", "Delete a finished or cancelled session."),
         ("session-status", "Print managed session metadata (may contain sensitive data)."),
@@ -59,6 +71,18 @@ def main() -> int:
                 # Explicit diagnostic request; JSON escaping protects the terminal.
                 print(json.dumps(record, indent=2))
             return 0
+        if args.command in {"inspect-local", "draft-local"}:
+            if not args.url:
+                parser.error("Set JOB_URL or provide a public application form URL.")
+            schema = inspect_local(args.url, headed=args.headed, settle_ms=args.settle_ms)
+            print(schema.as_json())
+            if args.command == "inspect-local":
+                return 0 if schema.fields else 1
+            if not schema.fields:
+                print("No visible fields to plan; see discovery blockers.", file=sys.stderr)
+                return 1
+            client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
+            return 0 if review_discovered_plan(client, schema, args.model) else 1
         if args.command == "demo-local":
             if input("Confirm local synthetic fixture (type TEST): ") != "TEST":
                 print("Demo cancelled.")

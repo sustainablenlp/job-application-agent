@@ -79,3 +79,47 @@ class LocalBrowserIntegrationTests(unittest.TestCase):
         revision_message = client.send.call_args_list[-1].args[1]["input"][0]["content"][0]["text"]
         self.assertIn("verified_fields", revision_message)
         self.assertIn("Verify all fields again", revision_message)
+
+
+class PublicFormDiscoveryIntegrationTests(unittest.TestCase):
+    def test_real_chromium_discovers_dynamic_form_without_values_or_changes(self):
+        import os
+        from playwright.sync_api import sync_playwright
+        from job_application_agent.discovery import inspect_page
+        from job_application_agent.discovered_planning import allowed_mappings
+
+        fixture = Path(__file__).resolve().parent.parent / "fixtures" / "discovery.html"
+        with sync_playwright() as pw:
+            options = {"headless": True}
+            if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+                options["executable_path"] = executable
+            browser = pw.chromium.launch(**options)
+            try:
+                context = browser.new_context(service_workers="block")
+                context.route("**/*", lambda route: route.abort())
+                page = context.new_page()
+                page.set_content(fixture.read_text())
+                page.locator("textarea").wait_for()
+                forms = page.locator("form")
+                before = forms.evaluate("form => new FormData(form).get('firstName')")
+                result = inspect_page(page, "https://jobs.example.com/application")
+                self.assertEqual(before, forms.evaluate("form => new FormData(form).get('firstName')"))
+                self.assertNotIn("DO-NOT-READ", result.as_json())
+                self.assertNotIn("SECRET-TOKEN", result.as_json())
+                self.assertNotIn("Hidden", result.as_json())
+                fields = {f.label: f for f in result.fields}
+                sponsorship = next(f for f in result.fields if f.name == "sponsorship")
+                self.assertEqual(sponsorship.kind, "select")
+                self.assertEqual([option.label for option in sponsorship.options], ["Choose", "Yes", "No"])
+                website = [f for f in result.fields if f.name == "website"]
+                self.assertEqual([f.locator.index for f in website], [0, 1])
+                self.assertEqual(fields["Location"].kind, "combobox")
+                self.assertEqual(fields["Describe your experience"].kind, "textarea")
+                self.assertTrue(fields["Disabled"].disabled)
+                mapping = allowed_mappings(result)
+                self.assertEqual(mapping[website[1].id].profile_key, "website_urls.1")
+                self.assertTrue(any(f.kind == "file" for f in result.fields))
+                self.assertTrue(any(f.kind == "checkbox" for f in result.fields))
+                self.assertTrue(any(f.kind == "radio" for f in result.fields))
+            finally:
+                browser.close()

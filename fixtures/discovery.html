@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Discovery test form</title></head>
+<body>
+  <h1>Public application discovery test</h1>
+  <form action="/never-submit" method="post">
+    <label for="given">First name *</label><input id="given" name="firstName" required value="DO-NOT-READ">
+    <label>Last name <input name="lastName" required></label>
+    <label>Email <input type="email" name="email" required></label>
+    <label>Website 1 <input type="url" name="website"></label>
+    <label>Website 2 <input type="url" name="website"></label>
+    <label>Resume <input type="file" name="resume"></label>
+    <label>Sponsorship <select name="sponsorship" required><option>Choose</option><option>Yes</option><option>No</option></select></label>
+    <fieldset><legend>Preferences</legend>
+      <label><input type="checkbox" name="contact">Contact me</label>
+      <label><input type="radio" name="relocate">Yes</label>
+      <label><input type="radio" name="relocate">No</label>
+    </fieldset>
+    <label id="location-label">Location</label>
+    <button type="button" aria-haspopup="listbox" role="combobox" aria-labelledby="location-label" data-automation-id="location"></button>
+    <label>Disabled <input disabled name="disabled"></label>
+    <input type="hidden" name="token" value="SECRET-TOKEN">
+    <div hidden><label>Hidden <input name="hidden"></label></div>
+    <button type="submit">Submit</button>
+  </form>
+  <script>
+    setTimeout(() => {
+      const textarea = document.createElement("textarea");
+      textarea.name = "experience";
+      textarea.setAttribute("aria-label", "Describe your experience");
+      document.querySelector("form").append(textarea);
+    }, 50);
+  </script>
+</body>
+</html>

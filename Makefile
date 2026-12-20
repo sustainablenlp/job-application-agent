@@ -24,7 +24,7 @@ export JOB_URL SESSION_ID OPENAI_AGENT_MODEL
 
 # Match the dedicated target's prerequisites for generic CLI dispatch.
 RUN_DEPENDENCY := resolve-requirements
-ifeq ($(firstword $(ARGS)),demo-local)
+ifneq ($(filter demo-local inspect-local draft-local,$(firstword $(ARGS))),)
 RUN_DEPENDENCY := install-browser
 endif
 ifneq ($(filter session-status session-turns cleanup,$(firstword $(ARGS))),)
@@ -34,7 +34,7 @@ endif
 run: $(RUN_DEPENDENCY)
 	"$(VENV_PYTHON)" -m job_application_agent $(ARGS)
 
-.PHONY: inspect draft demo demo-local cleanup session-status session-turns serve-fixture install-browser tests-browser
+.PHONY: inspect draft demo demo-local cleanup session-status session-turns serve-fixture install-browser tests-browser inspect-local draft-local
 
 inspect: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent inspect $(ARGS)
@@ -47,6 +47,12 @@ demo: resolve-requirements
 
 demo-local: install-browser
 	"$(VENV_PYTHON)" -m job_application_agent demo-local $(ARGS)
+
+inspect-local: install-browser
+	"$(VENV_PYTHON)" -m job_application_agent inspect-local $(ARGS)
+
+draft-local: install-browser
+	"$(VENV_PYTHON)" -m job_application_agent draft-local $(ARGS)
 
 session-status: venv
 	"$(VENV_PYTHON)" -m job_application_agent session-status
