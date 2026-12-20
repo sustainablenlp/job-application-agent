@@ -95,7 +95,7 @@ def local_execution(
     try:
         from playwright.sync_api import Error, sync_playwright
     except ImportError:
-        raise ManagedError("Playwright not installed. Run make install-browser.") from None
+        raise ManagedError("Playwright not installed. Launch through make demo-local or make tests-browser.") from None
 
     with sync_playwright() as playwright:
         launch = {"headless": headless}
@@ -105,8 +105,9 @@ def local_execution(
             browser = playwright.chromium.launch(**launch)
         except Error:
             raise ManagedError(
-                "Couldn't launch Chromium. Run make install-browser "
-                "(use headless mode without a graphical desktop)."
+                "Couldn't launch Chromium. Make browser targets install Chromium automatically; "
+                "check the installation output and browser/system dependencies. "
+                "For a demo without a graphical desktop, use make demo-local ARGS=--headless."
             ) from None
         try:
             context = browser.new_context(service_workers="block", accept_downloads=False)

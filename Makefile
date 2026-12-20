@@ -32,7 +32,7 @@ draft: resolve-requirements
 demo: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent demo $(ARGS)
 
-demo-local: resolve-requirements
+demo-local: install-browser
 	"$(VENV_PYTHON)" -m job_application_agent demo-local $(ARGS)
 
 session-status: venv
@@ -48,10 +48,17 @@ serve-fixture: venv
 	"$(VENV_PYTHON)" -m http.server 8000 --bind 127.0.0.1 --directory fixtures
 
 
-# Browser downloads are explicit; CI installs OS dependencies as needed.
+# Browser-dependent targets provision Chromium automatically. Playwright reuses
+# installed browser binaries; Linux CI also installs system dependencies.
 BROWSER_INSTALL_ARGS ?=
 install-browser: resolve-requirements
 	"$(VENV_PYTHON)" -m playwright install $(BROWSER_INSTALL_ARGS) chromium
 
-tests-browser: resolve-requirements
+tests-browser: install-browser
 	"$(VENV_PYTHON)" -m unittest discover -s tests -p browser_integration.py
+
+
+# The generic launcher can also dispatch demo-local.
+ifeq ($(firstword $(ARGS)),demo-local)
+run: install-browser
+endif

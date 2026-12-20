@@ -6,7 +6,7 @@ Python 3.12 CLI with Make-based setup, unit tests, and GitHub Actions CI. The lo
 
 ## Active work
 
-Validate the real-browser integration tests and a live GPT planning + local fixture demo. The local executor blocks page network requests, uses fixed selectors, and retains a visible browser for final review. Unit and browser integration testing use mock API responses. Managed diagnostic targets expose session and turn records, and unsuccessful sessions are retained for investigation. A live GPT run still requires available OpenAI Platform usage/billing quota.
+Validate the real-browser integration tests and a live GPT planning + local fixture demo. The local executor blocks page network requests, uses fixed selectors, and retains a visible browser for final review. Unit and browser integration testing use mock API responses. Browser-dependent Make targets automatically install Chromium. Managed diagnostic targets expose session and turn records, and unsuccessful sessions are retained for investigation. A live GPT run still requires available OpenAI Platform usage/billing quota.
 
 ## Next steps
 

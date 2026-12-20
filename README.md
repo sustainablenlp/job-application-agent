@@ -52,14 +52,13 @@ Use an OpenAI Platform API key with `api.agents.read`, `api.agents.write`, and `
 
 ```sh
 make tests
-make install-browser
 make tests-browser
 make run
 export OPENAI_API_KEY="your-key"
 make demo-local
 ```
 
-The local demo does not accept a job URL: the fixture is read directly from the repository into a new browser context. Web requests from the page are blocked and service workers are disabled. The plan uses a reserved fixture identifier that is never navigated to. The browser is visible by default; use `make demo-local ARGS='--headless'` for headless operation. Only the synthetic profile and resume are available, and the resume path in the plan is mapped to predefined bytes rather than to a local file. There is no login, live-site write, or submission path. `make tests-browser` uses real Chromium and mocked GPT responses, so it does not require an API key or incur API charges.
+Both `make tests-browser` and `make demo-local` automatically install the required Playwright Chromium browser and reuse the existing browser installation on subsequent runs. No separate setup command is necessary. On Linux, pass `BROWSER_INSTALL_ARGS=--with-deps` if system dependencies also need installation. The local demo does not accept a job URL: the fixture is read directly from the repository into a new browser context. Web requests from the page are blocked and service workers are disabled. The plan uses a reserved fixture identifier that is never navigated to. The browser is visible by default; use `make demo-local ARGS='--headless'` for headless operation. Only the synthetic profile and resume are available, and the resume path in the plan is mapped to predefined bytes rather than to a local file. There is no login, live-site write, or submission path. `make tests-browser` uses real Chromium and mocked GPT responses, so it does not require an API key or incur API charges.
 
 To save a review screenshot, create a local ignored `outputs/` directory and pass `ARGS='--screenshot outputs/review.png'` to `make demo-local` (for hosted commands, use `ARGS='--screenshot outputs/review.jpg'`). Images are private and not overwritten. Successive demo attempts use distinct names (for example, `outputs/review-attempt-2.png`).
 
@@ -467,9 +466,9 @@ Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To
 | `make inspect JOB_URL=...` | Start an inspection-only managed browser session. |
 | `make draft JOB_URL=...` | Generate a fixture plan in a network-disabled sandbox without opening a browser. |
 | `make demo JOB_URL=...` | Run both iterative feedback and approval loops on a hosted inert fixture. |
-| `make install-browser` | Install Playwright Chromium; on Linux CI use `BROWSER_INSTALL_ARGS=--with-deps`. |
-| `make tests-browser` | Run real Chromium integration tests with mocked GPT responses; install Chromium first. |
-| `make demo-local` | Launch the preferred local browser fixture workflow with managed GPT planning; install Chromium first. |
+| `make install-browser` | Install Playwright Chromium (normally invoked automatically as a prerequisite). |
+| `make tests-browser` | Automatically provision Chromium and run integration tests with mocked GPT responses. |
+| `make demo-local` | Automatically provision Chromium and launch the local fixture workflow with managed GPT planning. |
 | `make session-status SESSION_ID=...` | Read session metadata and state without modifying it. |
 | `make session-turns SESSION_ID=...` | Read session turn records, including error details, without modifying it. |
 | `make cleanup SESSION_ID=...` | Delete a finished or cancelled managed session. |
@@ -477,4 +476,4 @@ Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To
 
 Set `VENV` to use a different environment directory. Use a fresh directory when switching interpreters.
 
-GitHub Actions runs `make tests`, `make install-browser BROWSER_INSTALL_ARGS=--with-deps` and `make tests-browser` with Python 3.12 on branch pushes and pull requests.
+GitHub Actions runs `make tests` and `make tests-browser BROWSER_INSTALL_ARGS=--with-deps` with Python 3.12 on branch pushes and pull requests.

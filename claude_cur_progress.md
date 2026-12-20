@@ -47,3 +47,5 @@
 - Hosted inspection/demo remain available. No Vercel or other deployment is required. Local browser integration tests use mock GPT responses and are included in CI. Production ATS adapters, real applicant data and submission remain future work.
 
 - Changed the default managed model from GPT-6 Astra to GPT-6 Luna to reduce token costs; retained the Make/environment and CLI model overrides.
+
+- Made Chromium provisioning a Make prerequisite of browser integration tests and local demo launches (including the generic launcher); CI passes its Linux dependency-install flag directly to the browser test target.
