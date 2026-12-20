@@ -3,7 +3,7 @@ from collections import Counter
 from job_application_agent.discovered_planning import Mapping
 
 
-def resolve_required(schema, permitted, *, ask=input, show=print):
+def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None):
     result = dict(permitted)
     labels = Counter(f.label.casefold().strip() for f in schema.fields)
     for field in schema.fields:
@@ -32,4 +32,6 @@ def resolve_required(schema, permitted, *, ask=input, show=print):
             continue
         action = {"select": "select", "aria_listbox": "aria_select", "checkbox": "check"}.get(field.kind, "fill")
         result[field.id] = Mapping(action, "configured_answer", value)
+        if confirmed is not None:
+            confirmed[field.label] = value
     return result

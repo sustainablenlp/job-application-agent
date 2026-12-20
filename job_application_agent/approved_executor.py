@@ -127,11 +127,12 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
                 schema = snapshot_after_handoff(context, page, host, url)
             if schema.blockers or not schema.fields:
                 raise ManagedError("Incomplete discovery; no actions performed.")
+            confirmed = {}
             permitted = private_mappings(schema, candidates, configured)
             if any(f.required and f.id not in permitted for f in schema.fields):
                 if _manual_decision("Resolve missing required answers locally? RESOLVE or CANCEL: ", "RESOLVE", ask, show):
                     from job_application_agent.human_evidence import resolve_required
-                    permitted = resolve_required(schema, permitted, ask=ask, show=show)
+                    permitted = resolve_required(schema, permitted, ask=ask, show=show, confirmed=confirmed)
                 else:
                     return False
             with span("planning"):
@@ -145,6 +146,11 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
             show(f"Verified {count} approved controls locally. No server upload or submission verified.")
             if not _manual_decision("Review offline browser: REVIEWED or CANCEL: ", "REVIEWED", ask, show):
                 return False
+            if confirmed:
+                from job_application_agent.answer_memory import remember_answers
+                if answers.resolve() in {resume.resolve(), cache.resolve()}:
+                    raise ManagedError("Answer bank must be separate from resume and cache.")
+                remember_answers(answers, configured, confirmed, ask=ask, show=show)
             if online_paths:
                 return manual_online(context, page, host, online_paths, ask=ask, show=show)
             return True
