@@ -67,3 +67,5 @@
 - Unit tests exercise consent, cancel, offline-before-snapshot ordering, origin/closed-tab restrictions, state non-export and authenticated planner redaction. Added a real-browser test for offline snapshot without reload; live Workday/manual login remains pending.
 
 - User reported a Google SSO human-verification loop and pressed CONTINUE before sign-in returned to Workday. The origin guard correctly stopped. Added origin-only diagnostics before and after offline handoff and clearer instructions to cancel incomplete verification; no relaxation of origin or challenge controls.
+
+- Separated successful handoff status and origin observations into informational snapshot notices; actual access/navigation/incomplete discovery issues remain blockers. Null HTTP status is expected for a manually navigated snapshot.

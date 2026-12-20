@@ -65,6 +65,8 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(result.url, URL)
         self.assertIsNone(result.http_status)
         self.assertTrue(result.fields)
+        self.assertEqual(result.blockers, ())
+        self.assertTrue(any("Human handoff complete" in notice for notice in result.notices))
         playwright.chromium.launch.assert_called_once_with(headless=False)
         page.goto.assert_called_once_with(URL, wait_until="domcontentloaded", timeout=30000)
         self.assertEqual(page.evaluate.call_count, 3)

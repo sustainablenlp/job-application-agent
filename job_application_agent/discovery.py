@@ -112,6 +112,7 @@ class FormSchema:
     blockers: tuple[str, ...] = ()
     http_status: int | None = None
     human_handoff: bool = False
+    notices: tuple[str, ...] = ()
 
     @property
     def snapshot_id(self) -> str:
@@ -122,19 +123,19 @@ class FormSchema:
 
 
 def inspect_page(
-    page: Any, url: str, *, notices: tuple[str, ...] = (), http_status: int | None = None,
-    human_handoff: bool = False,
+    page: Any, url: str, *, blockers: tuple[str, ...] = (), notices: tuple[str, ...] = (),
+    http_status: int | None = None, human_handoff: bool = False,
 ) -> FormSchema:
     """Snapshot a page already loaded by the caller; no interactive operations."""
     raw = page.evaluate(DISCOVER_FIELDS)
-    blockers = list(notices)
+    issues = list(blockers)
     if raw["auth"] or raw["captcha"]:
-        blockers.append("Authentication or challenge detected; stopped without collecting fields.")
-        return FormSchema(url, (), tuple(blockers), http_status, human_handoff)
+        issues.append("Authentication or challenge detected; stopped without collecting fields.")
+        return FormSchema(url, (), tuple(issues), http_status, human_handoff, notices)
     if raw["frames"]:
-        blockers.append("Visible iframe(s) not inspected; main document only.")
+        issues.append("Visible iframe(s) not inspected; main document only.")
     if raw["truncated"]:
-        blockers.append("Field limit reached; discovery is incomplete.")
+        issues.append("Field limit reached; discovery is incomplete.")
     fields = tuple(
         Field(
             id=f"f{index:03d}", kind=item["kind"], label=item["label"],
@@ -147,13 +148,13 @@ def inspect_page(
         for index, item in enumerate(raw["fields"][:MAX_FIELDS], 1)
     )
     if not fields:
-        blockers.append(
+        issues.append(
             "No visible application fields found. Return to the intended application form before continuing."
             if human_handoff else
             "No visible application fields found. Supply the public application form URL, "
             "or use --human-login to navigate and sign in yourself."
         )
-    return FormSchema(url, fields, tuple(blockers), http_status, human_handoff)
+    return FormSchema(url, fields, tuple(issues), http_status, human_handoff, notices)
 
 
 def allowed_request(method: str, request_url: str, host: str) -> bool:
@@ -290,17 +291,17 @@ def snapshot_after_handoff(context: Any, page: Any, host: str, url: str) -> Form
     )
     if before_url is None or actual_url is None:
         return FormSchema(_redacted_url(url), (), (
-            "Application tab was still navigating or its URL was unavailable; stopped.", origins,
-        ), human_handoff=True)
+            "Application tab was still navigating or its URL was unavailable; stopped.",
+        ), human_handoff=True, notices=(origins,))
     if not allowed_request("GET", before_url, host):
         return FormSchema(_redacted_url(url), (), (
             "Application tab is outside the authorized origin; stopped. "
-            "Complete sign-in on the site and return to the visible application form before CONTINUE.", origins,
-        ), human_handoff=True)
+            "Complete sign-in on the site and return to the visible application form before CONTINUE.",
+        ), human_handoff=True, notices=(origins,))
     if not allowed_request("GET", actual_url, host):
         return FormSchema(_redacted_url(url), (), (
-            "Application tab origin changed after networking was disabled; stopped.", origins,
-        ), human_handoff=True)
+            "Application tab origin changed after networking was disabled; stopped.",
+        ), human_handoff=True, notices=(origins,))
     return inspect_page(
         page, _redacted_url(actual_url), human_handoff=True,
         notices=("Human handoff complete; snapshot taken offline without reloading. "
@@ -383,7 +384,7 @@ def inspect_local(
             page.wait_for_timeout(settle_ms)
             if not allowed_request("GET", page.url, host):
                 return FormSchema(url, (), ("Navigation left the authorized origin; stopped.",))
-            return inspect_page(page, page.url, notices=tuple(sorted(blocked)), http_status=response.status)
+            return inspect_page(page, page.url, blockers=tuple(sorted(blocked)), http_status=response.status)
         except Error:
             raise ManagedError("Local read-only discovery failed; no form actions performed.") from None
         finally:
