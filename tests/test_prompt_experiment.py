@@ -8,7 +8,7 @@ from job_application_agent.evaluation import (
 )
 from job_application_agent.managed import ManagedError
 from job_application_agent.managed_tools import INSPECT_MAPPING
-from job_application_agent.planner_prompts import (
+from job_application_agent.prompts import (
     BASELINE, CANDIDATE_VARIANTS, PROMPT_VARIANTS, planner_instructions, prompt_fingerprint,
 )
 from job_application_agent.prompt_experiment import run_prompt_experiment

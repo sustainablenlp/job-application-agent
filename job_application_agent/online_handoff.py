@@ -4,6 +4,7 @@ import json
 from queue import Empty, Queue
 from threading import Thread
 from urllib.parse import urlsplit
+from job_application_agent import prompts
 from job_application_agent.network_diagnostics import NetworkDiagnostics
 from job_application_agent.managed import ManagedError
 from job_application_agent.discovery import allowed_request, _manual_decision
@@ -76,7 +77,7 @@ def _restricted_online(context, page, host, paths, *, ask, show, upload_expectat
     show("Same-host GET/HEAD requests are also allowed. Endpoint rules cannot distinguish upload from submission within a shared API.")
     if upload_expectation is not None:
         show("Opt-in local receipt verification on the configured upload endpoint. Only a matching status, attachment ID and expected PDF SHA-256 count; no receipt values are reported.")
-    if not _manual_decision("Type TRANSMIT to authorize these requests and take manual control, or CANCEL: ",
+    if not _manual_decision(prompts.TRANSMIT_PROMPT,
                             "TRANSMIT", ask, show):
         yield False
         return
@@ -115,7 +116,7 @@ def _wait_for_transition(page, *, ask, show):
     def read_decision():
         try:
             decisions.put(_manual_decision(
-                "CONTINUE when the next application page is fully visible, or CANCEL: ",
+                prompts.TRANSITION_PROMPT,
                 "CONTINUE", ask, show,
             ))
         except BaseException as exc:

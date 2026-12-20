@@ -6,6 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 from pypdf import PdfReader
+from job_application_agent import prompts
 from job_application_agent.resume_sections import section_candidates
 
 
@@ -112,7 +113,7 @@ def cached_resume_candidates(path: Path, cache: Path, ask=input) -> dict:
     digest = _resume_digest(path, cache)
     status, candidates = _cached_record(cache, digest)
     if status == "unchanged":
-        if ask("Resume unchanged since last time? [y/N] ").strip().lower() in {"y", "yes"}:
+        if ask(prompts.RESUME_REUSE_PROMPT).strip().lower() in {"y", "yes"}:
             if _resume_digest(path, cache) != digest:
                 raise ValueError("Resume changed during confirmation")
             return candidates

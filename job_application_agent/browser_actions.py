@@ -1,5 +1,6 @@
 """Narrow, local Playwright navigation; never approve or submit a form."""
 import re
+from job_application_agent import prompts
 from job_application_agent.tools import isolate_network
 from job_application_agent.discovery import allowed_request, inspect_page, _redacted_url, _manual_decision
 from job_application_agent.managed import ManagedError
@@ -52,7 +53,7 @@ def click_next_offline(context, page, host, schema, *, ask=input, show=print):
     control = _next_button(page)
     label = " ".join(control.inner_text(timeout=3000).split())
     show("Offline Next button: " + repr(label))
-    if not _manual_decision("CLICK NEXT to perform one offline navigation click, or CANCEL: ",
+    if not _manual_decision(prompts.CLICK_NEXT_PROMPT,
                             "CLICK NEXT", ask, show):
         return False
     if not unchanged(current()):

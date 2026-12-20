@@ -1,6 +1,7 @@
 """Explicit local question resolution, scoped to the current form snapshot."""
 from collections import Counter
 from job_application_agent.discovered_planning import Mapping
+from job_application_agent.prompts import ANSWER_ENTRY, ANSWER_ENTRY_WITH_SUGGESTIONS
 
 _SUPPORTED = {"text", "textarea", "email", "url", "tel", "select", "aria_listbox", "checkbox", "radio"}
 
@@ -88,12 +89,26 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
         show(("Required" if any(f.required for f in group) else "Optional") + " unresolved question: " + repr(question))
         if options is not None:
             show("Allowed answers: " + repr(options))
+        choices = {}
         if evidence_tools is not None and len(question) <= 500:
             suggestions = evidence_tools.call("search_semantic_evidence", {"query": question})
             if any(suggestions.values()):
-                show("Local evidence suggestions (not equivalent answers; verify relevance and currency):")
+                show("LLM-retrieved local evidence suggestions (not verified equivalent answers; check relevance and currency):")
                 show(repr(suggestions))
-        value = ask("Enter answer (blank to skip): ").strip()
+                for candidate in suggestions["answers"]:
+                    choices[candidate["id"]] = candidate["value"]
+                for candidate in suggestions["resume"]:
+                    choices[candidate["id"]] = candidate["text"]
+        value = ask(ANSWER_ENTRY_WITH_SUGGESTIONS if choices else ANSWER_ENTRY).strip()
+        if choices and value.startswith("USE "):
+            ref = value.removeprefix("USE ").strip()
+            value = choices.get(ref, "")
+            if not value:
+                show("Unknown evidence reference; skipped.")
+                if observe is not None:
+                    for member in group:
+                        observe(member.id, "invalid")
+                continue
         if not value or len(value) > 4000 or (options is not None and value not in options):
             if observe is not None:
                 for member in group:

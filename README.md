@@ -24,7 +24,8 @@ See the [agent orchestration diagram](docs/architecture.md#agent-orchestration-o
 
 - Unknown required and eligible optional questions are asked locally; blank skips. New answers are candidates for reuse only after execution and review, and only saved with explicit `SAVE`.
 - Each page has a fresh snapshot, managed plan, approval, execution and review.
-- The managed planner receives field metadata and opaque references, not raw resume/answer values. Only `inspect_mapping` is a native managed function.
+- The managed planner receives opaque field/action references, not raw resume/answer values. Only `inspect_mapping` is a native managed function.
+- Optional LLM semantic search runs in a separate no-tools session: preview the exact query and evidence text, authorize with `SEARCH`, then explicitly `USE <candidate ID>` or type an answer. Stored answer values stay local. No SentenceTransformer or embedding model is needed.
 - The browser is isolated before automated actions. The agent never clicks final Submit or automates sign-in, CAPTCHA, or server-backed navigation.
 
 ## Public tool interface
@@ -33,13 +34,13 @@ Use [tools.py](tools.py) from the checkout or `job_application_agent.tools` as t
 
 | Tool group | Capabilities | Owner |
 | --- | --- | --- |
-| Resume & answer evidence | Read/extract PDF, freshness/cache, load common answers, exact/curated lookup, local search and mapping | Local |
+| Resume & answer evidence | Read/extract PDF, freshness/cache, load common answers, exact/curated lookup and keyword search; opt-in LLM semantic retrieval | Local + optional managed |
 | Human input & memory | Confirm, detect new questions, ask, merge and explicitly save reviewed answers | Human + local |
 | Browser | Launch Chromium, open/discover form, approved fill/select/check/attach and offline Next click | Local + human approval |
 | Planning | Bind native mapping function and draft/validate each page | Managed Agents API + local |
 | Network | HTTPS host/POST allowlists, read-only routing, offline isolation, manual transitions/handoff, diagnostics and upload receipt | Local + human authorization |
 
-See [architecture and complete tool inventory](docs/architecture.md) for the detailed sequence, function names, trust boundaries and limitations.
+See [architecture and complete tool inventory](docs/architecture.md) for the detailed sequence, function names, trust boundaries, [LLM suitability audit](docs/architecture.md#7-llm-suitability-audit) and limitations. Model instructions, task templates and terminal prompts live in [prompts.py](job_application_agent/prompts.py).
 
 ## Optional controls
 
@@ -49,7 +50,7 @@ See [architecture and complete tool inventory](docs/architecture.md) for the det
 | `--auto-next` | With at least two pages, offer one explicit offline Next-button click after review; cannot be combined with online POST paths. |
 | `--allow-post-path /exact/path` | Opt into restricted manual online transitions/handoff; repeat for exact same-host endpoints. Never automated submission. |
 | `--upload-receipt PATH` | Optional explicit receipt contract for a permitted manual upload. |
-| `--embedding-model PATH` | Trusted local model directory: semantic suggestions for human review, never automatic answers. |
+| `--semantic-search` | Offer managed LLM evidence search for unanswered questions, with an exact input preview and per-query consent. |
 | `--capture-feedback` | Optional private, value-free local feedback report after browser closure and separate confirmation. |
 
 For a client-side multi-step form, for example:
@@ -59,6 +60,14 @@ make prepare-offline ARGS='https://jobs.example.com/application --resume data/re
 ```
 
 Server-backed steps require manual navigation and explicit online authorization; offline Next is not a general-purpose click tool. Local attachment verification is not proof of server receipt.
+
+To try LLM semantic search without opening a browser:
+
+```bash
+make run ARGS='applicant-evidence --resume data/resume.pdf --answers data/answers.json --semantic-search --query "Describe backend experience"'
+```
+
+Previewed resume excerpts and question labels may contain private information. Skip `SEARCH` if you do not wish to share them with OpenAI.
 
 ## Development
 

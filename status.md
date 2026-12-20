@@ -110,3 +110,7 @@ The original production instructions are versioned as baseline-v1; reference-fir
 ## Tool-first application workflow (next PR)
 
 GEPA and evaluation data curation paused. Canonical package tools API and checkout root facade; local resume freshness, common-question template, optional/required human resolution (including native radio groups), explicit reviewed answer memory, bounded approved offline Next, and concise README with complete architecture reference. Managed native planner retains only opaque inspect_mapping; no new online automation.
+
+## LLM semantic discovery and prompt consolidation (next PR)
+
+Removed SentenceTransformer and cosine ranking. Optional managed semantic search uses a separate no-tools session with an exact input preview and per-query SEARCH authorization, validates source IDs, and requires local human USE/typed answer and normal plan approval. The reference-only execution planner and browser/network safety rules are unchanged. Central prompts.py owns all model and human-input prompts; docs/architecture.md includes the LLM suitability audit.

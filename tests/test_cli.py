@@ -56,26 +56,44 @@ class CommandLineTests(unittest.TestCase):
                     operation.assert_called_once()
                     self.assertEqual(operation.call_args.args[2], expected)
 
-    def test_semantic_evidence_cli_is_local(self):
+    def test_semantic_evidence_cli_is_explicitly_managed(self):
         with (
             patch("sys.argv", ["agent", "applicant-evidence", "--resume", "resume.pdf", "--answers", "answers.json",
-                               "--query", "backend", "--embedding-model", "model"]),
+                               "--query", "backend", "--semantic-search"]),
             patch("job_application_agent.applicant_tools.cached_resume_candidates", return_value={"section_skills": ["Python"]}),
             patch("job_application_agent.applicant_tools.load_answers", return_value={}),
-            patch("job_application_agent.semantic_evidence.LocalSentenceEncoder", return_value=lambda texts: [[1, 0] for _ in texts]),
+            patch("job_application_agent.semantic_evidence._run_turn", return_value='{"resume":["r001"],"answers":[]}') as turn,
             patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("builtins.input", return_value="SEARCH"),
             patch("builtins.print") as show,
         ):
             self.assertEqual(main(), 0)
-            client.assert_not_called()
+            client.assert_called_once()
+            turn.assert_called_once()
             self.assertIn("semantic_candidate", show.call_args.args[0])
             self.assertIn("Python", show.call_args.args[0])
 
-    def test_semantic_evidence_cli_requires_explicit_model(self):
-        with patch("sys.argv", ["agent", "applicant-evidence", "--resume", "resume.pdf", "--answers", "answers.json", "--query", "backend"]):
+    def test_semantic_evidence_cli_requires_opt_in(self):
+        with (
+            patch("sys.argv", ["agent", "applicant-evidence", "--resume", "resume.pdf",
+                               "--answers", "answers.json", "--query", "backend"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+        ):
             with self.assertRaises(SystemExit) as ctx:
                 main()
             self.assertEqual(ctx.exception.code, 2)
+            client.assert_not_called()
+
+    def test_plain_evidence_cli_never_creates_client(self):
+        with (
+            patch("sys.argv", ["agent", "applicant-evidence", "--resume", "resume.pdf", "--answers", "answers.json"]),
+            patch("job_application_agent.applicant_tools.cached_resume_candidates", return_value={"section_skills": ["Python"]}),
+            patch("job_application_agent.applicant_tools.load_answers", return_value={}),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("builtins.print"),
+        ):
+            self.assertEqual(main(), 0)
+            client.assert_not_called()
 
     def test_prepare_offline_page_limit_forwarded(self):
         args = ["agent", "prepare-offline", "https://example.com/application",

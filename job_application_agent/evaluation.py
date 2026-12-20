@@ -14,7 +14,7 @@ from job_application_agent.discovered_planning import (
 )
 from job_application_agent.managed import ManagedError, validate_url
 from job_application_agent.private_planning import private_mappings
-from job_application_agent.planner_prompts import BASELINE, prompt_fingerprint
+from job_application_agent.prompts import BASELINE, prompt_fingerprint
 
 REPORT_VERSION = 1
 SPLITS = ("development", "holdout", "all")

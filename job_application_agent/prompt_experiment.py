@@ -1,7 +1,7 @@
 """Bounded, evaluation-only comparison of reviewed planner prompts."""
 
 from job_application_agent.evaluation import compare_reports, load_cases, run_evaluation
-from job_application_agent.planner_prompts import BASELINE, CANDIDATE_VARIANTS, prompt_fingerprint
+from job_application_agent.prompts import BASELINE, CANDIDATE_VARIANTS, prompt_fingerprint
 
 EXPERIMENT_VERSION = 1
 DEFAULT_REPEATS = 2

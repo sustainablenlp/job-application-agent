@@ -10,6 +10,7 @@ from pathlib import Path
 import tempfile
 from uuid import uuid4
 
+from job_application_agent import prompts
 from job_application_agent.discovery import MAX_FIELDS
 
 VERSION = 1
@@ -265,12 +266,12 @@ def review_and_save(capture, outcome, *, ask, show):
         return None
     try:
         report = capture.finish(outcome)
-        issue = ask("Optional issue category (" + ", ".join(ISSUES) + "); Enter for none: ").strip().lower()
+        issue = ask(prompts.FEEDBACK_ISSUE_PROMPT.format(issues=", ".join(ISSUES))).strip().lower()
         report["operator_issue"] = _enum(issue, ISSUES, "none")
         validate_report(report)
         show("Local structural feedback preview (no raw labels, values or URLs):")
         show(json.dumps(report, indent=2, sort_keys=True))
-        if ask("Type SAVE FEEDBACK to write a new local report, or Enter to discard: ").strip() != "SAVE FEEDBACK":
+        if ask(prompts.SAVE_FEEDBACK_PROMPT).strip() != "SAVE FEEDBACK":
             show("Feedback discarded.")
             return None
         path = save_report(report)

@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 
+from job_application_agent import prompts
 from job_application_agent.discovery import inspect_page
 from job_application_agent.managed import ManagedError
 from job_application_agent.tools import (
@@ -121,7 +122,7 @@ def validate_page_limit(max_pages):
     return max_pages
 
 
-def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, embedding_model, ask, show,
+def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, semantic_search, ask, show,
                   capture=None):
     """One schema, one fresh plan, one approval and one review."""
     confirmed, confirmed_fields = {}, {}
@@ -134,12 +135,11 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, e
     if needs_human_input(schema, permitted):
         if capture is not None:
             capture.phase("resolution")
-        if not _manual_decision("Resolve missing application questions locally (blank skips each)? RESOLVE or CANCEL: ", "RESOLVE", ask, show):
+        if not _manual_decision(prompts.RESOLVE_QUESTIONS_PROMPT, "RESOLVE", ask, show):
             return None
         evidence_tools = None
-        if embedding_model is not None:
-            from job_application_agent.semantic_evidence import LocalSentenceEncoder
-            evidence_tools = evidence_session(candidates, configured, encode=LocalSentenceEncoder(embedding_model))
+        if semantic_search:
+            evidence_tools = evidence_session(candidates, configured, client=client, model=model, ask=ask, show=show)
         permitted = ask_questions(schema, permitted, ask=ask, show=show,
                                   confirmed=confirmed, confirmed_fields=confirmed_fields,
                                   evidence_tools=evidence_tools, include_optional=True,
@@ -153,7 +153,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, e
         capture.phase("approval")
     show(plan.as_json())
     show("Resume SHA-256: " + hashlib.sha256(pdf).hexdigest())
-    if not _manual_decision("APPROVE exact offline actions, or CANCEL: ", "APPROVE", ask, show):
+    if not _manual_decision(prompts.OFFLINE_APPROVAL_PROMPT, "APPROVE", ask, show):
         return None
     if capture is not None:
         capture.phase("execution")
@@ -163,7 +163,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, e
     if capture is not None:
         capture.phase("review")
     show(f"Verified {count} approved controls locally. No server upload or submission verified.")
-    if not _manual_decision("Review offline browser: REVIEWED or CANCEL: ", "REVIEWED", ask, show):
+    if not _manual_decision(prompts.OFFLINE_REVIEW_PROMPT, "REVIEWED", ask, show):
         return None
     if capture is not None:
         capture.reviewed()
@@ -175,14 +175,14 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, e
 def _next_page_decision(ask, show, *, auto_next=False):
     while True:
         navigation = "offer an offline Next click" if auto_next else "navigate manually"
-        decision = ask(f"NEXT to {navigation}, FINISH preparation, or CANCEL: ").strip().upper()
+        decision = ask(prompts.NEXT_PAGE_PROMPT.format(navigation=navigation)).strip().upper()
         if decision in {"NEXT", "FINISH", "CANCEL"}:
             return decision
         show("Enter NEXT, FINISH or CANCEL.")
 
 
 def prepare_pages(client, context, page, host, url, model, candidates, configured, pdf, *,
-                  max_pages, online_paths, embedding_model, ask, show, upload_expectation=None, capture=None,
+                  max_pages, online_paths, semantic_search, ask, show, upload_expectation=None, capture=None,
                   auto_next=False):
     """Prepare reviewed page snapshots in one isolated, temporary browser context.
 
@@ -214,7 +214,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
             feedback.discovered(schema, "complete")
         show(f"Preparing application page {number} (limit {max_pages}, ATS profile: {schema.ats}).")
         confirmed = _prepare_page(client, page, schema, model, candidates, configured, pdf,
-                                  embedding_model=embedding_model, ask=ask, show=show, capture=capture)
+                                  semantic_search=semantic_search, ask=ask, show=show, capture=capture)
         if confirmed is None:
             return None
         reviewed.append(confirmed)
@@ -245,18 +245,18 @@ def validate_navigation_options(max_pages, auto_next, online_paths):
 
 
 def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(),
-                    embedding_model=None, max_pages=1, upload_receipt=None, capture_feedback=False,
+                    semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
                     auto_next=False, ask=input, show=print):
     if not capture_feedback:
         return _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
-                                embedding_model=embedding_model, max_pages=max_pages,
+                                semantic_search=semantic_search, max_pages=max_pages,
                                 upload_receipt=upload_receipt, auto_next=auto_next, ask=ask, show=show)
     from job_application_agent.feedback_capture import FeedbackCapture, review_and_save
     capture = FeedbackCapture()
     outcome = "failed"
     try:
         result = _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
-                                  embedding_model=embedding_model, max_pages=max_pages, upload_receipt=upload_receipt,
+                                  semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
                                   ask=ask, show=show, capture=capture, auto_next=auto_next)
         outcome = "completed" if result else "cancelled"
         return result
@@ -270,7 +270,7 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
             review_and_save(capture, outcome, ask=ask, show=show)
 
 
-def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths, embedding_model,
+def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths, semantic_search,
                      max_pages, upload_receipt, ask, show, capture=None, auto_next=False):
     from playwright.sync_api import sync_playwright, Error
     from job_application_agent.tools import manual_online
@@ -280,7 +280,7 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
     if len({resume.resolve(), answers.resolve(), cache.resolve()}) != 3:
         raise ValueError("Resume, common answers and resume cache must be separate files.")
     contract = load_upload_receipt_contract(upload_receipt, online_paths) if upload_receipt is not None else None
-    if not _manual_decision("Open authorized site for manual sign-in? START or CANCEL: ", "START", ask, show):
+    if not _manual_decision(prompts.PREPARE_START_PROMPT, "START", ask, show):
         return False
     with span("answer_load"):
         configured = load_answers(answers)
@@ -297,11 +297,11 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
         try:
             context, page = open_application(browser, url)
             show("Sign in manually and navigate to the application. Do not fill or submit.")
-            if not _manual_decision("CONTINUE to isolate browser offline, or CANCEL: ", "CONTINUE", ask, show):
+            if not _manual_decision(prompts.PREPARE_CONTINUE_PROMPT, "CONTINUE", ask, show):
                 return False
             reviewed = prepare_pages(client, context, page, host, url, model, candidates, configured, pdf,
                                      max_pages=max_pages, online_paths=online_paths,
-                                     embedding_model=embedding_model, ask=ask, show=show,
+                                     semantic_search=semantic_search, ask=ask, show=show,
                                      upload_expectation=upload_expectation, capture=capture, auto_next=auto_next)
             if reviewed is None:
                 return False
