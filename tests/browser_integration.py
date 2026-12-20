@@ -236,3 +236,69 @@ class AriaListboxIntegrationTests(unittest.TestCase):
                 self.assertEqual(execute_offline(page, schema, plan, permitted, b""), 1)
             finally:
                 browser.close()
+
+
+class MultiPageIntegrationTests(unittest.TestCase):
+    def test_same_url_browser_steps_get_separate_offline_approvals(self):
+        import os
+        from unittest.mock import patch
+        from playwright.sync_api import sync_playwright
+        from job_application_agent.approved_executor import prepare_pages
+        from job_application_agent.discovered_planning import parse_discovered_plan
+
+        url = "https://jobs.example.com/application"
+        fixture = """<div id="step1"><label for="first">First name</label>
+          <input id="first" required><button id="next" type="button"
+          onclick="document.getElementById('step1').hidden=true;document.getElementById('step2').hidden=false">Next</button></div>
+          <div id="step2" hidden><label for="second">Last name</label>
+          <input id="second" required><button id="submit" type="button"
+          onclick="window.submitted=true">Submit</button></div>"""
+        decisions = iter(["APPROVE", "REVIEWED", "NEXT", "APPROVE", "REVIEWED"])
+        plans = []
+
+        def draft(client, schema, model, *, permitted, show):
+            result = parse_discovered_plan(json.dumps({"actions": [
+                {"field": field.id, "action": permitted[field.id].action,
+                 "profile_key": permitted[field.id].profile_key} for field in schema.fields
+            ]}), schema, permitted=permitted)
+            plans.append(result)
+            return result
+
+        with sync_playwright() as pw:
+            options = {"headless": True}
+            if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+                options["executable_path"] = executable
+            browser = pw.chromium.launch(**options)
+            try:
+                context = browser.new_context(service_workers="block")
+                context.route("**/*", lambda route: route.fulfill(body=fixture, content_type="text/html"))
+                page = context.new_page()
+                page.goto(url)
+
+                def human_next(current, *, ask, show):
+                    self.assertIs(current, page)
+                    self.assertFalse(page.evaluate("navigator.onLine"))
+                    self.assertEqual(page.locator("#first").input_value(), "Alex")
+                    self.assertTrue(page.locator("#step2").is_hidden())
+                    # Only the simulated human (this test) clicks Next.
+                    page.locator("#next").click()
+                    return True
+
+                with (
+                    patch("job_application_agent.approved_executor.draft_discovered_plan", side_effect=draft),
+                    patch("job_application_agent.online_handoff._wait_for_transition", side_effect=human_next) as handoff,
+                ):
+                    reviewed = prepare_pages(Mock(), context, page, "jobs.example.com", url, "gpt-6-luna",
+                                             {}, {"First name": "Alex", "Last name": "Example"}, b"pdf",
+                                             max_pages=2, online_paths=(), embedding_model=None,
+                                             ask=lambda _: next(decisions), show=Mock())
+                self.assertEqual(reviewed, [{}, {}])
+                handoff.assert_called_once()
+                self.assertNotEqual(plans[0].snapshot_id, plans[1].snapshot_id)
+                self.assertEqual(plans[0].actions[0].field, plans[1].actions[0].field)
+                self.assertEqual(page.locator("#second").input_value(), "Example")
+                self.assertEqual(page.url, url)
+                self.assertFalse(page.evaluate("navigator.onLine"))
+                self.assertFalse(page.evaluate("Boolean(window.submitted)"))
+            finally:
+                browser.close()

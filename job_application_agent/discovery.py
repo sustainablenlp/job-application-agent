@@ -267,11 +267,13 @@ def _origin_label(url: str | None) -> str:
     return "unavailable"
 
 
-def snapshot_after_handoff(context: Any, page: Any, host: str, url: str) -> FormSchema:
+def snapshot_after_handoff(context: Any, page: Any, host: str, url: str, *,
+                           already_isolated: bool = False) -> FormSchema:
     """Stop network activity before observing the human-navigated main document.
 
     No reload, session export, cookie/storage access, click or form operation.
     Offline mode and routing restrict page traffic; not an OS-level firewall.
+    Subsequent handoffs may reuse the established deny-all and WebSocket routes.
     """
     # The human has released control; read only the tab URL before and after
     # switching offline so an unfinished sign-in is distinguishable from
@@ -283,8 +285,9 @@ def snapshot_after_handoff(context: Any, page: Any, host: str, url: str) -> Form
         except Exception:
             pass
     context.set_offline(True)
-    context.route("**/*", lambda route: route.abort())
-    context.route_web_socket("**/*", lambda socket: socket.close())
+    if not already_isolated:
+        context.route("**/*", lambda route: route.abort())
+        context.route_web_socket("**/*", lambda socket: socket.close())
     for other in context.pages:
         if other != page:
             other.close()

@@ -9,6 +9,18 @@ from job_application_agent.evidence_matching import normalize, ALIASES
 REUSABLE = frozenset(ALIASES[0] + ALIASES[1])
 
 
+def merge_reviewed_answers(pages):
+    """Keep only reusable confirmations that agree across all reviewed pages."""
+    result = {}
+    for group in ALIASES[:2]:
+        matches = [(question, value) for page in pages for question, value in page.items()
+                   if normalize(question) in group]
+        if matches and len({value for _, value in matches}) == 1:
+            question, value = matches[0]
+            result[question] = value
+    return result
+
+
 def remember_answers(path, baseline, confirmed, *, ask=input, show=print):
     updated = dict(baseline)
     for question, value in confirmed.items():

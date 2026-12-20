@@ -6,7 +6,7 @@ A one-click agent intended to simplify & streamline job applications by automati
 
 ## Current architecture: managed-first, local evidence and execution
 
-Use OpenAI's Agents API for planning. Private planning registers native functions in a single managed session with environment type `none`; synthetic fixture planning retains its network-disabled sandbox. Run deterministic browser preparation locally with Playwright on the laptop, without Vercel, a server, or a public fixture host. GitHub remains the source of truth. The hosted computer-use browser remains available for public-form inspection and the earlier hosted fixture experiment.
+Use OpenAI's Agents API for planning. Private planning registers native functions in a single managed session per page snapshot with environment type `none`; synthetic fixture planning retains its network-disabled sandbox. Run deterministic browser preparation locally with Playwright on the laptop, without Vercel, a server, or a public fixture host. GitHub remains the source of truth. The hosted computer-use browser remains available for public-form inspection and the earlier hosted fixture experiment.
 
 ### Private planning and execution
 
@@ -15,7 +15,7 @@ flowchart TD
     A[Local Playwright discovery] --> B[Local evidence mapping]
     B --> H[Optional human resolution]
     S[Opt-in local semantic evidence] -->|Candidate suggestions only| H
-    H --> M[OpenAI Agents API: single managed session]
+    H --> M[OpenAI Agents API: fresh managed session for this page]
     M -->|Native function request| T[Local inspect_mapping handler]
     T -->|Opaque tool result| M
     M -->|Final proposal| V[Local schema validation]
@@ -23,6 +23,10 @@ flowchart TD
     P -->|Yes| E[Offline Playwright execution]
     P -->|No| X[Stop]
     E --> R[Local verification and review]
+    R --> Q{Prepare another page?}
+    Q -->|NEXT within page limit| N[Human navigates, then re-isolate]
+    N --> A
+    Q -->|FINISH or limit| F[Finish preparation]
 ```
 
 | Responsibility | Owner |
@@ -34,8 +38,9 @@ flowchart TD
 | Optional semantic retrieval | Local SentenceTransformer / `semantic_evidence.py` (human review only) |
 | Plan validation | `discovered_planning.py` |
 | Human approval and browser execution | Local Python / Playwright |
+| Bounded page workflow and human navigation | `approved_executor.py` / `online_handoff.py` |
 
-The managed session receives opaque field IDs, required flags and canonical action references, never raw applicant values or authenticated DOM labels. The only native function currently registered is `inspect_mapping`; raw resume and semantic answer-candidate searches stay local. Function results return to the same session via `agent.session.input.tool_result`. A 16-call limit and duplicate-call guard bound local dispatch. The custom JSON reasoning loop has been removed; the remaining event loop is transport, not model orchestration. Native API event compatibility still needs live verification.
+The managed session receives opaque field IDs, required flags and canonical action references, never raw applicant values or authenticated DOM labels. The only native function currently registered is `inspect_mapping`; raw resume and semantic answer-candidate searches stay local. Function results return to the same session via `agent.session.input.tool_result`. A 16-call limit and duplicate-call guard bound local dispatch. The custom JSON reasoning loop has been removed; the remaining event loop is transport, not model orchestration. Native API event compatibility still needs live verification. The local multi-page workflow is deterministic application control flow, not a custom agent reasoning loop; each page uses a fresh Agents API session and snapshot-bound plan.
 
 The CLI provides these workflow commands:
 
@@ -450,7 +455,8 @@ job-application-agent/
 - [ ] Extract and sanitize accessible form metadata.
 - [ ] Support custom questions and generic-form fallback.
 - [ ] Validate model-generated actions before execution.
-- [ ] Handle dynamic forms and multiple pages.
+- [x] Support bounded, human-assisted multi-page preparation with fresh snapshots and separate approval gates.
+- [ ] Handle arbitrary dynamic forms and automated, ATS-specific navigation.
 
 **Exit criterion:** The agent can prepare unfamiliar forms with clear uncertainty flags and without inventing answers.
 
@@ -574,7 +580,7 @@ Use `make draft-local JOB_URL="https://your-ats.example/application" ARGS="--res
 
 ## Approved offline browser preparation (experimental)
 
-`make prepare-offline JOB_URL="https://your-ats.example/application" ARGS="--resume data/resume.pdf --answers data/answers.json"` opens a temporary headed browser for manual navigation. After CONTINUE, the context is offline with network routes blocked; approve the exact locally resolved plan and PDF fingerprint before filling. Only unique native text controls and file inputs are supported. The executor checks the snapshot before each action and verifies final values and local file selection. Dynamic changes stop execution. REVIEWED or CANCEL closes the browser; no reconnect, server upload, submission, or persistent draft is provided. Offline routing is not an OS firewall; test with synthetic data on an authorized inert site first. Execution telemetry records no applicant values. CI and live browser behavior require validation.
+`make prepare-offline JOB_URL="https://your-ats.example/application" ARGS="--resume data/resume.pdf --answers data/answers.json"` opens a temporary headed browser for manual navigation. After CONTINUE, the context is offline with network routes blocked; approve the exact locally resolved plan and PDF fingerprint before filling. Only unique native text controls and file inputs are supported. The executor checks the snapshot before each action and verifies final values and local file selection. Dynamic changes stop execution. In the default single-page offline mode, REVIEWED or CANCEL closes the browser unless explicit manual online takeover is enabled. No automated reconnect, server upload verification, submission, or persistent draft is provided. Offline routing is not an OS firewall; test with synthetic data on an authorized inert site first. Execution telemetry records no applicant values. CI and live browser behavior require validation.
 
 Native single-select controls now support exact, unique, enabled option labels from configured answers. Browser integration tests cover text, select, local PDF selection and stale snapshot rejection. Custom ARIA widgets, radio groups and network-enabled execution remain unsupported. Run `make ci` to validate.
 
@@ -584,7 +590,7 @@ Experimental ARIA listbox adapter: explicit non-submit button triggers with aria
 
 ## Experimental manual online takeover
 
-Default prepare-offline remains offline. To opt into manual online takeover after verified offline preparation, add `--allow-post-path /api/upload` (illustrative path only; use an independently verified exact endpoint). Repeat for additional paths. After REVIEWED, TRANSMIT explicitly authorizes same-host HTTPS GET/HEAD and exact query-free POST paths; CANCEL leaves networking disabled. Redirects and other requests are blocked, existing WebSocket blocking remains. The user controls the browser until closing the application tab; no automated actions occur after reconnect. Autosave may transmit data immediately. Shared endpoints and GET requests can have side effects; this is not a submission guarantee or OS firewall. No automatic server upload verification, live Workday validation or persistent draft guarantee. Test with synthetic data first. Run make ci.
+Default prepare-offline remains offline. To opt into manual online takeover after verified offline preparation, add `--allow-post-path /api/upload` (illustrative path only; use an independently verified exact endpoint). Repeat for additional paths. After REVIEWED, TRANSMIT explicitly authorizes same-host HTTPS GET/HEAD and exact query-free POST paths; CANCEL leaves networking disabled. Redirects and other requests are blocked, existing WebSocket blocking remains. In the final manual takeover, the user controls the browser until closing the application tab; no automated actions occur while online. Multi-page mode may instead re-isolate after a human-controlled transition and begin fresh discovery. Autosave may transmit data immediately. Shared endpoints and GET requests can have side effects; this is not a submission guarantee or OS firewall. No automatic server upload verification, live Workday validation or persistent draft guarantee. Test with synthetic data first. Run make ci.
 
 Manual online takeover now prints local aggregate network diagnostics by HTTP method, outcome, authorized POST flag and status class. No URL, path, query, header, request/response body or applicant value is retained in the report. A successful HTTP response does not establish server-side resume acceptance; upload_verified remains false. Endpoint identification and ATS-specific verification remain pending. Run make ci.
 
@@ -603,7 +609,7 @@ Managed function dispatch now emits opt-in `managed_function` telemetry spans ne
 
 ## Opt-in reusable applicant answers
 
-After successful offline execution and REVIEWED, prepare-offline offers SAVE for newly human-confirmed relocation and work-arrangement answers only. Enter skips. Existing equivalent answers are displayed before explicit replacement. The existing local answers JSON is atomically replaced with mode 0600, with checks for changes since loading; concurrent writers are not locked. All other answers remain session-local. No raw values go to the managed model or telemetry. The answer bank remains the existing string/null format; durable per-answer provenance is not yet implemented. Keep it under ignored data/ and review it before reuse. Run make ci.
+After successful offline preparation and REVIEWED on all prepared pages, prepare-offline offers SAVE for newly human-confirmed relocation and work-arrangement answers only. Conflicting confirmations across pages are excluded; cancellation before finishing preparation discards pending confirmations. Enter skips. Existing equivalent answers are displayed before explicit replacement. The existing local answers JSON is atomically replaced with mode 0600, with checks for changes since loading; concurrent writers are not locked. All other answers remain session-local. No raw values go to the managed model or telemetry. The answer bank remains the existing string/null format; durable per-answer provenance is not yet implemented. Keep it under ignored data/ and review it before reuse. Run make ci.
 
 
 ## Local semantic evidence retrieval
@@ -637,3 +643,23 @@ make prepare-offline JOB_URL="https://your-ats.example/application" \
 ```
 
 The existing `RESOLVE` prompt and explicit typed answer (blank skips) still apply. The agent does not automatically adopt a semantic match, including for sensitive or job-specific questions. The managed planner receives only existing opaque mapping observations, not raw retrieval results, vectors or queries; telemetry does not record them. All existing offline approval, validation and verification gates remain. Explicitly requested semantic retrieval fails rather than calling a remote service if the local model cannot be used. Unit tests use deterministic fake vectors and a mocked local model loader; real model retrieval quality and live workflow behavior require separate validation.
+
+
+## Multi-page offline preparation (experimental)
+
+The default remains one page. Opt in to a bounded workflow of up to 10 reviewed pages in the same temporary browser:
+
+```sh
+make prepare-offline JOB_URL="https://your-ats.example/application" \
+  ARGS="--resume data/resume.pdf --answers data/answers.json --max-pages 3"
+```
+
+1. Complete manual sign-in and navigation in the original tab; enter **CONTINUE** to isolate the browser.
+2. On each distinct page, the agent discovers a new local snapshot, resolves evidence (optionally with semantic suggestions), starts a fresh managed planning session, and asks for **APPROVE** before offline execution, then **REVIEWED** after verification. Cancel stops the workflow.
+3. After review, enter **NEXT** to navigate yourself to the next application step, **FINISH** to end preparation, or **CANCEL** to stop. Without explicit POST paths, the browser stays offline; only already-rendered/client-side transitions may work. Do not click a final Submit button. When the next form is fully loaded, enter **CONTINUE**.
+4. The agent checks the original tab and authorized HTTPS host and rediscovers the new form offline without reloading. Identical structural snapshots at the same redacted URL (including revisits), empty forms, authentication challenges or incomplete discovery stop rather than reuse a previous plan. Steps with identical fields and redacted URLs are conservatively indistinguishable.
+5. At the page limit or FINISH, preparation ends. Eligible consistent newly confirmed answers can be saved with explicit SAVE; nothing from a new human answer is applied to another page automatically. After cancellation, no pending confirmations are saved. The optional existing final manual takeover remains available if POST paths were configured.
+
+For a server-backed Next/Save transition, specify independently verified exact same-host POST paths using repeated `--allow-post-path` options. The agent asks for **TRANSMIT** separately on every online transition, permits only the existing restricted GET/HEAD and allowlisted POST policy, pumps request routing while waiting for terminal input, and restores offline mode and deny-all HTTP routes before further discovery. WebSocket blocking remains installed. The agent never clicks Next, Save or Submit. Authorized requests, including autosave or in-flight transfers, may have server-side effects; cancellation cannot undo them, and shared endpoints may also submit. No automatic endpoint discovery, server acceptance or final submission verification, cross-origin continuation, or live ATS compatibility is asserted. Test only with authorized synthetic data first.
+
+Unit tests cover page-scoped plans, repeat detection, review cancellation, bounded progression, input/event pumping and restoration of network restrictions. A Chromium integration case exercises two client-side steps at one URL with mocked managed planning and a simulated human Next action.

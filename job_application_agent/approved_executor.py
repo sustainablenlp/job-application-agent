@@ -98,10 +98,101 @@ def execute_offline(page, schema, plan, permitted, pdf):
     return len(expected)
 
 
-def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(), embedding_model=None, ask=input, show=print):
+MAX_PAGES = 10
+
+
+def validate_page_limit(max_pages):
+    if type(max_pages) is not int or not 1 <= max_pages <= MAX_PAGES:
+        raise ValueError(f"Page limit must be between 1 and {MAX_PAGES}.")
+    return max_pages
+
+
+def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, embedding_model, ask, show):
+    """One schema, one fresh plan, one approval and one review."""
+    confirmed = {}
+    permitted = private_mappings(schema, candidates, configured)
+    if any(f.required and f.id not in permitted for f in schema.fields):
+        if not _manual_decision("Resolve missing required answers locally? RESOLVE or CANCEL: ", "RESOLVE", ask, show):
+            return None
+        from job_application_agent.human_evidence import resolve_required
+        evidence_tools = None
+        if embedding_model is not None:
+            from job_application_agent.evidence_tools import EvidenceTools
+            from job_application_agent.semantic_evidence import LocalSentenceEncoder
+            evidence_tools = EvidenceTools(candidates, configured, encode=LocalSentenceEncoder(embedding_model))
+        permitted = resolve_required(schema, permitted, ask=ask, show=show,
+                                     confirmed=confirmed, evidence_tools=evidence_tools)
+    with span("planning"):
+        plan = draft_discovered_plan(client, schema, model, permitted=permitted, show=show)
+    show(plan.as_json())
+    show("Resume SHA-256: " + hashlib.sha256(pdf).hexdigest())
+    if not _manual_decision("APPROVE exact offline actions, or CANCEL: ", "APPROVE", ask, show):
+        return None
+    with span("execution"):
+        count = execute_offline(page, schema, plan, permitted, pdf)
+    show(f"Verified {count} approved controls locally. No server upload or submission verified.")
+    if not _manual_decision("Review offline browser: REVIEWED or CANCEL: ", "REVIEWED", ask, show):
+        return None
+    return confirmed
+
+
+def _next_page_decision(ask, show):
+    while True:
+        decision = ask("NEXT to navigate manually, FINISH preparation, or CANCEL: ").strip().upper()
+        if decision in {"NEXT", "FINISH", "CANCEL"}:
+            return decision
+        show("Enter NEXT, FINISH or CANCEL.")
+
+
+def prepare_pages(client, context, page, host, url, model, candidates, configured, pdf, *,
+                  max_pages, online_paths, embedding_model, ask, show):
+    """Prepare reviewed page snapshots in one isolated, temporary browser context.
+
+    Returns page-local confirmed answers only on successful preparation; None
+    on cancellation. Field IDs, approved actions and new answers never carry
+    over automatically between snapshots.
+    """
+    from job_application_agent.online_handoff import manual_transition
+    validate_page_limit(max_pages)
+    seen = set()
+    reviewed = []
+    for number in range(1, max_pages + 1):
+        with span("discovery"):
+            schema = snapshot_after_handoff(context, page, host, url, already_isolated=number > 1)
+        if schema.blockers or not schema.fields:
+            raise ManagedError("Incomplete discovery; no actions performed on this page.")
+        # Ignore handoff notices and query/fragment tokens. Repeated structural
+        # snapshots (including revisiting an earlier step) are not new pages.
+        signature = (schema.url, schema.fields)
+        if signature in seen:
+            raise ManagedError("Repeated application page; stopped without executing another plan.")
+        seen.add(signature)
+        show(f"Preparing application page {number} (limit {max_pages}).")
+        confirmed = _prepare_page(client, page, schema, model, candidates, configured, pdf,
+                                  embedding_model=embedding_model, ask=ask, show=show)
+        if confirmed is None:
+            return None
+        reviewed.append(confirmed)
+        if number == max_pages:
+            if max_pages > 1:
+                show("Page limit reached; automated preparation is finished.")
+            break
+        decision = _next_page_decision(ask, show)
+        if decision == "CANCEL":
+            return None
+        if decision == "FINISH":
+            break
+        if not manual_transition(context, page, host, online_paths, ask=ask, show=show):
+            return None
+    return reviewed
+
+
+def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(),
+                    embedding_model=None, max_pages=1, ask=input, show=print):
     from playwright.sync_api import sync_playwright, Error
     from job_application_agent.online_handoff import validate_paths, manual_online
     online_paths = validate_paths(online_paths)
+    validate_page_limit(max_pages)
     host = validate_url(url)
     if not _manual_decision("Open authorized site for manual sign-in? START or CANCEL: ", "START", ask, show):
         return False
@@ -123,37 +214,14 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
             show("Sign in manually and navigate to the application. Do not fill or submit.")
             if not _manual_decision("CONTINUE to isolate browser offline, or CANCEL: ", "CONTINUE", ask, show):
                 return False
-            with span("discovery"):
-                schema = snapshot_after_handoff(context, page, host, url)
-            if schema.blockers or not schema.fields:
-                raise ManagedError("Incomplete discovery; no actions performed.")
-            confirmed = {}
-            permitted = private_mappings(schema, candidates, configured)
-            if any(f.required and f.id not in permitted for f in schema.fields):
-                if _manual_decision("Resolve missing required answers locally? RESOLVE or CANCEL: ", "RESOLVE", ask, show):
-                    from job_application_agent.human_evidence import resolve_required
-                    evidence_tools = None
-                    if embedding_model is not None:
-                        from job_application_agent.evidence_tools import EvidenceTools
-                        from job_application_agent.semantic_evidence import LocalSentenceEncoder
-                        evidence_tools = EvidenceTools(candidates, configured, encode=LocalSentenceEncoder(embedding_model))
-                    permitted = resolve_required(schema, permitted, ask=ask, show=show,
-                                                 confirmed=confirmed, evidence_tools=evidence_tools)
-                else:
-                    return False
-            with span("planning"):
-                plan = draft_discovered_plan(client, schema, model, permitted=permitted, show=show)
-            show(plan.as_json())
-            show("Resume SHA-256: " + hashlib.sha256(pdf).hexdigest())
-            if not _manual_decision("APPROVE exact offline actions, or CANCEL: ", "APPROVE", ask, show):
+            reviewed = prepare_pages(client, context, page, host, url, model, candidates, configured, pdf,
+                                     max_pages=max_pages, online_paths=online_paths,
+                                     embedding_model=embedding_model, ask=ask, show=show)
+            if reviewed is None:
                 return False
-            with span("execution"):
-                count = execute_offline(page, schema, plan, permitted, pdf)
-            show(f"Verified {count} approved controls locally. No server upload or submission verified.")
-            if not _manual_decision("Review offline browser: REVIEWED or CANCEL: ", "REVIEWED", ask, show):
-                return False
+            from job_application_agent.answer_memory import merge_reviewed_answers, remember_answers
+            confirmed = merge_reviewed_answers(reviewed)
             if confirmed:
-                from job_application_agent.answer_memory import remember_answers
                 if answers.resolve() in {resume.resolve(), cache.resolve()}:
                     raise ManagedError("Answer bank must be separate from resume and cache.")
                 remember_answers(answers, configured, confirmed, ask=ask, show=show)

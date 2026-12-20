@@ -137,3 +137,15 @@ class HandoffTests(unittest.TestCase):
         for field in data["fields"]:
             self.assertEqual(set(field), {"field", "required", "allowed"})
         self.assertEqual(client.create.call_args.args[0]["environment"]["network"]["access"], "disabled")
+
+
+    def test_later_handoff_reuses_existing_isolation_routes(self):
+        context, page = Mock(), Mock()
+        context.pages = [page]
+        page.is_closed.return_value = False
+        page.evaluate.side_effect = [URL, URL, raw_fields(schema())]
+        result = snapshot_after_handoff(context, page, "jobs.example.com", URL, already_isolated=True)
+        self.assertTrue(result.fields)
+        context.set_offline.assert_called_once_with(True)
+        context.route.assert_not_called()
+        context.route_web_socket.assert_not_called()

@@ -1,0 +1,142 @@
+"""Page-scoped planning, human navigation and bounded workflow checks."""
+from dataclasses import replace
+import json
+import unittest
+from unittest.mock import Mock, patch
+
+from job_application_agent.approved_executor import prepare_pages, validate_page_limit
+from job_application_agent.discovery import Field, FormSchema, LocatorCandidate
+from job_application_agent.discovered_planning import parse_discovered_plan
+from job_application_agent.managed import ManagedError
+
+
+URL = "https://jobs.example.com/application"
+MODEL = "gpt-6-luna"
+
+
+def form(label, *, url=URL, notices=(), blockers=()):
+    return FormSchema(url, (Field("f001", "text", label, "field", "", True, False,
+                                  LocatorCandidate("input[id=field]", 0, 1), (), False),),
+                      blockers=blockers, human_handoff=True, notices=notices)
+
+
+def plan(client, schema, model, *, permitted, show):
+    actions = [{"field": field.id,
+                "action": permitted[field.id].action if field.id in permitted else "skip",
+                "profile_key": permitted[field.id].profile_key if field.id in permitted else None}
+               for field in schema.fields]
+    return parse_discovered_plan(json.dumps({"actions": actions}), schema, permitted=permitted)
+
+
+class MultiPageTests(unittest.TestCase):
+    def setUp(self):
+        self.client, self.context, self.page, self.show = Mock(), Mock(), Mock(), Mock()
+        self.stage = Mock()
+        self.snapshots = self.stage.snapshot
+        self.draft = self.stage.draft
+        self.execute = self.stage.execute
+        self.transition = self.stage.transition
+        self.draft.side_effect = plan
+        self.execute.return_value = 1
+        self.transition.return_value = True
+        for target, mock in [
+            ("job_application_agent.approved_executor.snapshot_after_handoff", self.snapshots),
+            ("job_application_agent.approved_executor.draft_discovered_plan", self.draft),
+            ("job_application_agent.approved_executor.execute_offline", self.execute),
+            ("job_application_agent.online_handoff.manual_transition", self.transition),
+        ]:
+            patcher = patch(target, mock)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_pages(self, snapshots, decisions, *, max_pages=2, paths=()):
+        self.snapshots.side_effect = snapshots
+        ask = Mock(side_effect=decisions)
+        return prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
+                             {}, {}, b"pdf", max_pages=max_pages, online_paths=paths,
+                             embedding_model=None, ask=ask, show=self.show)
+
+    def test_fresh_snapshot_plan_and_typed_answers_on_each_page(self):
+        first, second = form("Question one"), form("Question two")
+        reviewed = self.run_pages([first, second], [
+            "RESOLVE", "one", "APPROVE", "REVIEWED", "NEXT",
+            "RESOLVE", "two", "APPROVE", "REVIEWED",
+        ], paths=("/api/save",))
+        self.assertEqual(reviewed, [{"Question one": "one"}, {"Question two": "two"}])
+        self.assertEqual([call[0] for call in self.stage.mock_calls],
+                         ["snapshot", "draft", "execute", "transition", "snapshot", "draft", "execute"])
+        self.assertFalse(self.snapshots.call_args_list[0].kwargs["already_isolated"])
+        self.assertTrue(self.snapshots.call_args_list[1].kwargs["already_isolated"])
+        self.assertEqual(self.transition.call_args.args[:4],
+                         (self.context, self.page, "jobs.example.com", ("/api/save",)))
+        first_exec, second_exec = [call.args for call in self.execute.call_args_list]
+        self.assertNotEqual(first_exec[2].snapshot_id, second_exec[2].snapshot_id)
+        self.assertEqual(first_exec[3]["f001"].value, "one")
+        self.assertEqual(second_exec[3]["f001"].value, "two")
+        self.page.click.assert_not_called()
+        self.page.goto.assert_not_called()
+
+    def test_cancel_new_page_approval_prevents_second_execution(self):
+        self.assertIsNone(self.run_pages([form("First"), form("Second")], [
+            "RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT",
+            "RESOLVE", "second", "CANCEL",
+        ]))
+        self.assertEqual(self.draft.call_count, 2)
+        self.execute.assert_called_once()
+
+    def test_repeat_ignores_changed_notices_and_blocks_before_planning(self):
+        first = form("First")
+        repeat = replace(first, notices=("different handoff notice",))
+        with self.assertRaisesRegex(ManagedError, "Repeated application page"):
+            self.run_pages([first, repeat], ["RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT"])
+        self.draft.assert_called_once()
+        self.execute.assert_called_once()
+
+    def test_incomplete_next_page_blocks_before_planning(self):
+        with self.assertRaisesRegex(ManagedError, "Incomplete discovery"):
+            self.run_pages([form("First"), form("Second", blockers=("challenge",))],
+                           ["RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT"])
+        self.draft.assert_called_once()
+        self.execute.assert_called_once()
+
+    def test_finish_stops_without_transition(self):
+        reviewed = self.run_pages([form("First")],
+                                  ["RESOLVE", "first", "APPROVE", "REVIEWED", "FINISH"])
+        self.assertEqual(reviewed, [{"First": "first"}])
+        self.transition.assert_not_called()
+
+    def test_one_page_default_needs_no_next_decision(self):
+        reviewed = self.run_pages([form("First")],
+                                  ["RESOLVE", "first", "APPROVE", "REVIEWED"], max_pages=1)
+        self.assertEqual(reviewed, [{"First": "first"}])
+        self.transition.assert_not_called()
+
+    def test_cancel_transition_discards_pending_confirmations(self):
+        self.transition.return_value = False
+        self.assertIsNone(self.run_pages([form("First")], [
+            "RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT",
+        ]))
+        self.snapshots.assert_called_once()
+        self.execute.assert_called_once()
+
+    def test_cancel_review_never_navigates(self):
+        self.assertIsNone(self.run_pages([form("First")],
+                                         ["RESOLVE", "first", "APPROVE", "CANCEL"]))
+        self.transition.assert_not_called()
+
+    def test_bounds(self):
+        self.assertEqual(validate_page_limit(1), 1)
+        self.assertEqual(validate_page_limit(10), 10)
+        for value in (0, -1, 11, 1.5, True, "2"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                validate_page_limit(value)
+
+    def test_confirmation_is_not_reused_for_same_label_on_a_distinct_page(self):
+        first = form("Question")
+        second = form("Question", url=URL + "/step-two")
+        reviewed = self.run_pages([first, second], [
+            "RESOLVE", "first answer", "APPROVE", "REVIEWED", "NEXT",
+            "RESOLVE", "different answer", "APPROVE", "REVIEWED",
+        ])
+        self.assertEqual(reviewed, [{"Question": "first answer"}, {"Question": "different answer"}])
+        self.assertEqual(self.execute.call_args_list[1].args[3]["f001"].value, "different answer")

@@ -1,6 +1,7 @@
 import unittest
-from unittest.mock import Mock
-from job_application_agent.online_handoff import permitted_request, validate_paths, manual_online, route_manual
+from threading import Event, get_ident
+from unittest.mock import Mock, call, patch
+from job_application_agent.online_handoff import permitted_request, validate_paths, manual_online, route_manual, manual_transition, _wait_for_transition
 
 
 class OnlineHandoffTests(unittest.TestCase):
@@ -39,3 +40,84 @@ class OnlineHandoffTests(unittest.TestCase):
         route.fetch.assert_called_once_with(max_redirects=0, max_retries=0, timeout=15000)
         route.abort.assert_called_once()
         route.fulfill.assert_not_called()
+
+
+    def test_offline_transition_never_enables_network(self):
+        context, page = Mock(), Mock()
+        page.is_closed.return_value = False
+        page.url = "https://example.com/form"
+        with patch("job_application_agent.online_handoff._wait_for_transition", return_value=True) as wait:
+            self.assertTrue(manual_transition(context, page, "example.com", [], show=Mock()))
+            wait.assert_called_once()
+        self.assertEqual(context.mock_calls, [])
+        page.click.assert_not_called()
+
+    def test_online_transition_requires_authorization_and_restores_deny_all(self):
+        context, page = Mock(), Mock()
+        page.is_closed.return_value = False
+        page.url = "https://example.com/form"
+        with patch("job_application_agent.online_handoff._wait_for_transition", return_value=True):
+            self.assertTrue(manual_transition(context, page, "example.com", ["/api/next"],
+                                              ask=lambda _: "TRANSMIT", show=Mock()))
+        self.assertEqual(context.set_offline.call_args_list, [call(False), call(True)])
+        self.assertEqual(context.unroute_all.call_args_list, [call(behavior="wait"), call(behavior="wait")])
+        self.assertEqual([c[0] for c in context.mock_calls],
+                         ["unroute_all", "route", "set_offline", "set_offline", "unroute_all", "route"])
+        # Both the deactivated forwarding handler and the new deny-all route
+        # must abort even an otherwise authorized POST.
+        for invocation in context.route.call_args_list:
+            route = Mock()
+            route.request.method = "POST"
+            route.request.url = "https://example.com/api/next"
+            invocation.args[1](route)
+            route.abort.assert_called_once()
+            route.fetch.assert_not_called()
+        page.click.assert_not_called()
+
+    def test_cancel_or_error_during_online_transition_reisolates(self):
+        for failure in (None, RuntimeError("failure")):
+            with self.subTest(failure=failure):
+                context, page = Mock(), Mock()
+                page.is_closed.return_value = False
+                page.url = "https://example.com/form"
+                with patch("job_application_agent.online_handoff._wait_for_transition",
+                           return_value=False, side_effect=failure):
+                    if failure is None:
+                        self.assertFalse(manual_transition(context, page, "example.com", ["/api/next"],
+                                                          ask=lambda _: "TRANSMIT", show=Mock()))
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            manual_transition(context, page, "example.com", ["/api/next"],
+                                              ask=lambda _: "TRANSMIT", show=Mock())
+                self.assertEqual(context.set_offline.call_args_list, [call(False), call(True)])
+                self.assertEqual(context.route.call_count, 2)
+
+    def test_cancel_transmit_never_reconnects(self):
+        context, page = Mock(), Mock()
+        page.is_closed.return_value = False
+        page.url = "https://example.com/form"
+        with patch("job_application_agent.online_handoff._wait_for_transition") as wait:
+            self.assertFalse(manual_transition(context, page, "example.com", ["/api/next"],
+                                               ask=lambda _: "CANCEL", show=Mock()))
+        wait.assert_not_called()
+        self.assertEqual(context.mock_calls, [])
+
+    def test_transition_pumps_playwright_while_waiting_for_console(self):
+        page = Mock()
+        page.is_closed.return_value = False
+        pump = Event()
+        main_thread = get_ident()
+
+        def ask(_):
+            self.assertNotEqual(get_ident(), main_thread)
+            if not pump.wait(2):
+                raise AssertionError("Playwright events were not pumped")
+            return "CONTINUE"
+
+        def wait(_):
+            self.assertEqual(get_ident(), main_thread)
+            pump.set()
+
+        page.wait_for_timeout.side_effect = wait
+        self.assertTrue(_wait_for_transition(page, ask=ask, show=Mock()))
+        page.wait_for_timeout.assert_called()
