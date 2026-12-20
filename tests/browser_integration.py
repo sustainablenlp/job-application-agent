@@ -302,3 +302,45 @@ class MultiPageIntegrationTests(unittest.TestCase):
                 self.assertFalse(page.evaluate("Boolean(window.submitted)"))
             finally:
                 browser.close()
+
+
+class ATSAdapterIntegrationTests(unittest.TestCase):
+    def test_workday_profile_prefers_unique_automation_id_and_verifies_local_file(self):
+        import os
+        from playwright.sync_api import sync_playwright
+        from job_application_agent.discovery import snapshot_after_handoff
+        from job_application_agent.private_planning import private_mappings
+        from job_application_agent.discovered_planning import parse_discovered_plan
+        from job_application_agent.approved_executor import execute_offline
+
+        url = "https://tenant.wd1.myworkdayjobs.com/application"
+        fixture = """<label>Upload resume / CV<input type="file" id="generated-1"
+                    data-automation-id="resume-file" required></label>
+                    <label>Cover letter<input type="file" id="cover" data-automation-id="cover-file"></label>"""
+        with sync_playwright() as pw:
+            options = {"headless": True}
+            if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+                options["executable_path"] = executable
+            browser = pw.chromium.launch(**options)
+            try:
+                context = browser.new_context(service_workers="block")
+                context.route("**/*", lambda route: route.fulfill(body=fixture, content_type="text/html"))
+                page = context.new_page()
+                page.goto(url)
+                schema = snapshot_after_handoff(context, page, "tenant.wd1.myworkdayjobs.com", url)
+                self.assertEqual(schema.ats, "workday")
+                self.assertEqual(schema.fields[0].locator.selector, 'input[data-automation-id="resume-file"]')
+                permitted = private_mappings(schema, {}, {})
+                self.assertEqual(set(permitted), {schema.fields[0].id})
+                plan = parse_discovered_plan(json.dumps({"actions": [
+                    {"field": field.id,
+                     "action": permitted[field.id].action if field.id in permitted else "skip",
+                     "profile_key": permitted[field.id].profile_key if field.id in permitted else None}
+                    for field in schema.fields
+                ]}), schema, permitted=permitted)
+                page.locator('[data-automation-id="resume-file"]').evaluate('(el) => el.id = "generated-2"')
+                self.assertEqual(execute_offline(page, schema, plan, permitted, b"%PDF-fixture"), 1)
+                self.assertEqual(page.locator("#generated-2").evaluate("el => el.files[0].name"), "resume.pdf")
+                self.assertEqual(page.locator("#cover").evaluate("el => el.files.length"), 0)
+            finally:
+                browser.close()

@@ -2,6 +2,7 @@
 from job_application_agent.discovered_planning import Mapping, KNOWN_LABELS, _normalized
 from job_application_agent.applicant_tools import lookup_answer
 from job_application_agent.evidence_tools import EvidenceTools
+from job_application_agent.ats_adapters import select_adapter
 
 
 def _resolved(tools, question):
@@ -13,12 +14,17 @@ def _resolved(tools, question):
 
 def private_mappings(schema, candidates, answers):
     tools = EvidenceTools(candidates, answers)
+    adapter = select_adapter(getattr(schema, "url", ""))
     result = {}
+    resume_labels = KNOWN_LABELS["resume"] | adapter.resume_labels
+    resume_fields = [field for field in schema.fields if not field.disabled and field.kind == "file"
+                     and _normalized(field.label) in resume_labels]
     for field in schema.fields:
         if field.disabled or not field.locator:
             continue
         label = _normalized(field.label)
-        if field.kind == "file" and label in KNOWN_LABELS["resume"]:
+        if (len(resume_fields) == 1 and field == resume_fields[0]
+                and getattr(field.locator, "matches", 0) == 1):
             result[field.id] = Mapping("upload", "resume", "local PDF (review only)")
             continue
         if field.kind == "checkbox":
@@ -50,7 +56,8 @@ def private_mappings(schema, candidates, answers):
         key = None
         if label in KNOWN_LABELS["email"] and field.kind in {"text", "email"}:
             key = "email"
-        elif label in {"phone", "phone number", "mobile phone", "telephone"} and field.kind in {"text", "tel"}:
+        elif (label in {"phone", "phone number", "mobile phone", "telephone"} | adapter.phone_labels
+              and field.kind in {"text", "tel"}):
             key = "phone"
         elif label in {"website", "website url", "portfolio", "portfolio url"} and field.kind in {"text", "url"}:
             key = "website_urls"

@@ -36,9 +36,11 @@ flowchart TD
 | Tool schema and safe mapping observations | `managed_tools.py` |
 | Private resume and answer evidence | Local Python / `evidence_tools.py` |
 | Optional semantic retrieval | Local SentenceTransformer / `semantic_evidence.py` (human review only) |
+| ATS profile selection and local locator/label policy | `ats_adapters.py` |
 | Plan validation | `discovered_planning.py` |
 | Human approval and browser execution | Local Python / Playwright |
 | Bounded page workflow and human navigation | `approved_executor.py` / `online_handoff.py` |
+| Optional server-reported upload receipt verification | Local `upload_receipt.py` during authorized manual online phase |
 
 The managed session receives opaque field IDs, required flags and canonical action references, never raw applicant values or authenticated DOM labels. The only native function currently registered is `inspect_mapping`; raw resume and semantic answer-candidate searches stay local. Function results return to the same session via `agent.session.input.tool_result`. A 16-call limit and duplicate-call guard bound local dispatch. The custom JSON reasoning loop has been removed; the remaining event loop is transport, not model orchestration. Native API event compatibility still needs live verification. The local multi-page workflow is deterministic application control flow, not a custom agent reasoning loop; each page uses a fresh Agents API session and snapshot-bound plan.
 
@@ -107,9 +109,9 @@ make inspect-local JOB_URL="https://your-ats.example/application"
 make draft-local JOB_URL="https://your-ats.example/application"
 ```
 
-The first command prints a JSON form snapshot (URL, snapshot hash, main document HTTP status, field IDs, types, labels, group, required/disabled state, locator candidates and observed native-select options). The second performs a fresh read-only inspection, prints that snapshot, then asks GPT to propose mappings. Use `ARGS='--headed --settle-ms 3000'` to watch the initial load and allow more time for dynamic controls (bounded to 10 seconds). No page interaction is automated. The browser closes after discovery, before the sandbox is invoked.
+The first command prints a JSON form snapshot (URL, snapshot hash, main document HTTP status, ATS profile, field IDs, types, labels, group, required/disabled state, locator candidates and observed native-select options). The second performs a fresh read-only inspection, prints that snapshot, then asks GPT to propose mappings. Use `ARGS='--headed --settle-ms 3000'` to watch the initial load and allow more time for dynamic controls (bounded to 10 seconds). No page interaction is automated. The browser closes after discovery, before the sandbox is invoked.
 
-Discovery covers visible native inputs, selects and textareas plus common ARIA controls in the main document. Radio buttons are individual observations with group labels and repeated controls have locator occurrence indices. Locators are candidates for the specific snapshot, not executable or durable selectors. Hidden inputs, current field values, cookies, storage and full page HTML are not collected; a visible authentication/challenge stops field collection. The page request guard permits only same-host HTTPS GET/HEAD, blocks HTTP redirects, other methods, cross-origin requests and WebSockets, and disables service workers. This is a conservative inspection guard, **not** an OS/browser security sandbox or a guarantee that GET requests have no server-side effects. ATS pages that need redirects, third-party assets, POST-based queries, sign-in, manual Apply navigation, iframes or custom widgets may be incomplete or blocked. Do not bypass those restrictions. If the job description has no fields, provide the public application form URL when available or explicitly opt into the separate human-assisted authentication/navigation workflow below. When the initial page fails, inspect the JSON `http_status` and blockers: 401/403 indicate access or authentication restrictions, 404/410 may indicate an incorrect or expired posting, 429 indicates rate limiting, and 5xx indicates a site/intermediary error. A null status means no main-document HTTP response was available; blocked redirects and navigation errors are separately reported. Do not retry automatically or bypass access restrictions. Workday compatibility must be tested against authorized real pages; no ATS-specific write adapter is implemented.
+Discovery covers visible native inputs, selects and textareas plus common ARIA controls in the main document. Radio buttons are individual observations with group labels and repeated controls have locator occurrence indices. Locators are candidates for the specific snapshot, not executable or durable selectors. Hidden inputs, current field values, cookies, storage and full page HTML are not collected; a visible authentication/challenge stops field collection. The page request guard permits only same-host HTTPS GET/HEAD, blocks HTTP redirects, other methods, cross-origin requests and WebSockets, and disables service workers. This is a conservative inspection guard, **not** an OS/browser security sandbox or a guarantee that GET requests have no server-side effects. ATS pages that need redirects, third-party assets, POST-based queries, sign-in, manual Apply navigation, iframes or custom widgets may be incomplete or blocked. Do not bypass those restrictions. If the job description has no fields, provide the public application form URL when available or explicitly opt into the separate human-assisted authentication/navigation workflow below. When the initial page fails, inspect the JSON `http_status` and blockers: 401/403 indicate access or authentication restrictions, 404/410 may indicate an incorrect or expired posting, 429 indicates rate limiting, and 5xx indicates a site/intermediary error. A null status means no main-document HTTP response was available; blocked redirects and navigation errors are separately reported. Do not retry automatically or bypass access restrictions. Recognized ATS hosts select local profiles; Workday prefers unique automation IDs. Live ATS compatibility and advanced provider-specific controls still require validation.
 
 The planner uses **synthetic** data only. It can propose a fixed permitted profile reference for a compatible, recognized field or explicitly skip it. Values are resolved locally, not invented by GPT. Discovered repeated website slots map to the provided list in order; no additional controls are created. Unknown, sensitive, disabled, or unlocatable fields are skipped, and unresolved required fields are explicitly listed. The model receives no target URL, selectors, option values, current field values or real applicant profile. Treat observed labels as untrusted data. Each proposal is bound to the schema fingerprint and must contain every observed field exactly once with allowed actions only. No page is changed after approval: **review #1 is planning-only**, with the same feedback/revision loop as the fixture demo. The existing fixture workflow still supports both review gates. Real applicant data, authentication, execution and final submission remain separate future milestones.
 
@@ -353,30 +355,17 @@ Never infer legal work authorization, sponsorship, demographic disclosures, or s
 
 ## 6. ATS-specific adapters
 
-Prefer reusable, testable adapters for common applicant tracking systems:
+The current implementation uses small, deterministic, local `ATSAdapter` profiles selected from the validated HTTPS hostname. No vendor is inferred from page content or a model prediction.
 
-| ATS | Priority | Initial complexity estimate |
-| --- | --- | --- |
-| Greenhouse | P0 | Low |
-| Lever | P0 | Low |
-| Ashby | P0 | Low–medium |
-| Workday | P1 | High |
-| SmartRecruiters | P1 | Medium |
-| Custom career sites | P2 | Variable |
+| Profile | Current behavior |
+| --- | --- |
+| Workday | Recognize subdomains of `myworkdayjobs.com` and `myworkdaysite.com`; prefer a unique `data-automation-id` selector before ID/name; add exact resume and primary/mobile phone label aliases. |
+| Greenhouse | Recognize configured boards/job-boards hosts (including EU variants); add exact resume attachment label aliases. |
+| Lever | Recognize `jobs.lever.co` and `jobs.eu.lever.co`; add exact resume attachment label aliases. |
+| Ashby | Recognize `jobs.ashbyhq.com`; add exact resume attachment label aliases. |
+| Generic | All other hosts, including unrecognized custom domains and SmartRecruiters; retain generic locator and label policy. |
 
-Complexity rankings are preliminary engineering estimates, not benchmarks.
-
-```python
-from typing import Protocol
-
-class ATSAdapter(Protocol):
-    async def detect(self, page) -> bool: ...
-    async def extract_fields(self, page) -> list[FormField]: ...
-    async def execute(self, page, plan: ApplicationPlan) -> None: ...
-    async def validate(self, page) -> list[str]: ...
-```
-
-Detect the ATS and select an adapter. Fall back to generalized semantic extraction for unsupported websites. Favor accessibility-based selectors and avoid brittle positional selectors when possible.
+The snapshot displays the selected profile locally. A resume mapping requires one unambiguous supported native file control with a recognized label; cover letters, generic attachments and duplicate resume controls are not inferred. Provider aliases are used only by local private mapping; the managed planning tool, offline validator and executor remain common to all providers. Profiles do not authorize additional endpoints, requests, clicks, navigation or submission. These are fixture-tested experimental profiles, not live-certified ATS implementations. Lazy-loaded controls, cross-origin uploads, arbitrary vendor-specific widgets and real provider receipt contracts remain future work.
 
 ## 7. Optional workflow orchestration with LangGraph
 
@@ -456,7 +445,8 @@ job-application-agent/
 - [ ] Support custom questions and generic-form fallback.
 - [ ] Validate model-generated actions before execution.
 - [x] Support bounded, human-assisted multi-page preparation with fresh snapshots and separate approval gates.
-- [ ] Handle arbitrary dynamic forms and automated, ATS-specific navigation.
+- [x] Add experimental hostname-selected ATS locator/label profiles and opt-in upload receipt matching.
+- [ ] Validate provider-specific controls, upload contracts and navigation on authorized live sites.
 
 **Exit criterion:** The agent can prepare unfamiliar forms with clear uncertainty flags and without inventing answers.
 
@@ -590,9 +580,9 @@ Experimental ARIA listbox adapter: explicit non-submit button triggers with aria
 
 ## Experimental manual online takeover
 
-Default prepare-offline remains offline. To opt into manual online takeover after verified offline preparation, add `--allow-post-path /api/upload` (illustrative path only; use an independently verified exact endpoint). Repeat for additional paths. After REVIEWED, TRANSMIT explicitly authorizes same-host HTTPS GET/HEAD and exact query-free POST paths; CANCEL leaves networking disabled. Redirects and other requests are blocked, existing WebSocket blocking remains. In the final manual takeover, the user controls the browser until closing the application tab; no automated actions occur while online. Multi-page mode may instead re-isolate after a human-controlled transition and begin fresh discovery. Autosave may transmit data immediately. Shared endpoints and GET requests can have side effects; this is not a submission guarantee or OS firewall. No automatic server upload verification, live Workday validation or persistent draft guarantee. Test with synthetic data first. Run make ci.
+Default prepare-offline remains offline. To opt into manual online takeover after verified offline preparation, add `--allow-post-path /api/upload` (illustrative path only; use an independently verified exact endpoint). Repeat for additional paths. After REVIEWED, TRANSMIT explicitly authorizes same-host HTTPS GET/HEAD and exact query-free POST paths; CANCEL leaves networking disabled. Redirects and other requests are blocked, existing WebSocket blocking remains. In the final manual takeover, the user controls the browser until closing the application tab; no automated actions occur while online. Multi-page mode may instead re-isolate after a human-controlled transition and begin fresh discovery. Autosave may transmit data immediately. Shared endpoints and GET requests can have side effects; this is not a submission guarantee or OS firewall. Optional explicit-contract upload receipt verification is described below; live Workday validation and persistent draft guarantees remain unavailable. Test with synthetic data first. Run make ci.
 
-Manual online takeover now prints local aggregate network diagnostics by HTTP method, outcome, authorized POST flag and status class. No URL, path, query, header, request/response body or applicant value is retained in the report. A successful HTTP response does not establish server-side resume acceptance; upload_verified remains false. Endpoint identification and ATS-specific verification remain pending. Run make ci.
+Manual online takeover now prints local aggregate network diagnostics by HTTP method, outcome, authorized POST flag and status class. No URL, path, query, header, request/response body or applicant value is retained in the report. A successful HTTP response alone does not establish server-side resume acceptance; upload_verified defaults to false unless an explicitly configured receipt matches the expected PDF. Automatic endpoint identification and live ATS receipt contracts remain pending. Run make ci.
 
 Private planning now uses a local curated question-equivalence resolver for relocation, work arrangement and referral source. It returns answer provenance (source question and exact/curated_alias match), rejects conflicting/null entries, and does not fuzzy-match sensitive questions. Checkbox matching remains exact. No LLM/embedding inference is used for automatic answer matching. Run make ci.
 
@@ -660,6 +650,34 @@ make prepare-offline JOB_URL="https://your-ats.example/application" \
 4. The agent checks the original tab and authorized HTTPS host and rediscovers the new form offline without reloading. Identical structural snapshots at the same redacted URL (including revisits), empty forms, authentication challenges or incomplete discovery stop rather than reuse a previous plan. Steps with identical fields and redacted URLs are conservatively indistinguishable.
 5. At the page limit or FINISH, preparation ends. Eligible consistent newly confirmed answers can be saved with explicit SAVE; nothing from a new human answer is applied to another page automatically. After cancellation, no pending confirmations are saved. The optional existing final manual takeover remains available if POST paths were configured.
 
-For a server-backed Next/Save transition, specify independently verified exact same-host POST paths using repeated `--allow-post-path` options. The agent asks for **TRANSMIT** separately on every online transition, permits only the existing restricted GET/HEAD and allowlisted POST policy, pumps request routing while waiting for terminal input, and restores offline mode and deny-all HTTP routes before further discovery. WebSocket blocking remains installed. The agent never clicks Next, Save or Submit. Authorized requests, including autosave or in-flight transfers, may have server-side effects; cancellation cannot undo them, and shared endpoints may also submit. No automatic endpoint discovery, server acceptance or final submission verification, cross-origin continuation, or live ATS compatibility is asserted. Test only with authorized synthetic data first.
+For a server-backed Next/Save transition, specify independently verified exact same-host POST paths using repeated `--allow-post-path` options. The agent asks for **TRANSMIT** separately on every online transition, permits only the existing restricted GET/HEAD and allowlisted POST policy, pumps request routing while waiting for terminal input, and restores offline mode and deny-all HTTP routes before further discovery. WebSocket blocking remains installed. The agent never clicks Next, Save or Submit. Authorized requests, including autosave or in-flight transfers, may have server-side effects; cancellation cannot undo them, and shared endpoints may also submit. Optional upload receipt matching is described below; no automatic endpoint discovery, durable server acceptance, final submission verification, cross-origin continuation, or live ATS compatibility is asserted. Test only with authorized synthetic data first.
 
 Unit tests cover page-scoped plans, repeat detection, review cancellation, bounded progression, input/event pumping and restoration of network restrictions. A Chromium integration case exercises two client-side steps at one URL with mocked managed planning and a simulated human Next action.
+
+
+## Optional server upload receipt verification
+
+By default, local file selection and successful HTTP requests do **not** establish server acceptance: `upload_verified` remains false. The optional verifier listens only to a user-authorized same-host POST on an independently verified exact upload endpoint during a manual TRANSMIT phase. It makes no additional network request and never inspects request bodies. The user must provide the server's documented/observed response contract; the agent does not guess endpoints or provider-specific response formats.
+
+For an inert test server, see `fixtures/upload_receipt_contract.json` (a synthetic example, **not** a real ATS endpoint or format). Copy and adapt the contract to an independently verified upload endpoint and confirmed receipt schema:
+
+```json
+{
+  "path": "/api/upload",
+  "id_keys": ["attachment", "id"],
+  "sha256_keys": ["attachment", "sha256"],
+  "status_keys": ["state"],
+  "accepted_status": "stored"
+}
+```
+
+Each keys array traverses JSON objects by literal property names (no array indexes). The selected path must also be explicitly included in `--allow-post-path`. Enable verification with:
+
+```sh
+make prepare-offline JOB_URL="https://your-ats.example/application" \
+  ARGS="--resume data/resume.pdf --answers data/answers.json --allow-post-path /api/upload --upload-receipt data/upload-receipt.json"
+```
+
+Only a forwarded HTTP 200/201 JSON response with an identity-encoded body, declared length at most 64 KiB and matching actual length is eligible. A successful receipt must contain a non-empty string attachment ID, the exact accepted status string and a SHA-256 matching the original approved local PDF bytes. Missing digest/status/ID, duplicate JSON keys, mismatched digest, malformed/oversized response, redirects and asynchronous HTTP 202 remain unverified; the agent does not interfere with the response. Providers that do not expose this information cannot be verified by this mechanism.
+
+The per-manual-phase report contains aggregate receipt counts, `verification` and `upload_verified`. True means at least one matching server-reported receipt was observed in that phase under the operator-confirmed contract; it does not independently prove that the attachment is still stored, associated with the intended job/application, or finally submitted. `submission_verified` always remains false. Response values, attachment IDs, digests and raw bodies are not persisted, logged, included in telemetry or sent to the managed model. The separate `TRANSMIT` authorization, same-host routing policy and human-only navigation remain unchanged; server side effects may occur. Test with synthetic data first. A browser-independent test exercises a real Playwright APIResponse from an inert loopback test server with matching and mismatched synthetic PDF bytes; a Chromium fixture tests Workday locator preference. No live provider response contracts have yet been established.

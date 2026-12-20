@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from job_application_agent.network_diagnostics import NetworkDiagnostics
 from job_application_agent.managed import ManagedError
 from job_application_agent.discovery import allowed_request, _manual_decision
+from job_application_agent.upload_receipt import UploadReceiptVerifier
 
 
 def validate_paths(paths):
@@ -28,7 +29,7 @@ def permitted_request(method, url, host, paths):
     return method == "POST" and not parts.query and parts.path in paths
 
 
-def route_manual(route, host, paths, diagnostics=None):
+def route_manual(route, host, paths, diagnostics=None, receipt_verifier=None):
     request = route.request
     authorized = request.method == "POST" and permitted_request(request.method, request.url, host, paths)
     def record(outcome, status=None):
@@ -47,6 +48,8 @@ def route_manual(route, host, paths, diagnostics=None):
         else:
             route.fulfill(response=response)
             record("response", response.status)
+            if authorized and receipt_verifier is not None:
+                receipt_verifier.observe(urlsplit(request.url).path, response)
     except Exception:
         record("error")
         route.abort()
@@ -61,14 +64,18 @@ def _check_tab(page, host):
 
 
 @contextmanager
-def _restricted_online(context, page, host, paths, *, ask, show):
+def _restricted_online(context, page, host, paths, *, ask, show, upload_expectation=None):
     paths = validate_paths(paths)
     if not paths:
         raise ManagedError("At least one explicit POST endpoint is required.")
+    if upload_expectation is not None and upload_expectation.contract.path not in paths:
+        raise ManagedError("Upload receipt path must be explicitly authorized.")
     show("Online manual phase may transmit applicant data immediately, including autosave.")
     show("Authorized host: " + host)
     show("Allowed POST paths: " + ", ".join(sorted(paths)))
     show("Same-host GET/HEAD requests are also allowed. Endpoint rules cannot distinguish upload from submission within a shared API.")
+    if upload_expectation is not None:
+        show("Opt-in local receipt verification on the configured upload endpoint. Only a matching status, attachment ID and expected PDF SHA-256 count; no receipt values are reported.")
     if not _manual_decision("Type TRANSMIT to authorize these requests and take manual control, or CANCEL: ",
                             "TRANSMIT", ask, show):
         yield False
@@ -76,11 +83,12 @@ def _restricted_online(context, page, host, paths, *, ask, show):
     _check_tab(page, host)
     context.unroute_all(behavior="wait")
     diagnostics = NetworkDiagnostics()
+    verifier = UploadReceiptVerifier(upload_expectation) if upload_expectation is not None else None
     active = True
 
     def handler(route):
         if active:
-            route_manual(route, host, paths, diagnostics)
+            route_manual(route, host, paths, diagnostics, verifier)
         else:
             route.abort()
 
@@ -95,7 +103,9 @@ def _restricted_online(context, page, host, paths, *, ask, show):
         context.set_offline(True)
         context.unroute_all(behavior="wait")
         context.route("**/*", lambda route: route.abort())
-        show(json.dumps({"network_diagnostics": diagnostics.report(), "upload_verified": False}, indent=2))
+        report = verifier.report() if verifier is not None else {"upload_verified": False}
+        show(json.dumps({"network_diagnostics": diagnostics.report(), **report,
+                         "submission_verified": False}, indent=2))
 
 
 def _wait_for_transition(page, *, ask, show):
@@ -132,24 +142,26 @@ def _wait_for_transition(page, *, ask, show):
     return False
 
 
-def manual_transition(context, page, host, paths, *, ask=input, show=print):
+def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
     """Human-only next-page navigation; return with networking isolated."""
     _check_tab(page, host)
     if not paths:
         show("Navigate to the next application step manually in this tab. Networking remains disabled; server-backed transitions may not work. Do not submit.")
         return _wait_for_transition(page, ask=ask, show=show)
-    with _restricted_online(context, page, host, paths, ask=ask, show=show) as authorized:
+    with _restricted_online(context, page, host, paths, ask=ask, show=show,
+                            upload_expectation=upload_expectation) as authorized:
         if not authorized:
             return False
         show("Navigate manually to the next application step in this tab. Do not submit. Wait for the new form to finish loading before CONTINUE.")
         return _wait_for_transition(page, ask=ask, show=show)
 
 
-def manual_online(context, page, host, paths, *, ask=input, show=print):
-    with _restricted_online(context, page, host, paths, ask=ask, show=show) as authorized:
+def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
+    with _restricted_online(context, page, host, paths, ask=ask, show=show,
+                            upload_expectation=upload_expectation) as authorized:
         if not authorized:
             return False
-        show("Manual control only. Re-select the PDF if needed. Close the application tab when finished; no upload or submission is verified by the agent.")
+        show("Manual control only. Re-select the PDF if needed. Close the application tab when finished. Only an explicitly configured matching upload receipt can be reported; submission is not verified.")
         while not page.is_closed():
             try:
                 page.wait_for_timeout(250)

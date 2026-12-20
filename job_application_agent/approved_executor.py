@@ -145,7 +145,7 @@ def _next_page_decision(ask, show):
 
 
 def prepare_pages(client, context, page, host, url, model, candidates, configured, pdf, *,
-                  max_pages, online_paths, embedding_model, ask, show):
+                  max_pages, online_paths, embedding_model, ask, show, upload_expectation=None):
     """Prepare reviewed page snapshots in one isolated, temporary browser context.
 
     Returns page-local confirmed answers only on successful preparation; None
@@ -167,7 +167,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
         if signature in seen:
             raise ManagedError("Repeated application page; stopped without executing another plan.")
         seen.add(signature)
-        show(f"Preparing application page {number} (limit {max_pages}).")
+        show(f"Preparing application page {number} (limit {max_pages}, ATS profile: {schema.ats}).")
         confirmed = _prepare_page(client, page, schema, model, candidates, configured, pdf,
                                   embedding_model=embedding_model, ask=ask, show=show)
         if confirmed is None:
@@ -182,18 +182,21 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
             return None
         if decision == "FINISH":
             break
-        if not manual_transition(context, page, host, online_paths, ask=ask, show=show):
+        if not manual_transition(context, page, host, online_paths, ask=ask, show=show,
+                                 upload_expectation=upload_expectation):
             return None
     return reviewed
 
 
 def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(),
-                    embedding_model=None, max_pages=1, ask=input, show=print):
+                    embedding_model=None, max_pages=1, upload_receipt=None, ask=input, show=print):
     from playwright.sync_api import sync_playwright, Error
     from job_application_agent.online_handoff import validate_paths, manual_online
     online_paths = validate_paths(online_paths)
     validate_page_limit(max_pages)
     host = validate_url(url)
+    from job_application_agent.upload_receipt import UploadExpectation, load_receipt_contract
+    contract = load_receipt_contract(upload_receipt, online_paths) if upload_receipt is not None else None
     if not _manual_decision("Open authorized site for manual sign-in? START or CANCEL: ", "START", ask, show):
         return False
     with span("resume_read"):
@@ -203,6 +206,7 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
         candidates = cached_resume_candidates(resume, cache, ask=ask)
         if resume.read_bytes() != pdf:
             raise ManagedError("Resume changed during extraction.")
+    upload_expectation = UploadExpectation(contract, hashlib.sha256(pdf).hexdigest()) if contract is not None else None
     with span("answer_load"):
         configured = load_answers(answers)
     with sync_playwright() as p:
@@ -216,7 +220,8 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
                 return False
             reviewed = prepare_pages(client, context, page, host, url, model, candidates, configured, pdf,
                                      max_pages=max_pages, online_paths=online_paths,
-                                     embedding_model=embedding_model, ask=ask, show=show)
+                                     embedding_model=embedding_model, ask=ask, show=show,
+                                     upload_expectation=upload_expectation)
             if reviewed is None:
                 return False
             from job_application_agent.answer_memory import merge_reviewed_answers, remember_answers
@@ -226,7 +231,8 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
                     raise ManagedError("Answer bank must be separate from resume and cache.")
                 remember_answers(answers, configured, confirmed, ask=ask, show=show)
             if online_paths:
-                return manual_online(context, page, host, online_paths, ask=ask, show=show)
+                return manual_online(context, page, host, online_paths, ask=ask, show=show,
+                                     upload_expectation=upload_expectation)
             return True
         except Error:
             raise ManagedError("Browser preparation stopped; any authorized online changes may persist.") from None

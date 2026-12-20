@@ -81,6 +81,8 @@ def _main() -> int:
                       help="Opt into up to N separately reviewed application pages (1-10).")
     prep.add_argument("--allow-post-path", action="append", default=[],
                       help="Opt into manual online transitions or final takeover; exact same-host POST path.")
+    prep.add_argument("--upload-receipt", type=Path,
+                      help="Opt into validation of a local JSON receipt contract for an explicitly allowed POST path.")
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
@@ -94,7 +96,8 @@ def _main() -> int:
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
             return 0 if prepare_offline(client, args.url, args.model, args.resume,
                                         args.answers, args.resume_cache, online_paths=args.allow_post_path,
-                                        embedding_model=args.embedding_model, max_pages=args.max_pages) else 1
+                                        embedding_model=args.embedding_model, max_pages=args.max_pages,
+                                        upload_receipt=args.upload_receipt) else 1
         if args.command == "applicant-evidence":
             if (args.query is None) != (args.embedding_model is None):
                 parser.error("Semantic search requires both --query and --embedding-model.")
