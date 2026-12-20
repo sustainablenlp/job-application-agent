@@ -8,12 +8,30 @@ A one-click agent intended to simplify & streamline job applications by automati
 
 Start with OpenAI's hosted Agents API and computer-use browser, rather than deploying our own Python worker or implementing an agent loop. GitHub remains the source of truth; a local CLI starts and observes remote sessions. The managed runtime handles agent execution and browser provisioning.
 
-The first spike has two commands:
+The first spike has three workflow commands:
 
 - **Inspect:** open a public application URL, enumerate fields and propose mappings without entering real personal information.
-- **Demo:** on an inert fixture that you control, try filling synthetic data and selecting a synthetic resume. The included fixture has no form submission mechanism.
+- **Draft:** create a complete typed fixture action plan in a separate OpenAI-hosted sandbox with outbound network disabled and no browser tools. The plan contains ordered field operations, all website URLs, the resume upload and explicit skips. No external browser action is possible from this planning session.
+- **Demo:** draft and validate the same plan, display its exact actions/values and target URL, require explicit `APPROVE`, then start a fresh browser session on the user-controlled inert fixture. After the browser reports results, require a separate `REVIEWED` acknowledgment to rehearse final review; there is no submission mechanism in the fixture.
 
-Neither command offers any submission or follow-up task API. Origin access requires an explicit interactive approval; authentication is cancelled, network access is restricted to the target hostname, and each run creates a separate session. Browser actions on the allowed origin are still model-controlled: the no-write/stop rules are prompt-level constraints, not a guaranteed per-action enforcement mechanism. Do not test on production forms with real applicant data before adding stronger execution controls.
+```mermaid
+flowchart TD
+    A[Fixture field schema and synthetic profile] --> B[Network-disabled sandbox: draft plan]
+    B --> C[Validate every action and value]
+    C --> D{Human approves exact plan?}
+    D -->|Reject| X[Stop without starting browser]
+    D -->|Approve| E[Separate hosted browser session]
+    E --> F[Report filled fields and blockers]
+    F --> G{Human reviews result?}
+    G -->|Reject| H[Stop]
+    G -->|Reviewed| I[Manual handoff only; no submission]
+```
+
+The website profile field is an ordered list, `website_urls`, and the inert fixture has repeatable website inputs with an Add another website control. The draft's `fill_list` operation explicitly covers the required additional input controls and each URL in order. The synthetic data includes two entries to exercise this path.
+
+For the future production workflow, use the same sandbox **plan → validate → approve → execute → validate → final review → submit** boundaries. The executor must enforce the approved actions and stop/replan on any deviation; a final positive approval must be distinct from preparation approval. A website's autosave/navigation can have effects even if no Submit button is clicked, so the generic managed browser is not yet suitable for real data entry without action-level restrictions.
+
+None of these commands offers any submission or follow-up task API. The sandbox draft is fixture-specific; public-form inspection remains separate. Origin access requires an explicit interactive approval; authentication is cancelled, network access is restricted to the target hostname, and the demo creates separate planning and execution sessions. Browser actions on the allowed origin are still model-controlled: the no-write/stop rules are prompt-level constraints, not a guaranteed per-action enforcement mechanism. Do not test on production forms with real applicant data before adding stronger execution controls.
 
 ### Run locally (Make convention)
 
@@ -31,16 +49,17 @@ The example URL is a placeholder: replace it with an authorized public form. To 
 To examine the fixture locally, run `make serve-fixture` and open `http://127.0.0.1:8000/application.html`. To test with the **hosted** browser, publish only `fixtures/application.html` on an HTTPS test host you control (the remote browser cannot reach localhost), then run:
 
 ```sh
+make draft JOB_URL="https://your-test-host.example/application.html"
 make demo JOB_URL="https://your-test-host.example/application.html"
 ```
 
-Type TEST to confirm the inert test site, then explicitly approve access to the origin. The task uses a fixed synthetic profile and an inline test resume; it leaves sensitive questions unanswered. File selection from the hosted workspace and browser screenshots must be verified live (the browser may not support file selection); do not assume a reported result means a form was filled.
+`make draft` only prints a proposed fixture plan; the demo always generates a fresh plan. In the demo, type TEST to confirm the inert test site, review the exact sandbox plan, type APPROVE to allow the separate browser session to start, then explicitly approve access to the origin. Review the result and type REVIEWED to acknowledge final review (not submit). Any other response at either review gate stops the workflow. The task uses a fixed synthetic profile and an inline test resume; it leaves sensitive questions unanswered. File selection from the hosted workspace and browser screenshots must be verified live (the browser may not support file selection); do not assume a reported result means a form was filled.
 
 ### Exit criteria before using real applicant data
 
 - [ ] Run the managed spike against the inert fixture and verify actual field accuracy and resume selection.
 - [ ] Validate latency, model/hosting cost, and behavior on representative authorized ATS forms.
-- [ ] Validate auth handoff, dynamic forms and a trustworthy human approval / action-level restriction mechanism.
+- [ ] Validate auth handoff and dynamic forms. Enforce the reviewed action plan inside the production executor and add a separately approved final submission capability. Human review gates are implemented for the fixture only.
 - [ ] Decide whether to keep the hosted browser, use restricted Playwright tools via MCP, or fall back to a self-hosted Pydantic AI harness.
 
 LangSmith remains an optional observability/evaluation backend. Instrument application-side operations with OpenTelemetry later, but managed runtime internals may not be exportable. Do not forward raw application data, screenshots or session events to telemetry.
@@ -74,7 +93,9 @@ flowchart TD
     B --> C[Extract form fields via Playwright]
     C --> D[LLM semantic mapping and answer drafting]
     D --> E[Validated ApplicationPlan]
-    E --> F[Playwright executor]
+    E --> P1{Human approves draft?}
+    P1 -->|Approved| F[Playwright executor]
+    P1 -->|Rejected| C
     F --> G[Validate completed form]
     G -->|Missing fields or errors| C
     G -->|Complete| H[Human review and approval]
@@ -123,7 +144,7 @@ Different sites request the same data using different labels.
 | First Name / Given Name | `first_name` |
 | Email / Email Address | `email` |
 | LinkedIn Profile / LinkedIn URL | `linkedin_url` |
-| Professional Website / Portfolio | `website_url` |
+| Professional Website / Portfolio | `website_urls` (list) |
 | Current Employer | `current_employer` |
 | Will you require sponsorship? | `requires_sponsorship` (human review) |
 
@@ -159,8 +180,9 @@ Execution pipeline:
 3. Match fields to canonical profile data or previously approved answers.
 4. Ask an LLM to interpret any unmatched fields and produce an `ApplicationPlan`.
 5. Validate actions against actual elements and allowed options; flag uncertainty.
-6. Execute with Playwright, re-inspect dynamic pages, and verify results.
-7. Stop at the final submission screen for human approval.
+6. Display the draft and require explicit approval before browser form entry.
+7. Execute only approved actions with Playwright, re-inspect dynamic pages, and stop for reapproval if the plan changes.
+8. Stop at the final submission screen for a separate human approval.
 
 Treat webpage text as untrusted data, not instructions to the agent. Never let it override submission or privacy safeguards.
 
@@ -176,7 +198,7 @@ profile:
   phone: ""
   linkedin_url: ""
   github_url: ""
-  website_url: ""
+  website_urls: []
   resume_path: "./data/resume.pdf"
 
 preferences:
@@ -398,7 +420,8 @@ Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To
 | `make tests` or `make` | Sets up the environment and runs the test suite. |
 | `make run` | Sets up the environment and launches the CLI. Use `ARGS='--help'` or other CLI arguments. |
 | `make inspect JOB_URL=...` | Start an inspection-only managed browser session. |
-| `make demo JOB_URL=...` | Start a synthetic-data test on an inert fixture. |
+| `make draft JOB_URL=...` | Generate a fixture plan in a network-disabled sandbox without opening a browser. |
+| `make demo JOB_URL=...` | Draft, review, and execute a synthetic-data test on an inert fixture, then rehearse final review. |
 | `make cleanup SESSION_ID=...` | Delete a finished or cancelled managed session. |
 | `make serve-fixture` | Serve the inert fixture on localhost for manual review. |
 

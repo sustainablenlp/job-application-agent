@@ -12,6 +12,7 @@ import sys
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
+from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -24,7 +25,7 @@ SYNTHETIC_PROFILE = {
     "last_name": "Example",
     "email": "alex@example.invalid",
     "linkedin_url": "https://example.invalid/alex",
-    "website_url": "https://example.invalid",
+    "website_urls": ["https://example.invalid", "https://portfolio.example.invalid"],
     "experience": "This is a synthetic test answer.",
 }
 SYNTHETIC_RESUME = b"Alex Example\nSynthetic resume for browser testing only.\n"
@@ -77,9 +78,9 @@ def create_payload(url: str, model: str, *, fixture: bool = False) -> dict:
     host = validate_url(url)
     instructions = INSTRUCTIONS + (
         " Only on an explicitly authorized inert fixture marked JOB AGENT TEST FIXTURE, "
-        "fill the listed fields with the synthetic data, attempt the fixture file "
+        "execute only the reviewed fixture plan, attempt the fixture file "
         "selection from the workspace if supported, and stop. If the marker is "
-        "absent, inspect only. Leave all other fields untouched."
+        "absent, stop. Leave all other fields untouched."
         if fixture else
         " Read-only inspection: do not type, upload, fill, select, check, or change "
         "anything on the website. Describe a proposed filling plan instead."
@@ -106,14 +107,18 @@ def create_payload(url: str, model: str, *, fixture: bool = False) -> dict:
     }
 
 
-def task_message(url: str, *, fixture: bool = False) -> str:
+def task_message(url: str, *, fixture: bool = False, plan: "DraftPlan | None" = None) -> str:
     if fixture:
+        if plan is None or plan.url != url:
+            raise ManagedError("An approved plan matching this fixture is required.")
         return (
             f"Open {url} in the browser. Check for the JOB AGENT TEST FIXTURE marker. "
-            f"Use only this synthetic profile: {json.dumps(SYNTHETIC_PROFILE)}. "
-            f"Attempt to select {RESUME_PATH} in the fixture resume field if supported. "
-            "Do not submit or navigate away. Report which fields were visibly "
-            "populated and whether the file was selected; report blockers honestly."
+            "If present, execute only the following previously reviewed actions in order: "
+            f"{plan.as_json()}. For fill_list, add only the needed website input slots "
+            "using Add another website, then fill the URLs in order. For skip, "
+            "leave the field untouched. Do not add actions or change values. "
+            "Do not submit or navigate away. Report visually verified results and blockers; "
+            "stop for human review. If the fixture marker is missing, stop."
         )
     return (
         f"Inspect the public application form at {url} without modifying it. "
@@ -235,31 +240,232 @@ def _screenshot(item: dict) -> bytes | None:
     return None
 
 
+@dataclass(frozen=True)
+class DraftAction:
+    field: str
+    action: str
+    value: str | tuple[str, ...] | None
+
+    def as_dict(self) -> dict:
+        return {"field": self.field, "action": self.action, "value": self.value}
+
+
+@dataclass(frozen=True)
+class DraftPlan:
+    """Immutable, local validation result; never grants approval by itself."""
+
+    url: str
+    actions: tuple[DraftAction, ...]
+
+    def as_json(self) -> str:
+        return json.dumps({
+            "url": self.url,
+            "actions": [action.as_dict() for action in self.actions],
+            "submission": "manual_review_only",
+        }, indent=2)
+
+
+@dataclass(frozen=True)
+class ApprovedPlan:
+    """A plan reviewed affirmatively by the operator in this invocation."""
+
+    draft: DraftPlan
+
+
+def approve_plan(
+    plan: DraftPlan, ask: Callable[[str], str], show: Callable[[str], Any],
+) -> ApprovedPlan | None:
+    show("Sandbox draft (no browser actions performed):")
+    show(plan.as_json())
+    if ask("Approve these exact fixture actions? Type APPROVE to continue: ") == "APPROVE":
+        return ApprovedPlan(plan)
+    return None
+
+
+def expected_actions() -> dict[str, DraftAction]:
+    """The fixture's complete allowed action and value contract.
+
+    Production form discovery is separate; unknown fields must not silently
+    become executable instructions.
+    """
+    fields = {
+        "first_name": "fill",
+        "last_name": "fill",
+        "email": "fill",
+        "linkedin_url": "fill",
+        "website_urls": "fill_list",
+        "experience": "fill",
+    }
+    result = {
+        field: DraftAction(
+            field, action,
+            tuple(SYNTHETIC_PROFILE[field]) if action == "fill_list"
+            else SYNTHETIC_PROFILE[field],
+        )
+        for field, action in fields.items()
+    }
+    result["resume"] = DraftAction("resume", "upload", RESUME_PATH)
+    result["sponsorship"] = DraftAction("sponsorship", "skip", None)
+    return result
+
+
+def parse_plan(text: str, url: str) -> DraftPlan:
+    """Reject malformed, incomplete, extra, duplicate or modified actions."""
+    validate_url(url)
+    try:
+        data = json.loads(text)
+        if type(data) is not dict or set(data) != {"actions"}:
+            raise ValueError
+        if type(data["actions"]) is not list:
+            raise ValueError
+        expected = expected_actions()
+        actions = []
+        seen = set()
+        for item in data["actions"]:
+            if type(item) is not dict or set(item) != {"field", "action", "value"}:
+                raise ValueError
+            field, action, value = item["field"], item["action"], item["value"]
+            if type(field) is not str or field in seen or field not in expected:
+                raise ValueError
+            if type(value) is list:
+                if any(type(entry) is not str for entry in value):
+                    raise ValueError
+                value = tuple(value)
+            candidate = DraftAction(field, action, value)
+            if candidate != expected[field]:
+                raise ValueError
+            seen.add(field)
+            actions.append(candidate)
+        if seen != set(expected):
+            raise ValueError
+        return DraftPlan(url, tuple(actions))
+    except (ValueError, TypeError, KeyError):
+        raise ManagedError("Sandbox draft did not match the allowed fixture actions.") from None
+
+
+def create_draft_payload(model: str) -> dict:
+    """A separate, network-disabled managed sandbox; no computer-use tools."""
+    return {
+        "agent": {
+            "model": model,
+            "instructions": (
+                "You are in planning-only sandbox mode. Generate a proposed JSON "
+                "action plan; never interact with external websites or submit. "
+                "Use only the supplied fixture fields and synthetic data. "
+                "Return one JSON object with only an actions array. "
+                "Every action must have field, action and value. "
+                "Use fill_list with an ordered array of website URLs, upload with "
+                "the supplied path and skip with null for sponsorship. "
+                "Include each field exactly once. No additional actions."
+            ),
+            "tools": [],
+        },
+        "environment": {
+            "type": "openai_hosted",
+            "network": {"access": "disabled"},
+            "desktop": {"enabled": False},
+        },
+        "expires_after": {"anchor": "last_active_at", "minutes": 30},
+    }
+
+
+def draft_plan(
+    client: AgentsClient, url: str, model: str, *, show: Callable[[str], Any] = print
+) -> DraftPlan:
+    validate_url(url)
+    # The destination is attached locally, so the planner has no need to know it.
+    fields = {field: action.action for field, action in expected_actions().items()}
+    message = (
+        f"Fixture field names and action types: {json.dumps(fields)}. "
+        f"Synthetic profile: {json.dumps(SYNTHETIC_PROFILE)}. "
+        f"Resume workspace path for later execution: {RESUME_PATH}. "
+        "Draft the ordered JSON actions; do not submit. No actual file is needed now."
+    )
+    output = _run_turn(
+        client, create_draft_payload(model), message, host=None,
+        show=show, show_output=False,
+    )
+    return parse_plan(output, url)
+
+
+def run_demo(
+    client: AgentsClient, url: str, model: str, *,
+    ask: Callable[[str], str] = input, show: Callable[[str], Any] = print,
+    screenshot_path: Path | None = None,
+) -> bool:
+    """Draft, display, approve, then run a separate fixture browser session."""
+    plan = draft_plan(client, url, model, show=show)
+    approved = approve_plan(plan, ask, show)
+    if approved is None:
+        show("Plan not approved. No browser session was started.")
+        return False
+    report = run_browser(
+        client, url, model, fixture=True, approved_plan=approved, ask=ask,
+        show=show, screenshot_path=screenshot_path,
+    )
+    if not report.strip():
+        raise ManagedError("No browser result to review; no submission was attempted.")
+    show(
+        "Execution finished. Review the actual result and any unanswered questions. "
+        "This fixture cannot submit anything; this is only a rehearsal of the final gate."
+    )
+    # Keep final confirmation distinct from the plan approval, and never send
+    # it to the agent as permission to perform another browser action.
+    if ask("Confirm final review for manual handoff? Type REVIEWED: ") != "REVIEWED":
+        show("Final review declined. No submission was attempted.")
+        return False
+    show("Final review acknowledged. No submission was attempted.")
+    return True
+
+
 def run_browser(
     client: AgentsClient, url: str, model: str, *,
-    fixture: bool, ask: Callable[[str], str] = input,
-    show: Callable[[str], Any] = print,
+    fixture: bool, approved_plan: ApprovedPlan | None = None,
+    ask: Callable[[str], str] = input, show: Callable[[str], Any] = print,
     screenshot_path: Path | None = None,
-) -> None:
-    """Run one managed turn; no continuation or submission command is exposed."""
+) -> str:
+    """Run one managed turn; fixture execution requires an approved draft."""
     host = validate_url(url)
-    session_id = client.create(create_payload(url, model, fixture=fixture))
+    if fixture:
+        if not isinstance(approved_plan, ApprovedPlan) or approved_plan.draft.url != url:
+            raise ManagedError("An approved fixture plan is required before browser execution.")
+        # Revalidate at the browser boundary, not just when model output is parsed.
+        parse_plan(json.dumps({
+            "actions": [action.as_dict() for action in approved_plan.draft.actions],
+        }), url)
+    return _run_turn(
+        client, create_payload(url, model, fixture=fixture),
+        task_message(url, fixture=fixture, plan=approved_plan.draft if approved_plan else None),
+        host=host, ask=ask, show=show, screenshot_path=screenshot_path,
+    )
+
+
+def _run_turn(
+    client: AgentsClient, payload: dict, message: str, *, host: str | None,
+    ask: Callable[[str], str] = input, show: Callable[[str], Any] = print,
+    screenshot_path: Path | None = None, show_output: bool = True,
+) -> str:
+    """Stream a single managed turn and return its last completed text output."""
+    session_id = client.create(payload)
     show(f"Session ID: {session_id}")
     handled: set[str] = set()
     screenshot = None
     terminal = False
     completed = False
+    output = ""
     try:
         with client.stream(session_id) as stream:
             client.send(session_id, {
                 "type": "agent.session.input.message",
                 "input": [{"role": "user", "content": [
-                    {"type": "input_text", "text": task_message(url, fixture=fixture)}
+                    {"type": "input_text", "text": message}
                 ]}],
             })
             for event in sse_events(stream):
                 kind = event["type"]
                 if kind == "agent.session.requires_action":
+                    if host is None:
+                        raise ManagedError("Unexpected tool or approval request in sandbox draft.")
                     for action in client.retrieve(session_id).get("required_actions", []):
                         if action.get("type") != "computer_use_approval_request":
                             raise ManagedError("Unsupported required action; stopping.")
@@ -270,13 +476,17 @@ def run_browser(
                 elif kind == "agent.session.turn.item.done":
                     item = event["item"]
                     if item.get("type") == "computer_use_call":
+                        if host is None:
+                            raise ManagedError("Unexpected browser action in sandbox draft.")
                         show(f"Browser operation: {item.get('status', 'unknown')!r}")
                         latest = _screenshot(item)
                         if latest is not None:
                             screenshot = latest
                 elif kind == "agent.session.turn.output_text.done":
-                    # Do not allow terminal escapes from untrusted output.
-                    show("".join(ch for ch in event["text"] if ch in "\n\t" or ch.isprintable()))
+                    output = event["text"]
+                    if show_output:
+                        # Strip untrusted terminal escapes from browser reports.
+                        show("".join(ch for ch in output if ch in "\n\t" or ch.isprintable()))
                 elif kind in {
                     "agent.session.turn.completed", "agent.session.turn.failed",
                     "agent.session.turn.cancelled",
@@ -299,7 +509,9 @@ def run_browser(
             show(f"Review screenshot: {screenshot_path}")
         elif screenshot_path is not None:
             show("No browser screenshot was returned.")
-        show("Turn completed. Review the report; this is not proof of successful form filling.")
+        if host is not None:
+            show("Turn completed. Review the report; this is not proof of successful form filling.")
+        return output
     finally:
         if terminal:
             try:

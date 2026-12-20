@@ -25,3 +25,10 @@
 - Added a standard-library Agents API client, streamed turn handling, origin approval, cancellation and cleanup, and synthetic browser-test fixture.
 - Added Make targets for inspection, demo, cleanup and serving the local fixture; retained the same CI test target.
 - Next: run the live fixture experiment and validate actual browser upload support and action-level approval. LangSmith application telemetry is deferred.
+
+## Sandbox-first approval workflow
+
+- Changed the fixture website field and synthetic profile to an ordered `website_urls` list with repeatable controls.
+- Added `make draft` for a network-disabled managed sandbox, validated exact action plans, and required APPROVE before the demo creates a separate hosted browser.
+- Added separate REVIEWED acknowledgment after the browser report; the fixture stays inert and there is no real submission path.
+- Offline tests verify rejection, invalid plans, list fidelity, and approval ordering. Next: validate the managed sandbox and hosted browser live; implement deterministic action enforcement for real application entry and separate final submission approval.

@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from job_application_agent.managed import (
-    AgentsClient, DEFAULT_MODEL, ManagedError, run_browser, validate_url,
+    AgentsClient, DEFAULT_MODEL, ManagedError, draft_plan, run_browser, run_demo, validate_url,
 )
 
 
@@ -18,12 +18,14 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command")
     for name, description in [
         ("inspect", "Inspect a public form without entering applicant information."),
-        ("demo", "Fill an inert test fixture with synthetic information ONLY."),
+        ("draft", "Draft the fixture action plan in a network-disabled sandbox."),
+        ("demo", "Draft, review, then fill an inert test fixture with synthetic data."),
     ]:
         command = commands.add_parser(name, help=description)
         command.add_argument("url", nargs="?", default=os.getenv("JOB_URL"))
         command.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
-        command.add_argument("--screenshot", type=Path, default=None)
+        if name != "draft":
+            command.add_argument("--screenshot", type=Path, default=None)
     cleanup = commands.add_parser("cleanup", help="Delete a finished or cancelled session.")
     cleanup.add_argument("session_id", nargs="?", default=os.getenv("SESSION_ID"))
     args = parser.parse_args()
@@ -46,10 +48,14 @@ def main() -> int:
                 print("Demo cancelled.")
                 return 1
         client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
-        run_browser(
-            client, args.url, args.model, fixture=args.command == "demo",
-            screenshot_path=args.screenshot,
-        )
+        if args.command == "draft":
+            print(draft_plan(client, args.url, args.model).as_json())
+            return 0
+        if args.command == "demo":
+            return 0 if run_demo(
+                client, args.url, args.model, screenshot_path=args.screenshot
+            ) else 1
+        run_browser(client, args.url, args.model, fixture=False, screenshot_path=args.screenshot)
         return 0
     except (ManagedError, ValueError, OSError, KeyError, EOFError) as exc:
         # API response bodies and exception internals can contain sensitive data.

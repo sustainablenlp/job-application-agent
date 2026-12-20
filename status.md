@@ -2,11 +2,11 @@
 
 ## Current state
 
-Python 3.12 CLI with Make-based environment setup, offline unit tests, and GitHub Actions CI. The managed-first browser spike uses the OpenAI Agents API hosted desktop for public-form inspection and synthetic fixture-only preparation. It does not implement production form submission, authentication, or real applicant profile handling.
+Python 3.12 CLI with Make-based environment setup, offline unit tests, and GitHub Actions CI. The managed-first browser spike uses the OpenAI Agents API hosted desktop for public-form inspection and synthetic fixture-only preparation. The fixture supports multiple websites and now uses a network-disabled draft sandbox with explicit approval before a second browser session. A distinct final-review acknowledgment rehearses manual handoff. It does not implement production form submission, authentication, real applicant profile handling, or action-level policy enforcement for the hosted browser.
 
 ## Active work
 
-Validate one managed run against an inert HTTPS fixture. Offline tests cover session configuration, event streaming, origin approvals, failure handling, cleanup, and screenshot capture. Live API validation requires an authorized API key and human origin approval.
+Validate one managed run against an inert HTTPS fixture. Offline tests cover sandbox and browser configuration, exact plan validation (including repeatable websites), both review gates, event streaming, origin approvals, failure handling, cleanup, and screenshot capture. Live API validation requires an authorized API key and human origin approval.
 
 ## Next steps
 
