@@ -35,7 +35,7 @@ Set `OPENAI_AGENT_MODEL` to override the default managed planner model. Both int
 
 ## Workflow
 
-See the [end-to-end agent orchestration diagram](docs/architecture.md#agent-orchestration-overview), [detailed execution flow](docs/architecture.md#detailed-execution-flow), and [local dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence). Both UI and CLI call `tools.prepare_application`.
+See the [canonical agent orchestration diagram](docs/architecture.md#agent-orchestration-overview) and its [node](docs/architecture.md#node-accounting-a-k) / [edge](docs/architecture.md#edge-accounting-all-10-directed-edges) classifications (LLM/agent decision, tool call, stopping criteria), [detailed execution flow](docs/architecture.md#detailed-execution-flow), and [local dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence). Both UI and CLI call `tools.prepare_application`.
 
 - Unknown required and eligible optional questions are asked locally; blank skips. New answers are candidates for reuse only after execution and review, and only saved with explicit `SAVE`.
 - Each page has a fresh snapshot and managed plan, **APPROVE** before execution, and **REVIEWED** after verifying the actual form in Chromium.

@@ -136,6 +136,80 @@ There are two distinct PDF flows:
 
 ```mermaid
 flowchart TD
+    A[Local UI / CLI] --> B[prepare_application]
+    B --> C[Discover form and resolve evidence]
+    C --> D[Managed Agent: generate plan]
+    D --> E{Human approval 1}
+    E -->|Approved| F[execute_approved_plan]
+    F --> G[Playwright Chromium]
+    G --> H[Fill / select / check / attach PDF]
+    H --> I[Verify execution]
+    I --> J{Human approval 2}
+    J -->|Reviewed| K[Next page or final manual handoff]
+```
+
+This is the canonical compact orchestration diagram, reproduced verbatim from the design discussion. It describes one successful page iteration; the expanded diagrams below include setup, failure/cancellation branches, repeated pages and the application ledger.
+
+#### Classification legend
+
+Every node and edge in the compact diagram has exactly one primary classification. The category describes its role in the workflow, not necessarily a separate callable LLM tool:
+
+| Classification | Meaning |
+| --- | --- |
+| **LLM/agent decision** | Managed model reasoning or a deterministic local orchestrator routing decision. The row identifies which; a local routing decision is not an additional LLM call. |
+| **Tool call** | Invocation or execution of a local/public tool, internal implementation operation, or application entry-point dispatch. A grouped stage can contain multiple calls; Playwright itself is a runtime, not a native managed function. |
+| **Stopping criteria** | A human-controlled approval, deterministic validation/verification, or transition guard that must pass for the current workflow to continue. A failing gate blocks the next stage; the model cannot waive it. |
+
+#### Node accounting (A-K)
+
+| Node | Diagram label | Classification | Concrete implementation / responsibility |
+| --- | --- | --- | --- |
+| A | Local UI / CLI | Tool call | Human initiates a run; dashboard `POST /api/applications` → `LocalUI.start` / worker, or CLI `prepare-offline`. This is entry-point dispatch, not LLM reasoning. |
+| B | prepare_application | Tool call | Public `tools.prepare_application` invokes `approved_executor.prepare_offline` and the shared bounded workflow. Validates configuration and obtains initial START, loads the PDF/cache and answers, opens Chromium, then obtains CONTINUE from the operator. |
+| C | Discover form and resolve evidence | Tool call | `snapshot_form`, `map_fields`, `needs_human_input`, `ask_questions`; optionally `evidence_session` / consent-gated semantic search. Resolve private values locally; incomplete/repeated snapshots stop. |
+| D | Managed Agent: generate plan | LLM/agent decision | `draft_form_plan` invokes a fresh OpenAI Agents API session; its only native function is `inspect_mapping`. The model selects permitted opaque action/reference pairs; the local validator rejects malformed/unpermitted proposals. |
+| E | Human approval 1 | Stopping criteria | Preview the exact locally validated plan and PDF digest. `confirm` requires APPROVE; CANCEL/decline stops before execution. |
+| F | execute_approved_plan | Tool call | Public `tools.execute_approved_plan(..., approved=True)` reinforces offline isolation, validates actions/mappings/snapshot and delegates to `execute_offline`. |
+| G | Playwright Chromium | Tool call | The existing local Chromium page/locator runtime used by `execute_offline`. This is the tool's execution context, not a separate managed API tool call or a second browser launch. |
+| H | Fill / select / check / attach PDF | Tool call | Dispatch each approved `fill`, `select`, `check`, `aria_select`, or `upload` action via the constrained Playwright implementation; `skip` makes no mutation. |
+| I | Verify execution | Stopping criteria | Internal deterministic verification in `execute_offline`: compare observed values, selected options, checked states and selected PDF filename/length against approved state. Any mismatch, changed snapshot or invalid control stops; no server upload is verified. |
+| J | Human approval 2 | Stopping criteria | Review actual form in Chromium; `confirm` requires REVIEWED before accepting page-local confirmed answers or offering navigation. CANCEL/decline stops. |
+| K | Next page or final manual handoff | LLM/agent decision | **Local orchestrator routing**, not LLM reasoning: apply page limit and human NEXT/FINISH/CANCEL. If next page, use `manual_transition` or separately approved `click_next_offline`, rediscover at C, and repeat D–J. If finished, offer `remember_answers` with SAVE, then close offline or call `manual_online` only with configured paths and explicit TRANSMIT. |
+
+#### Edge accounting (all 10 directed edges)
+
+| Edge | Classification | Transition condition / call |
+| --- | --- | --- |
+| A → B | Tool call | Valid UI start / CLI invocation dispatches the shared `prepare_application` entry point. No LLM chooses whether to start a job. |
+| B → C | Tool call | After START, valid profile/cache/configuration, browser launch, manual navigation/sign-in and CONTINUE, invoke snapshot discovery and evidence tools. |
+| C → D | LLM/agent decision | A complete, fresh snapshot and locally resolved permission records are used for managed planning; the orchestrator calls `draft_form_plan` and the model reasons over opaque references only. Unknown/unsupported controls may be skipped. Cancel or invalid discovery does not reach D. |
+| D → E | Stopping criteria | The managed proposal must pass local validation against the current snapshot and permitted mappings before being shown for human approval. |
+| E → F (Approved) | Stopping criteria | Explicit APPROVE on this exact page plan unlocks execution; otherwise stop without automated mutation. This edge grants the local call, not managed browser access. |
+| F → G | Tool call | `execute_approved_plan` enforces network isolation and delegates to `execute_offline` on the existing page; reject invalid plans instead of dispatching. |
+| G → H | Tool call | Resolve the approved unique control for each permitted action, check the live snapshot and invoke the matching Playwright locator operation. |
+| H → I | Stopping criteria | All non-skip actions must return successfully; recheck the snapshot and verify each observed control against expected state. Failure stops rather than attempting another mutation or online retry. |
+| I → J | Stopping criteria | All deterministic verification checks must succeed before reporting local verification and requesting REVIEWED; a selected PDF is not proof of server receipt. |
+| J → K (Reviewed) | Stopping criteria | Explicit REVIEWED is required to advance to the local routing decision; cancellation does not authorize navigation or answer reuse. |
+
+The two human approvals are **stopping criteria**, never model decisions or autonomous tool authorization. In the compact diagram, K represents the completion/continuation decision; the expanded flow resolves it as follows:
+
+| Outcome after K / implicit guard | Classification | Result |
+| --- | --- | --- |
+| NEXT within page limit | LLM/agent decision | Local routing follows the operator's NEXT choice; not an autonomous LLM decision. |
+| Manual transition / CLICK NEXT | Tool call | Execute human-controlled navigation or separately approved offline Next tool; successful transition returns to C with a fresh snapshot. |
+| FINISH or page limit reached | Stopping criteria | End the page-preparation loop; expose eligible reviewed answers for separate SAVE consent. |
+| SAVE / skip | Stopping criteria | Only explicitly saved reviewed reusable answers persist. Declining SAVE skips persistence, not the entire attempt. |
+| TRANSMIT / no configured paths / decline | Stopping criteria | Online handoff requires configured exact POST allowlist and explicit TRANSMIT. No configured paths finishes offline; declining an offered handoff cancels. |
+| Authorized manual online handoff | Tool call | `manual_online` permits only restricted, human-controlled online actions. The agent never automates final submission. |
+| Cancellation, timeout, invalid state or verification failure | Stopping criteria | Stop at the relevant gate/checkpoint, close Chromium and record attempt outcome in the dashboard. Never infer successful submission. |
+
+The detailed flow documents the omitted branches and the loop. These classifications do not change the runtime or add any tools.
+
+
+#### Expanded end-to-end dashboard lifecycle
+
+```mermaid
+flowchart TD
     A["Upload resume + import/confirm common answers"] --> B["Local cache and resume freshness review"]
     B --> C["Enter one job URL / start shared agent"]
     C --> D["Open Chromium, manual sign-in, discover form offline"]
