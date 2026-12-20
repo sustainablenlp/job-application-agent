@@ -68,11 +68,24 @@ def _main() -> int:
     evidence.add_argument("--resume", type=Path, required=True)
     evidence.add_argument("--answers", type=Path, required=True)
     evidence.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
+    prep = commands.add_parser("prepare-offline", help="Approve and fill an isolated browser; never submit.")
+    prep.add_argument("url", nargs="?", default=os.getenv("JOB_URL"))
+    prep.add_argument("--resume", type=Path, required=True)
+    prep.add_argument("--answers", type=Path, required=True)
+    prep.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
+    prep.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
         return 0
     try:
+        if args.command == "prepare-offline":
+            if not args.url:
+                parser.error("Set JOB_URL or provide an application URL.")
+            from job_application_agent.approved_executor import prepare_offline
+            client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
+            return 0 if prepare_offline(client, args.url, args.model, args.resume,
+                                        args.answers, args.resume_cache) else 1
         if args.command == "applicant-evidence":
             from job_application_agent.applicant_tools import cached_resume_candidates, load_answers
             with span("resume_read"):
