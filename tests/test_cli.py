@@ -180,3 +180,25 @@ class CommandLineTests(unittest.TestCase):
             optimize.assert_called_once_with(client=client.return_value, model="student", reflection_model="teacher",
                                              max_metric_calls=12, max_reflection_calls=2, repeats=1)
             self.assertIn("candidate_for_review", show.call_args.args[0])
+
+    def test_capture_feedback_is_explicit_opt_in(self):
+        for flag in ([], ["--capture-feedback"]):
+            with (
+                self.subTest(flag=flag),
+                patch("sys.argv", ["agent", "prepare-offline", "https://example.org", "--resume", "resume.pdf",
+                                   "--answers", "answers.json", *flag]),
+                patch("job_application_agent.__main__.AgentsClient"),
+                patch("job_application_agent.approved_executor.prepare_offline", return_value=True) as prepare,
+            ):
+                self.assertEqual(main(), 0)
+                self.assertEqual(prepare.call_args.kwargs["capture_feedback"], bool(flag))
+
+    def test_review_feedback_is_local_and_rejects_invalid_report(self):
+        with (
+            patch("sys.argv", ["agent", "review-feedback", "feedback.json"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("job_application_agent.feedback_capture.load_report", side_effect=ValueError("Invalid structural feedback.")),
+            patch("sys.stderr"),
+        ):
+            self.assertEqual(main(), 1)
+            client.assert_not_called()
