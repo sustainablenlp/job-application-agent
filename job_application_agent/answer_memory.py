@@ -1,39 +1,69 @@
-"""Persist only explicitly confirmed reusable answers in the existing answer bank."""
+"""Explicit local persistence of human-approved, reusable answers."""
 import json
 import os
+import re
 import tempfile
 from job_application_agent.applicant_tools import load_answers
-from job_application_agent.evidence_matching import normalize, ALIASES
+from job_application_agent.evidence_matching import exact_normalize, normalize, ALIASES
 
-# Narrow allowlist: never offer persistence for arbitrary site questions.
 REUSABLE = frozenset(ALIASES[0] + ALIASES[1])
+REFERRAL = frozenset(ALIASES[2])
+# Conservative exclusion of obvious sensitive or application-specific questions.
+# This is not a classifier: the operator must decide portability before SAVE.
+_EXCLUDED = re.compile(
+    r"\b(?:password|passcode|pin|otp|one time code|security question|ssn|social security|"
+    r"passport|tax id|date of birth|birth date|driver license|driver s license|"
+    r"age|years old|over 18|race|ethnicity|gender|sexual orientation|disability|veteran|citizenship|national origin|"
+    r"visa|sponsor(?:ship|ed)?|work authori[sz]ation|employment authorization|authorized to work|right to work|eligible to work|work permit|"
+    r"criminal|background check|salary|compensation|pay expectation|"
+    r"consent|certify|certification of truth|agree|acknowledge|attest|signature|"
+    r"this company|this employer|this position|this role|this job|this opportunity|"
+    r"our company|our organization|our team|referr(?:al|ed)|hear about us)\b"
+)
+
+
+def _group(question):
+    if not isinstance(question, str) or not 0 < len(question.strip()) <= 500:
+        return None
+    if any(not ch.isprintable() for ch in question):
+        return None
+    target = normalize(question)
+    if target in REUSABLE:
+        return ("alias", next(group for group in ALIASES[:2] if target in group))
+    if target in REFERRAL or not target or _EXCLUDED.search(target):
+        return None
+    return ("exact", exact_normalize(question))
+
+
+def _eligible_value(value):
+    return (isinstance(value, str) and 0 < len(value.strip()) <= 4000
+            and all(ch.isprintable() for ch in value))
 
 
 def merge_reviewed_answers(pages):
-    """Keep only reusable confirmations that agree across all reviewed pages."""
-    result = {}
-    for group in ALIASES[:2]:
-        matches = [(question, value) for page in pages for question, value in page.items()
-                   if normalize(question) in group]
-        if matches and len({value for _, value in matches}) == 1:
-            question, value = matches[0]
-            result[question] = value
-    return result
+    """Keep portable candidates only when all known confirmations agree."""
+    groups = {}
+    for page in pages:
+        for question, value in page.items():
+            group = _group(question)
+            if group is not None:
+                groups.setdefault(group, []).append((question, value))
+    return {matches[0][0]: matches[0][1] for matches in groups.values()
+            if all(_eligible_value(value) for _, value in matches)
+            and len({value for _, value in matches}) == 1}
 
 
 def remember_answers(path, baseline, confirmed, *, ask=input, show=print):
     updated = dict(baseline)
-    for question, value in confirmed.items():
-        target = normalize(question)
-        if target not in REUSABLE:
-            continue
-        group = next(group for group in ALIASES if target in group)
-        matches = [key for key in updated if normalize(key) in group]
+    for question, value in merge_reviewed_answers([confirmed]).items():
+        group = _group(question)
+        matches = [key for key in updated if _group(key) == group]
         if any(updated[key] == value for key in matches) and all(updated[key] == value for key in matches):
             continue
-        show("Reusable human-confirmed answer: " + repr(question) + " = " + repr(value))
+        show("Candidate reusable question: " + repr(question) + " = " + repr(value))
         if matches:
             show("Existing equivalent answers will be replaced: " + repr({key: updated[key] for key in matches}))
+        show("Save only if this answer is reusable across employers and still correct; otherwise skip.")
         if ask("Type SAVE to remember this answer locally, or press Enter to skip: ").strip() != "SAVE":
             continue
         for key in matches:

@@ -1,59 +1,114 @@
-"""Explicit local answers scoped to the current form snapshot."""
+"""Explicit local question resolution, scoped to the current form snapshot."""
 from collections import Counter
 from job_application_agent.discovered_planning import Mapping
 
+_SUPPORTED = {"text", "textarea", "email", "url", "tel", "select", "aria_listbox", "checkbox", "radio"}
 
-def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None, evidence_tools=None, observe=None):
-    result = dict(permitted)
-    labels = Counter(f.label.casefold().strip() for f in schema.fields)
+
+def _radio_group(field, fields):
+    name = getattr(field, "name", "")
+    return [f for f in fields if f.kind == "radio" and getattr(f, "name", "") == name] if name else [field]
+
+
+def _question(field, group):
+    return getattr(field, "group", "") if field.kind == "radio" else field.label
+
+
+def _groups(schema):
+    seen = set()
     for field in schema.fields:
-        if not field.required or field.id in result:
+        if field.id in seen:
             continue
-        if (field.disabled or not field.locator or field.locator.matches != 1
-                or not field.label.strip() or labels[field.label.casefold().strip()] != 1):
+        group = _radio_group(field, schema.fields) if field.kind == "radio" else [field]
+        seen.update(f.id for f in group)
+        yield field, group
+
+
+def _unique_control(field):
+    return not field.disabled and field.locator is not None and field.locator.matches == 1
+
+
+def _options(field, group):
+    if field.kind in {"select", "aria_listbox"}:
+        if field.options_truncated:
+            return []
+        counts = Counter(o.label for o in field.options)
+        return [o.label for o in field.options if not o.disabled and counts[o.label] == 1 and o.label.strip()]
+    if field.kind == "checkbox":
+        return ["true", "false"]
+    if field.kind == "radio":
+        counts = Counter(f.label for f in group)
+        return [f.label for f in group if _unique_control(f) and counts[f.label] == 1 and f.label.strip()]
+    return None
+
+
+def _eligible(field, group, question, counts):
+    if field.kind not in _SUPPORTED or not question.strip() or counts[question.casefold().strip()] != 1:
+        return False
+    if field.kind == "radio":
+        if not getattr(field, "name", "") or any(getattr(f, "group", "") != question for f in group):
+            return False
+    elif not _unique_control(field):
+        return False
+    options = _options(field, group)
+    return options is None or bool(options)
+
+
+def needs_human_input(schema, permitted, *, include_optional=True):
+    """Required unknowns surface even when unsupported; optional only if askable."""
+    groups = list(_groups(schema))
+    counts = Counter(_question(f, g).casefold().strip() for f, g in groups)
+    for field, group in groups:
+        if any(f.id in permitted for f in group):
+            continue
+        if any(f.required for f in group):
+            return True
+        if include_optional and _eligible(field, group, _question(field, group), counts):
+            return True
+    return False
+
+
+def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None, evidence_tools=None,
+                     observe=None, include_optional=False, confirmed_fields=None):
+    """Ask for exact human answers; blank skips. Never infer or transmit values."""
+    result = dict(permitted)
+    groups = list(_groups(schema))
+    counts = Counter(_question(f, g).casefold().strip() for f, g in groups)
+    for field, group in groups:
+        if ((not include_optional and not any(f.required for f in group))
+                or any(f.id in result for f in group)):
+            continue
+        question = _question(field, group)
+        if not _eligible(field, group, question, counts):
             if observe is not None:
-                observe(field.id, "ineligible")
+                for member in group:
+                    observe(member.id, "ineligible")
             continue
-        if field.kind not in {"text", "textarea", "email", "url", "tel", "select", "aria_listbox", "checkbox"}:
-            if observe is not None:
-                observe(field.id, "ineligible")
-            continue
-        options = []
-        if field.kind in {"select", "aria_listbox"}:
-            if field.options_truncated:
-                if observe is not None:
-                    observe(field.id, "ineligible")
-                continue
-            counts = Counter(o.label for o in field.options)
-            options = [o.label for o in field.options if not o.disabled and counts[o.label] == 1 and o.label.strip()]
-            if not options:
-                if observe is not None:
-                    observe(field.id, "ineligible")
-                continue
-        elif field.kind == "checkbox":
-            options = ["true", "false"]
-        # repr prevents terminal control sequences in untrusted DOM labels.
-        show("Unresolved required field: " + repr(field.label))
-        if options:
+        options = _options(field, group)
+        show(("Required" if any(f.required for f in group) else "Optional") + " unresolved question: " + repr(question))
+        if options is not None:
             show("Allowed answers: " + repr(options))
-        if evidence_tools is not None and len(field.label) <= 500:
-            suggestions = evidence_tools.call("search_semantic_evidence", {"query": field.label})
+        if evidence_tools is not None and len(question) <= 500:
+            suggestions = evidence_tools.call("search_semantic_evidence", {"query": question})
             if any(suggestions.values()):
                 show("Local evidence suggestions (not equivalent answers; verify relevance and currency):")
                 show(repr(suggestions))
         value = ask("Enter answer (blank to skip): ").strip()
-        if not value:
+        if not value or len(value) > 4000 or (options is not None and value not in options):
             if observe is not None:
-                observe(field.id, "skipped")
+                for member in group:
+                    observe(member.id, "invalid" if value else "skipped")
             continue
-        if len(value) > 4000 or (options and value not in options):
-            if observe is not None:
-                observe(field.id, "invalid")
-            continue
-        action = {"select": "select", "aria_listbox": "aria_select", "checkbox": "check"}.get(field.kind, "fill")
-        result[field.id] = Mapping(action, "configured_answer", value)
+        selected = (next(f for f in group if f.label == value) if field.kind == "radio" else field)
+        action = {"select": "select", "aria_listbox": "aria_select", "checkbox": "check", "radio": "check"}.get(field.kind, "fill")
+        result[selected.id] = Mapping(action, "configured_answer", "true" if field.kind == "radio" else value)
         if observe is not None:
-            observe(field.id, "supplied", action)
+            observe(selected.id, "supplied", action)
+            for member in group:
+                if member.id != selected.id:
+                    observe(member.id, "not_needed")
         if confirmed is not None:
-            confirmed[field.label] = value
+            confirmed[question] = value
+        if confirmed_fields is not None:
+            confirmed_fields[selected.id] = question
     return result

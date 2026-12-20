@@ -7,6 +7,11 @@ def normalize(question):
     return " ".join(re.sub(r"[^\w]+", " ", question.casefold()).split())
 
 
+def exact_normalize(question):
+    """Whitespace/case normalization only; punctuation can change meaning (C++ vs C#)."""
+    return " ".join(question.casefold().split())
+
+
 # Keep legally distinct questions separate. No fuzzy matching of sponsorship,
 # work authorization, consent, compensation, or demographic questions.
 ALIASES = (
@@ -27,8 +32,9 @@ def resolve_answer(answers, question):
     target = normalize(question)
     if not target:
         return None
-    exact = [(key, value) for key, value in answers.items() if normalize(key) == target]
     group = next((group for group in ALIASES if target in group), ())
+    exact = [(key, value) for key, value in answers.items()
+             if (normalize(key) == target if group else exact_normalize(key) == exact_normalize(question))]
     matches = [(key, value) for key, value in answers.items() if normalize(key) in group] if group else exact
     # Null or conflicting entries must never be overridden by an alias.
     if not matches or any(value is None or not value.strip() for _, value in matches):

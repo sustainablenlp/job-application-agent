@@ -288,10 +288,8 @@ def snapshot_after_handoff(context: Any, page: Any, host: str, url: str, *,
             before_url = page.evaluate("() => location.href")
         except Exception:
             pass
-    context.set_offline(True)
-    if not already_isolated:
-        context.route("**/*", lambda route: route.abort())
-        context.route_web_socket("**/*", lambda socket: socket.close())
+    from job_application_agent.tools import isolate_network
+    isolate_network(context, install_routes=not already_isolated)
     for other in context.pages:
         if other != page:
             other.close()

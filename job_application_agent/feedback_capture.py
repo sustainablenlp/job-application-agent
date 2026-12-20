@@ -74,7 +74,7 @@ class PageFeedback:
         for field_id, record in self._by_id.items():
             action = _action(permitted.get(field_id))
             record["initial_action"] = record["resolved_action"] = action
-            record["resolution"] = "not_attempted" if record["required"] and action == "none" else "not_needed"
+            record["resolution"] = "not_attempted" if action == "none" else "not_needed"
 
     def resolved(self, field_id, status, action=None):
         record = self._by_id.get(field_id)
@@ -179,7 +179,7 @@ def validate_report(report):
                                   ("execution", EXECUTION)):
                 _one(field[name], choices)
             if field["resolution"] == "supplied":
-                if (not field["required"] or field["initial_action"] != "none"
+                if (field["initial_action"] != "none"
                         or field["resolved_action"] not in ACTIONS):
                     _invalid()
             elif field["resolved_action"] != field["initial_action"]:

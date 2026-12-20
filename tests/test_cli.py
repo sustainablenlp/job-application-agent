@@ -202,3 +202,29 @@ class CommandLineTests(unittest.TestCase):
         ):
             self.assertEqual(main(), 1)
             client.assert_not_called()
+
+    def test_catalog_and_auto_next_dispatch(self):
+        with (
+            patch("sys.argv", ["agent", "tools"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("builtins.print") as show,
+        ):
+            self.assertEqual(main(), 0)
+            client.assert_not_called()
+            self.assertIn("click_next_offline", show.call_args.args[0])
+        args = ["agent", "prepare-offline", "https://example.com/application", "--resume", "resume.pdf",
+                "--answers", "answers.json", "--max-pages", "2", "--auto-next"]
+        with (
+            patch("sys.argv", args),
+            patch("job_application_agent.__main__.AgentsClient"),
+            patch("job_application_agent.approved_executor.prepare_offline", return_value=True) as prepare,
+        ):
+            self.assertEqual(main(), 0)
+            self.assertTrue(prepare.call_args.kwargs["auto_next"])
+        with (
+            patch("sys.argv", args + ["--allow-post-path", "/api/save"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("builtins.print"),
+        ):
+            self.assertEqual(main(), 1)
+            client.assert_not_called()

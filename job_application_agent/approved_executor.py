@@ -2,11 +2,17 @@
 import hashlib
 from pathlib import Path
 
-from job_application_agent.discovery import inspect_page, snapshot_after_handoff, _manual_decision
-from job_application_agent.managed import ManagedError, validate_url
-from job_application_agent.discovered_planning import draft_discovered_plan
-from job_application_agent.private_planning import private_mappings
-from job_application_agent.applicant_tools import cached_resume_candidates, load_answers
+from job_application_agent.discovery import inspect_page
+from job_application_agent.managed import ManagedError
+from job_application_agent.tools import (
+    snapshot_form as snapshot_after_handoff, confirm as _manual_decision,
+    draft_form_plan as draft_discovered_plan, map_fields as private_mappings,
+    load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers,
+    launch_chromium, open_application, validate_application_url as validate_url,
+    validate_post_paths, load_upload_receipt_contract, upload_expectation as make_upload_expectation,
+    merge_reviewed_answers, remember_answers, execute_approved_plan, click_next_offline,
+    ask_questions, evidence_session, needs_human_input,
+)
 from job_application_agent.telemetry import span
 
 
@@ -118,27 +124,26 @@ def validate_page_limit(max_pages):
 def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, embedding_model, ask, show,
                   capture=None):
     """One schema, one fresh plan, one approval and one review."""
-    confirmed = {}
+    confirmed, confirmed_fields = {}, {}
     feedback = capture.pages[-1] if capture is not None else None
     if capture is not None:
         capture.phase("mapping")
     permitted = private_mappings(schema, candidates, configured)
     if feedback is not None:
         feedback.mapped(permitted)
-    if any(f.required and f.id not in permitted for f in schema.fields):
+    if needs_human_input(schema, permitted):
         if capture is not None:
             capture.phase("resolution")
-        if not _manual_decision("Resolve missing required answers locally? RESOLVE or CANCEL: ", "RESOLVE", ask, show):
+        if not _manual_decision("Resolve missing application questions locally (blank skips each)? RESOLVE or CANCEL: ", "RESOLVE", ask, show):
             return None
-        from job_application_agent.human_evidence import resolve_required
         evidence_tools = None
         if embedding_model is not None:
-            from job_application_agent.evidence_tools import EvidenceTools
             from job_application_agent.semantic_evidence import LocalSentenceEncoder
-            evidence_tools = EvidenceTools(candidates, configured, encode=LocalSentenceEncoder(embedding_model))
-        permitted = resolve_required(schema, permitted, ask=ask, show=show,
-                                     confirmed=confirmed, evidence_tools=evidence_tools,
-                                     **({"observe": feedback.resolved} if feedback is not None else {}))
+            evidence_tools = evidence_session(candidates, configured, encode=LocalSentenceEncoder(embedding_model))
+        permitted = ask_questions(schema, permitted, ask=ask, show=show,
+                                  confirmed=confirmed, confirmed_fields=confirmed_fields,
+                                  evidence_tools=evidence_tools, include_optional=True,
+                                  **({"observe": feedback.resolved} if feedback is not None else {}))
     if capture is not None:
         capture.phase("planning")
     with span("planning"):
@@ -153,8 +158,8 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, e
     if capture is not None:
         capture.phase("execution")
     with span("execution"):
-        count = execute_offline(page, schema, plan, permitted, pdf,
-                                **({"observe": feedback.execution} if feedback is not None else {}))
+        count = execute_approved_plan(page, schema, plan, permitted, pdf, approved=True,
+                                      **({"observe": feedback.execution} if feedback is not None else {}))
     if capture is not None:
         capture.phase("review")
     show(f"Verified {count} approved controls locally. No server upload or submission verified.")
@@ -162,27 +167,31 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, e
         return None
     if capture is not None:
         capture.reviewed()
-    return confirmed
+    # A typed answer skipped by the managed plan was not executed/reviewed.
+    executed = {a.field for a in plan.actions if a.action != "skip"}
+    return {question: confirmed[question] for field, question in confirmed_fields.items() if field in executed}
 
 
-def _next_page_decision(ask, show):
+def _next_page_decision(ask, show, *, auto_next=False):
     while True:
-        decision = ask("NEXT to navigate manually, FINISH preparation, or CANCEL: ").strip().upper()
+        navigation = "offer an offline Next click" if auto_next else "navigate manually"
+        decision = ask(f"NEXT to {navigation}, FINISH preparation, or CANCEL: ").strip().upper()
         if decision in {"NEXT", "FINISH", "CANCEL"}:
             return decision
         show("Enter NEXT, FINISH or CANCEL.")
 
 
 def prepare_pages(client, context, page, host, url, model, candidates, configured, pdf, *,
-                  max_pages, online_paths, embedding_model, ask, show, upload_expectation=None, capture=None):
+                  max_pages, online_paths, embedding_model, ask, show, upload_expectation=None, capture=None,
+                  auto_next=False):
     """Prepare reviewed page snapshots in one isolated, temporary browser context.
 
     Returns page-local confirmed answers only on successful preparation; None
     on cancellation. Field IDs, approved actions and new answers never carry
     over automatically between snapshots.
     """
-    from job_application_agent.online_handoff import manual_transition
-    validate_page_limit(max_pages)
+    from job_application_agent.tools import manual_transition
+    validate_navigation_options(max_pages, auto_next, online_paths)
     seen = set()
     reviewed = []
     for number in range(1, max_pages + 1):
@@ -215,31 +224,40 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
             break
         if capture is not None:
             capture.phase("page_navigation")
-        decision = _next_page_decision(ask, show)
+        decision = _next_page_decision(ask, show, auto_next=auto_next)
         if decision == "CANCEL":
             return None
         if decision == "FINISH":
             break
-        if not manual_transition(context, page, host, online_paths, ask=ask, show=show,
-                                 upload_expectation=upload_expectation):
+        if auto_next:
+            if not click_next_offline(context, page, host, schema, ask=ask, show=show):
+                return None
+        elif not manual_transition(context, page, host, online_paths, ask=ask, show=show,
+                                   upload_expectation=upload_expectation):
             return None
     return reviewed
 
 
+def validate_navigation_options(max_pages, auto_next, online_paths):
+    validate_page_limit(max_pages)
+    if auto_next and (max_pages < 2 or online_paths):
+        raise ValueError("--auto-next requires --max-pages of at least 2 and no online POST paths.")
+
+
 def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(),
                     embedding_model=None, max_pages=1, upload_receipt=None, capture_feedback=False,
-                    ask=input, show=print):
+                    auto_next=False, ask=input, show=print):
     if not capture_feedback:
         return _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                                 embedding_model=embedding_model, max_pages=max_pages,
-                                upload_receipt=upload_receipt, ask=ask, show=show)
+                                upload_receipt=upload_receipt, auto_next=auto_next, ask=ask, show=show)
     from job_application_agent.feedback_capture import FeedbackCapture, review_and_save
     capture = FeedbackCapture()
     outcome = "failed"
     try:
         result = _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                                   embedding_model=embedding_model, max_pages=max_pages, upload_receipt=upload_receipt,
-                                  ask=ask, show=show, capture=capture)
+                                  ask=ask, show=show, capture=capture, auto_next=auto_next)
         outcome = "completed" if result else "cancelled"
         return result
     except (KeyboardInterrupt, EOFError):
@@ -253,16 +271,19 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
 
 
 def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths, embedding_model,
-                     max_pages, upload_receipt, ask, show, capture=None):
+                     max_pages, upload_receipt, ask, show, capture=None, auto_next=False):
     from playwright.sync_api import sync_playwright, Error
-    from job_application_agent.online_handoff import validate_paths, manual_online
-    online_paths = validate_paths(online_paths)
-    validate_page_limit(max_pages)
+    from job_application_agent.tools import manual_online
+    online_paths = validate_post_paths(online_paths)
+    validate_navigation_options(max_pages, auto_next, online_paths)
     host = validate_url(url)
-    from job_application_agent.upload_receipt import UploadExpectation, load_receipt_contract
-    contract = load_receipt_contract(upload_receipt, online_paths) if upload_receipt is not None else None
+    if len({resume.resolve(), answers.resolve(), cache.resolve()}) != 3:
+        raise ValueError("Resume, common answers and resume cache must be separate files.")
+    contract = load_upload_receipt_contract(upload_receipt, online_paths) if upload_receipt is not None else None
     if not _manual_decision("Open authorized site for manual sign-in? START or CANCEL: ", "START", ask, show):
         return False
+    with span("answer_load"):
+        configured = load_answers(answers)
     with span("resume_read"):
         if resume.suffix.lower() != ".pdf" or resume.stat().st_size > 10_000_000:
             raise ManagedError("Expected PDF no larger than 10 MB.")
@@ -270,27 +291,22 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
         candidates = cached_resume_candidates(resume, cache, ask=ask)
         if resume.read_bytes() != pdf:
             raise ManagedError("Resume changed during extraction.")
-    upload_expectation = UploadExpectation(contract, hashlib.sha256(pdf).hexdigest()) if contract is not None else None
-    with span("answer_load"):
-        configured = load_answers(answers)
+    upload_expectation = make_upload_expectation(contract, hashlib.sha256(pdf).hexdigest()) if contract is not None else None
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False)
+        browser = launch_chromium(p, headless=False)
         try:
-            context = browser.new_context(service_workers="block", accept_downloads=False)
-            page = context.new_page()
-            page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            context, page = open_application(browser, url)
             show("Sign in manually and navigate to the application. Do not fill or submit.")
             if not _manual_decision("CONTINUE to isolate browser offline, or CANCEL: ", "CONTINUE", ask, show):
                 return False
             reviewed = prepare_pages(client, context, page, host, url, model, candidates, configured, pdf,
                                      max_pages=max_pages, online_paths=online_paths,
                                      embedding_model=embedding_model, ask=ask, show=show,
-                                     upload_expectation=upload_expectation, capture=capture)
+                                     upload_expectation=upload_expectation, capture=capture, auto_next=auto_next)
             if reviewed is None:
                 return False
             if capture is not None:
                 capture.phase("answer_memory")
-            from job_application_agent.answer_memory import merge_reviewed_answers, remember_answers
             confirmed = merge_reviewed_answers(reviewed)
             if confirmed:
                 if answers.resolve() in {resume.resolve(), cache.resolve()}:

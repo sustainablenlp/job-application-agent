@@ -177,11 +177,11 @@ def _draft_with_instructions(
         "feedback": [asdict(item) for item in feedback] if permitted is None else [],
     }
     if permitted is not None:
-        from job_application_agent.managed_tools import INSPECT_MAPPING, mapping_handler
-        payload["agent"]["tools"] = [INSPECT_MAPPING]
+        from job_application_agent.tools import bind_managed_tools
+        payload["agent"]["tools"], handler = bind_managed_tools(schema, mappings)
         payload["environment"] = {"type": "none"}
         output = _run_turn(client, payload, json.dumps(data), host=None, show=show,
-                           show_output=False, function_handler=mapping_handler(schema, mappings))
+                           show_output=False, function_handler=handler)
     else:
         output = _run_turn(client, payload, json.dumps(data), host=None, show=show,
                            show_output=False)

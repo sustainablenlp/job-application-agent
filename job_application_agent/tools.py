@@ -1,0 +1,291 @@
+"""Public application-tool API.
+
+Local orchestration calls these typed Python interfaces. Only inspect_mapping is
+registered as an OpenAI Agents API function; local data and browser/network
+capabilities are not exposed to the managed model. Lazy imports keep the API
+available without browser/optional ML initialization and avoid circular imports.
+"""
+from copy import deepcopy
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    owner: str
+    purpose: str
+
+
+# Single source of truth for the native managed tool and local evidence schemas.
+INSPECT_MAPPING = {
+    "type": "function", "name": "inspect_mapping",
+    "description": "Inspect the permitted action reference for an observed field.",
+    "parameters": {"type": "object", "properties": {"field": {"type": "string"}},
+                   "required": ["field"], "additionalProperties": False},
+}
+LOCAL_EVIDENCE_SCHEMAS = (
+    {"name": "lookup_common_answer", "description": "Resolve a configured answer with provenance.",
+     "parameters": {"type": "object", "properties": {"question": {"type": "string"}},
+                    "required": ["question"], "additionalProperties": False}},
+    {"name": "search_resume", "description": "Find verbatim resume evidence by keyword.",
+     "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
+                    "required": ["query"], "additionalProperties": False}},
+    {"name": "search_semantic_evidence", "description": "Find local resume and answer candidates for human review only.",
+     "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
+                    "required": ["query"], "additionalProperties": False}},
+)
+
+
+def read_resume(path):
+    from job_application_agent.applicant_tools import read_resume as run
+    return run(path)
+
+
+def extract_resume(text):
+    from job_application_agent.applicant_tools import resume_candidates
+    return resume_candidates(text)
+
+
+def resume_status(path, cache):
+    from job_application_agent.applicant_tools import resume_status as run
+    return run(path, cache)
+
+
+def load_resume_evidence(path, cache, *, ask=input):
+    from job_application_agent.applicant_tools import cached_resume_candidates
+    return cached_resume_candidates(path, cache, ask=ask)
+
+
+def load_common_answers(path):
+    from job_application_agent.applicant_tools import load_answers
+    return load_answers(path)
+
+
+def evidence_session(candidates, answers, *, encode=None):
+    from job_application_agent.evidence_tools import EvidenceTools
+    return EvidenceTools(candidates, answers, encode=encode)
+
+
+def lookup_common_answer(answers, question):
+    return evidence_session({}, answers).call("lookup_common_answer", {"question": question})
+
+
+def search_resume(candidates, query):
+    return evidence_session(candidates, {}).call("search_resume", {"query": query})
+
+
+def search_semantic_evidence(candidates, answers, query, embedding_model):
+    from job_application_agent.semantic_evidence import LocalSentenceEncoder
+    return evidence_session(candidates, answers, encode=LocalSentenceEncoder(embedding_model)).call(
+        "search_semantic_evidence", {"query": query})
+
+
+def map_fields(schema, candidates, answers):
+    from job_application_agent.private_planning import private_mappings
+    return private_mappings(schema, candidates, answers)
+
+
+def needs_human_input(schema, permitted, *, include_optional=True):
+    from job_application_agent.human_evidence import needs_human_input as run
+    return run(schema, permitted, include_optional=include_optional)
+
+
+def confirm(prompt, positive, ask=input, show=print):
+    from job_application_agent.discovery import _manual_decision
+    return _manual_decision(prompt, positive, ask, show)
+
+
+def ask_questions(schema, permitted, *, ask=input, show=print, confirmed=None, evidence_tools=None,
+                  observe=None, include_optional=True, confirmed_fields=None):
+    from job_application_agent.human_evidence import resolve_required
+    return resolve_required(schema, permitted, ask=ask, show=show, confirmed=confirmed,
+                            evidence_tools=evidence_tools, observe=observe, include_optional=include_optional,
+                            confirmed_fields=confirmed_fields)
+
+
+def merge_reviewed_answers(pages):
+    from job_application_agent.answer_memory import merge_reviewed_answers as run
+    return run(pages)
+
+
+def remember_answers(path, baseline, confirmed, *, ask=input, show=print):
+    from job_application_agent.answer_memory import remember_answers as run
+    return run(path, baseline, confirmed, ask=ask, show=show)
+
+
+def inspect_form(url, *, headed=False, settle_ms=1500, human_login=False, ask=input, show=print):
+    from job_application_agent.discovery import inspect_local
+    return inspect_local(url, headed=headed, settle_ms=settle_ms, human_login=human_login, ask=ask, show=show)
+
+
+def launch_chromium(playwright, *, headless=False):
+    import os
+    options = {"headless": headless}
+    if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+        options["executable_path"] = executable
+    return playwright.chromium.launch(**options)
+
+
+def open_application(browser, url):
+    validate_application_url(url)
+    context = browser.new_context(service_workers="block", accept_downloads=False)
+    page = context.new_page()
+    page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    return context, page
+
+
+def isolate_network(context, *, install_routes=True):
+    """Deny new browser requests (not an OS firewall); never open networking."""
+    context.set_offline(True)
+    if install_routes:
+        context.route("**/*", lambda route: route.abort())
+        context.route_web_socket("**/*", lambda socket: socket.close())
+
+
+def snapshot_form(context, page, host, url, *, already_isolated=False):
+    from job_application_agent.discovery import snapshot_after_handoff
+    return snapshot_after_handoff(context, page, host, url, already_isolated=already_isolated)
+
+
+def bind_managed_tools(schema, permitted):
+    """Return native function schema(s) and same-session local handler."""
+    from job_application_agent.managed_tools import mapping_handler
+    return [deepcopy(INSPECT_MAPPING)], mapping_handler(schema, permitted)
+
+
+def inspect_mapping(schema, permitted, field):
+    _, handler = bind_managed_tools(schema, permitted)
+    return handler("inspect_mapping", {"field": field})
+
+
+def draft_form_plan(client, schema, model, *, permitted, show=print):
+    from job_application_agent.discovered_planning import draft_discovered_plan
+    return draft_discovered_plan(client, schema, model, permitted=permitted, show=show)
+
+
+def execute_approved_plan(page, schema, plan, permitted, pdf, *, approved, observe=None):
+    """Local-only, snapshot-validated execution; reinforce deny-all after approval."""
+    from job_application_agent.managed import ManagedError
+    from job_application_agent.approved_executor import execute_offline
+    if approved is not True:
+        raise ManagedError("Explicit human approval is required before execution.")
+    isolate_network(page.context)
+    return execute_offline(page, schema, plan, permitted, pdf,
+                           **({"observe": observe} if observe is not None else {}))
+
+
+def click_next_offline(context, page, host, schema, *, ask=input, show=print):
+    from job_application_agent.browser_actions import click_next_offline as run
+    return run(context, page, host, schema, ask=ask, show=show)
+
+
+def validate_application_url(url):
+    from job_application_agent.managed import validate_url
+    return validate_url(url)
+
+
+def validate_post_paths(paths):
+    from job_application_agent.online_handoff import validate_paths
+    return validate_paths(paths)
+
+
+def read_only_request_allowed(method, url, host):
+    from job_application_agent.discovery import allowed_request
+    return allowed_request(method, url, host)
+
+
+def manual_request_allowed(method, url, host, paths):
+    from job_application_agent.online_handoff import permitted_request
+    return permitted_request(method, url, host, paths)
+
+
+def route_read_only(route, host, diagnostics):
+    from job_application_agent.discovery import route_read_only as run
+    return run(route, host, diagnostics)
+
+
+def route_manual(route, host, paths, diagnostics=None, receipt_verifier=None):
+    from job_application_agent.online_handoff import route_manual as run
+    return run(route, host, paths, diagnostics, receipt_verifier)
+
+
+def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
+    from job_application_agent.online_handoff import manual_transition as run
+    return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation)
+
+
+def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
+    from job_application_agent.online_handoff import manual_online as run
+    return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation)
+
+
+def network_diagnostics():
+    from job_application_agent.network_diagnostics import NetworkDiagnostics
+    return NetworkDiagnostics()
+
+
+def load_upload_receipt_contract(path, allowed_paths):
+    from job_application_agent.upload_receipt import load_receipt_contract
+    return load_receipt_contract(path, allowed_paths)
+
+
+def upload_expectation(contract, pdf_sha256):
+    from job_application_agent.upload_receipt import UploadExpectation
+    return UploadExpectation(contract, pdf_sha256)
+
+
+def upload_receipt_verifier(expectation):
+    from job_application_agent.upload_receipt import UploadReceiptVerifier
+    return UploadReceiptVerifier(expectation)
+
+
+def prepare_application(client, url, model, resume, answers, cache, *, online_paths=(),
+                        embedding_model=None, max_pages=1, upload_receipt=None, capture_feedback=False,
+                        auto_next=False, ask=input, show=print):
+    from job_application_agent.approved_executor import prepare_offline
+    return prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
+                           embedding_model=embedding_model, max_pages=max_pages, upload_receipt=upload_receipt,
+                           capture_feedback=capture_feedback, auto_next=auto_next, ask=ask, show=show)
+
+
+TOOL_CATALOG = tuple(ToolSpec(*row) for row in (
+    ("read_resume", "local", "Read PDF text."),
+    ("extract_resume", "local", "Extract contact and verbatim section candidates."),
+    ("resume_status", "local", "Check the PDF against the previous extraction."),
+    ("load_resume_evidence", "local+human", "Confirm cache reuse or re-extract."),
+    ("load_common_answers", "local", "Load the prefilled JSON question bank."),
+    ("evidence_session", "local", "Build a scoped private evidence tool session."),
+    ("lookup_common_answer", "local", "Resolve exact/curated question with provenance."),
+    ("search_resume", "local", "Find verbatim keyword evidence."),
+    ("search_semantic_evidence", "local", "Opt-in local semantic candidates for human review."),
+    ("map_fields", "local", "Build action/reference permissions from local evidence."),
+    ("needs_human_input", "local", "Detect unresolved required or eligible optional questions."),
+    ("confirm", "human", "Require a fixed approval or cancellation token."),
+    ("ask_questions", "human+local", "Collect input for unresolved controls, never infer."),
+    ("merge_reviewed_answers", "local", "Exclude contradictory/nonportable confirmations."),
+    ("remember_answers", "human+local", "Confirm and persist reusable answers."),
+    ("inspect_form", "local", "Read-only authorized form inspection."),
+    ("launch_chromium", "local", "Launch Playwright Chromium."),
+    ("open_application", "human+local", "Open fresh context for human sign-in."),
+    ("isolate_network", "local", "Set offline mode and deny HTTP/WebSocket routing."),
+    ("snapshot_form", "local", "Isolate network and discover current visible fields."),
+    ("bind_managed_tools", "local", "Register only the native opaque mapping function."),
+    ("inspect_mapping", "managed", "Return permitted action/reference, never raw values."),
+    ("draft_form_plan", "managed+local", "Fresh Agents API plan and local validation."),
+    ("execute_approved_plan", "human+local", "Verified offline fill/select/check/upload and ARIA actions."),
+    ("click_next_offline", "human+local", "One reviewed native Next button click while offline."),
+    ("validate_application_url", "local", "Validate the authorized HTTPS host."),
+    ("validate_post_paths", "local", "Validate exact manual POST endpoint allowlist."),
+    ("read_only_request_allowed", "local", "Same-host GET/HEAD decision."),
+    ("manual_request_allowed", "local", "Restricted manual online routing decision."),
+    ("route_read_only", "local", "Read-only network route, no redirects/retries."),
+    ("route_manual", "human+local", "Forward only authorized manual-phase requests."),
+    ("manual_transition", "human+local", "Human navigation and re-isolation."),
+    ("manual_online", "human+local", "Explicit TRANSMIT handoff, no automated actions."),
+    ("network_diagnostics", "local", "Aggregate request outcomes without request data."),
+    ("load_upload_receipt_contract", "local", "Validate exact upload receipt contract."),
+    ("upload_expectation", "local", "Bind receipt contract to approved PDF digest."),
+    ("upload_receipt_verifier", "local", "Compare server-reported attachment metadata."),
+    ("prepare_application", "human+local", "Bounded orchestration entry point."),
+))
+__all__ = [spec.name for spec in TOOL_CATALOG] + ["TOOL_CATALOG", "INSPECT_MAPPING", "LOCAL_EVIDENCE_SCHEMAS", "ToolSpec"]
