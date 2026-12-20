@@ -12,6 +12,13 @@ def private_mappings(schema, candidates, answers):
         if field.kind == "file" and label in KNOWN_LABELS["resume"]:
             result[field.id] = Mapping("upload", "resume", "local PDF (review only)")
             continue
+        if field.kind == "select":
+            answer = lookup_answer(answers, field.label)
+            if answer and not field.options_truncated:
+                matches = [o for o in field.options if o.label == answer]
+                if len(matches) == 1 and not matches[0].disabled:
+                    result[field.id] = Mapping("select", "configured_answer", answer)
+            continue
         if field.kind not in {"text", "textarea", "email", "url", "tel"}:
             continue
         answer = lookup_answer(answers, field.label)

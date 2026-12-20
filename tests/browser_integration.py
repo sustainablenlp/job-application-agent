@@ -158,3 +158,46 @@ class HumanHandoffIntegrationTests(unittest.TestCase):
                 self.assertNotIn("DO-NOT-READ", result.as_json())
             finally:
                 browser.close()
+
+
+class ApprovedOfflineIntegrationTests(unittest.TestCase):
+    def test_native_controls_and_pdf(self):
+        import os
+        from playwright.sync_api import sync_playwright
+        from job_application_agent.discovery import inspect_page
+        from job_application_agent.private_planning import private_mappings
+        from job_application_agent.discovered_planning import parse_discovered_plan
+        from job_application_agent.approved_executor import execute_offline
+
+        with sync_playwright() as pw:
+            options = {"headless": True}
+            if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+                options["executable_path"] = executable
+            browser = pw.chromium.launch(**options)
+            try:
+                context = browser.new_context(offline=True, service_workers="block")
+                context.route("**/*", lambda route: route.abort())
+                context.route_web_socket("**/*", lambda socket: socket.close())
+                page = context.new_page()
+                page.set_content("""<label for="email">Email</label><input id="email" type="email">
+                    <label for="work">Work authorization</label><select id="work">
+                    <option>Choose</option><option>Yes</option></select>
+                    <label for="cv">Resume</label><input id="cv" type="file">""")
+                schema = inspect_page(page, page.url)
+                permitted = private_mappings(schema, {"email": ["test@example.invalid"]},
+                                             {"Work authorization": "Yes"})
+                self.assertEqual(len(permitted), 3)
+                plan = parse_discovered_plan(json.dumps({"actions": [
+                    {"field": field.id, "action": permitted[field.id].action,
+                     "profile_key": permitted[field.id].profile_key}
+                    for field in schema.fields
+                ]}), schema, permitted=permitted)
+                self.assertEqual(execute_offline(page, schema, plan, permitted, b"%PDF-fixture"), 3)
+                self.assertEqual(page.locator("#email").input_value(), "test@example.invalid")
+                self.assertEqual(page.locator("#work").input_value(), "Yes")
+                self.assertEqual(page.locator("#cv").evaluate("el => el.files[0].name"), "resume.pdf")
+                page.locator("#email").evaluate("el => el.disabled = true")
+                with self.assertRaises(ManagedError):
+                    execute_offline(page, schema, plan, permitted, b"%PDF-fixture")
+            finally:
+                browser.close()
