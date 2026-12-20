@@ -20,6 +20,8 @@ class MakefileTests(unittest.TestCase):
             (["demo-local"], "-m job_application_agent demo-local"),
             (["inspect-local"], "-m job_application_agent inspect-local"),
             (["draft-local"], "-m job_application_agent draft-local"),
+            (["inspect-authenticated"], "-m job_application_agent inspect-local --human-login"),
+            (["draft-authenticated"], "-m job_application_agent draft-local --human-login"),
             (["run", "ARGS=inspect-local"], "-m job_application_agent inspect-local"),
             (["run", "ARGS=draft-local"], "-m job_application_agent draft-local"),
             (["run", "ARGS=demo-local"], "-m job_application_agent demo-local"),

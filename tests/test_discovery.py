@@ -107,9 +107,11 @@ class DiscoveryTests(unittest.TestCase):
     def test_authentication_prevents_field_collection(self):
         page = Mock()
         page.evaluate.return_value = {"auth": True, "captcha": False}
-        result = inspect_page(page, URL)
+        result = inspect_page(page, URL, blockers=("Blocked resource.",), notices=("Test information.",))
         self.assertFalse(result.fields)
-        self.assertIn("Authentication", result.blockers[0])
+        self.assertIn("Authentication", result.blockers[1])
+        self.assertEqual(result.notices, ("Test information.",))
+        self.assertEqual(result.blockers[0], "Blocked resource.")
 
     def test_mapping_uses_ordered_websites_and_skips_sensitive_fields(self):
         form = schema()

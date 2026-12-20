@@ -1,11 +1,13 @@
 """Read-only discovery of visible fields on an authorized public application page."""
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 import hashlib
 import json
 import os
 import re
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from job_application_agent.managed import ManagedError, validate_url
 
@@ -23,10 +25,14 @@ DISCOVER_FIELDS = r"""() => {
     const elements = [...document.querySelectorAll(
         'input,select,textarea,[role="combobox"],[role="checkbox"],[role="radio"],button[aria-haspopup="listbox"]'
     )].filter(visible);
-    const auth = elements.some(el => el.type === 'password' ||
+    const authHeading = [...document.querySelectorAll('h1,h2,h3,[role="heading"]')]
+        .filter(visible).some(el => /^(sign in|log in|create account|verify your identity)(?:\s|$)/i
+            .test(clean(el.textContent)));
+    const auth = authHeading || elements.some(el => el.type === 'password' ||
         el.autocomplete === 'one-time-code');
     const frames = [...document.querySelectorAll('iframe')].filter(visible);
     const captcha = frames.some(el => /captcha|challenge/i.test(el.title + ' ' + el.src));
+    if (auth || captcha) return {fields: [], truncated: false, auth, captcha, frames: frames.length};
     const label = el => {
         const labelled = (el.getAttribute('aria-labelledby') || '').split(/\s+/)
             .map(id => document.getElementById(id)?.textContent || '').join(' ');
@@ -105,6 +111,8 @@ class FormSchema:
     fields: tuple[Field, ...]
     blockers: tuple[str, ...] = ()
     http_status: int | None = None
+    human_handoff: bool = False
+    notices: tuple[str, ...] = ()
 
     @property
     def snapshot_id(self) -> str:
@@ -115,18 +123,19 @@ class FormSchema:
 
 
 def inspect_page(
-    page: Any, url: str, *, notices: tuple[str, ...] = (), http_status: int | None = None,
+    page: Any, url: str, *, blockers: tuple[str, ...] = (), notices: tuple[str, ...] = (),
+    http_status: int | None = None, human_handoff: bool = False,
 ) -> FormSchema:
     """Snapshot a page already loaded by the caller; no interactive operations."""
     raw = page.evaluate(DISCOVER_FIELDS)
-    blockers = list(notices)
+    issues = list(blockers)
     if raw["auth"] or raw["captcha"]:
-        blockers.append("Authentication or challenge detected; stopped without collecting fields.")
-        return FormSchema(url, (), tuple(blockers), http_status)
+        issues.append("Authentication or challenge detected; stopped without collecting fields.")
+        return FormSchema(url, (), tuple(issues), http_status, human_handoff, notices)
     if raw["frames"]:
-        blockers.append("Visible iframe(s) not inspected; main document only.")
+        issues.append("Visible iframe(s) not inspected; main document only.")
     if raw["truncated"]:
-        blockers.append("Field limit reached; discovery is incomplete.")
+        issues.append("Field limit reached; discovery is incomplete.")
     fields = tuple(
         Field(
             id=f"f{index:03d}", kind=item["kind"], label=item["label"],
@@ -139,8 +148,13 @@ def inspect_page(
         for index, item in enumerate(raw["fields"][:MAX_FIELDS], 1)
     )
     if not fields:
-        blockers.append("No visible application fields found. Supply the public application form URL, not just a job description; sign-in and Apply navigation are not automated.")
-    return FormSchema(url, fields, tuple(blockers), http_status)
+        issues.append(
+            "No visible application fields found. Return to the intended application form before continuing."
+            if human_handoff else
+            "No visible application fields found. Supply the public application form URL, "
+            "or use --human-login to navigate and sign in yourself."
+        )
+    return FormSchema(url, fields, tuple(issues), http_status, human_handoff, notices)
 
 
 def allowed_request(method: str, request_url: str, host: str) -> bool:
@@ -205,18 +219,146 @@ def route_read_only(route: Any, host: str, blocked: set[str]) -> None:
             response.dispose()
 
 
-def inspect_local(url: str, *, headed: bool = False, settle_ms: int = 1500) -> FormSchema:
+def _redacted_url(url: str) -> str:
+    """Do not include potentially sensitive query/fragment tokens in handoff snapshots."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def _manual_decision(prompt: str, positive: str, ask: Callable[[str], str],
+                     show: Callable[[str], Any]) -> bool:
+    while True:
+        decision = ask(prompt).strip().upper()
+        if decision == positive:
+            return True
+        if decision == "CANCEL":
+            return False
+        show(f"Enter {positive} or CANCEL. Never enter credentials in the terminal.")
+
+
+def _origin_label(url: str | None) -> str:
+    """Diagnostic scheme/hostname/port only; never expose paths or session tokens."""
+    if not url:
+        return "unavailable"
+    try:
+        parts = urlsplit(url)
+        scheme = parts.scheme
+        if scheme in {"http", "https"} and parts.hostname:
+            hostname = parts.hostname
+            if not re.fullmatch(r"[a-z0-9.-]{1,253}", hostname):
+                return f"{scheme}: (hostname omitted)"
+            return f"{scheme}://{hostname}" + (f":{parts.port}" if parts.port else "")
+        if scheme in {"about", "chrome-error", "chrome", "data", "file", "blob"}:
+            return f"{scheme}:"
+    except ValueError:
+        pass
+    return "unavailable"
+
+
+def snapshot_after_handoff(context: Any, page: Any, host: str, url: str) -> FormSchema:
+    """Stop network activity before observing the human-navigated main document.
+
+    No reload, session export, cookie/storage access, click or form operation.
+    Offline mode and routing restrict page traffic; not an OS-level firewall.
+    """
+    # The human has released control; read only the tab URL before and after
+    # switching offline so an unfinished sign-in is distinguishable from
+    # a navigation error caused by the offline transition.
+    before_url = None
+    if not page.is_closed():
+        try:
+            before_url = page.evaluate("() => location.href")
+        except Exception:
+            pass
+    context.set_offline(True)
+    context.route("**/*", lambda route: route.abort())
+    context.route_web_socket("**/*", lambda socket: socket.close())
+    for other in context.pages:
+        if other != page:
+            other.close()
+    if page.is_closed():
+        return FormSchema(_redacted_url(url), (), ("Original application tab was closed; stopped.",),
+                          human_handoff=True)
+    actual_url = None
+    try:
+        actual_url = page.evaluate("() => location.href")
+    except Exception:
+        pass
+    origins = (
+        f"Expected origin: https://{host}; "
+        f"observed before offline: {_origin_label(before_url)}; "
+        f"after offline: {_origin_label(actual_url)}."
+    )
+    if before_url is None or actual_url is None:
+        return FormSchema(_redacted_url(url), (), (
+            "Application tab was still navigating or its URL was unavailable; stopped.",
+        ), human_handoff=True, notices=(origins,))
+    if not allowed_request("GET", before_url, host):
+        return FormSchema(_redacted_url(url), (), (
+            "Application tab is outside the authorized origin; stopped. "
+            "Complete sign-in on the site and return to the visible application form before CONTINUE.",
+        ), human_handoff=True, notices=(origins,))
+    if not allowed_request("GET", actual_url, host):
+        return FormSchema(_redacted_url(url), (), (
+            "Application tab origin changed after networking was disabled; stopped.",
+        ), human_handoff=True, notices=(origins,))
+    return inspect_page(
+        page, _redacted_url(actual_url), human_handoff=True,
+        notices=("Human handoff complete; snapshot taken offline without reloading. "
+                 "HTTP status is unavailable for the manually navigated document.", origins),
+    )
+
+
+def _human_inspection(
+    browser: Any, url: str, host: str, *, ask: Callable[[str], str],
+    show: Callable[[str], Any], browser_error: type[Exception],
+) -> FormSchema:
+    context = browser.new_context(service_workers="block", accept_downloads=False)
+    page = context.new_page()
+    # This is the user-controlled phase. Normal website requests are allowed
+    # for sign-in/MFA and navigation. Do not examine page contents or route
+    # requests before the user explicitly returns control.
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    except browser_error:
+        show("Initial navigation failed. You may navigate to the authorized application manually in this tab.")
+    show(
+        "Complete sign-in/MFA and navigate to the intended application form in the original tab. "
+        "Do not enter applicant data, upload a resume, or submit. Return to the terminal when the "
+        "form is fully visible. If sign-in or verification is still ongoing, do not CONTINUE; "
+        "use CANCEL if you cannot complete sign-in. No credentials should be entered in the terminal."
+    )
+    if not _manual_decision(
+        "Human handoff: CONTINUE to take a read-only snapshot, or CANCEL? ", "CONTINUE", ask, show,
+    ):
+        return FormSchema(_redacted_url(url), (), ("Human handoff cancelled; no form inspection.",),
+                          human_handoff=True)
+    return snapshot_after_handoff(context, page, host, url)
+
+
+def inspect_local(
+    url: str, *, headed: bool = False, settle_ms: int = 1500, human_login: bool = False,
+    ask: Callable[[str], str] = input, show: Callable[[str], Any] = print,
+) -> FormSchema:
     """Load a public HTTPS page in a fresh context and extract a read-only snapshot."""
     host = validate_url(url)
     if not 0 <= settle_ms <= 10000:
         raise ValueError("Set --settle-ms between 0 and 10000.")
+    if human_login and not _manual_decision(
+        "Open a temporary browser for YOU to sign in and navigate? Normal website network "
+        "requests (including authentication POSTs and redirects) are permitted only during "
+        "this manual phase. The agent will not enter credentials or interact with forms. "
+        "Type START or CANCEL: ", "START", ask, show,
+    ):
+        return FormSchema(_redacted_url(url), (), ("Human handoff cancelled before browser launch.",),
+                          human_handoff=True)
     try:
         from playwright.sync_api import Error, sync_playwright
     except ImportError:
         raise ManagedError("Run make inspect-local to provision Playwright.") from None
     blocked: set[str] = set()
     with sync_playwright() as playwright:
-        launch = {"headless": not headed}
+        launch = {"headless": not (headed or human_login)}
         if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
             launch["executable_path"] = executable
         try:
@@ -224,6 +366,8 @@ def inspect_local(url: str, *, headed: bool = False, settle_ms: int = 1500) -> F
         except Error:
             raise ManagedError("Couldn't launch Chromium; check Make setup output.") from None
         try:
+            if human_login:
+                return _human_inspection(browser, url, host, ask=ask, show=show, browser_error=Error)
             context = browser.new_context(service_workers="block", accept_downloads=False)
             context.route("**/*", lambda route: route_read_only(route, host, blocked))
             context.route_web_socket("**/*", lambda socket: socket.close())
@@ -240,7 +384,7 @@ def inspect_local(url: str, *, headed: bool = False, settle_ms: int = 1500) -> F
             page.wait_for_timeout(settle_ms)
             if not allowed_request("GET", page.url, host):
                 return FormSchema(url, (), ("Navigation left the authorized origin; stopped.",))
-            return inspect_page(page, page.url, notices=tuple(sorted(blocked)), http_status=response.status)
+            return inspect_page(page, page.url, blockers=tuple(sorted(blocked)), http_status=response.status)
         except Error:
             raise ManagedError("Local read-only discovery failed; no form actions performed.") from None
         finally:

@@ -148,7 +148,10 @@ def draft_discovered_plan(
     data = {
         "fields": [
             {
-                "field": field.id, "label": field.label, "kind": field.kind,
+                "field": field.id,
+                # Authenticated DOM labels can contain personal information.
+                # Only canonical references and opaque field IDs cross this boundary.
+                **({} if schema.human_handoff else {"label": field.label, "kind": field.kind}),
                 "required": field.required,
                 "allowed": (
                     {"action": mappings[field.id].action, "profile_key": mappings[field.id].profile_key}
