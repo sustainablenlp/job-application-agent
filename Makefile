@@ -85,3 +85,7 @@ tests-browser: install-browser
 .PHONY: release
 release: venv
 	$(VENV_PYTHON) scripts/prepare_release.py
+
+.PHONY: prepare-offline
+prepare-offline: install-browser
+	$(VENV_PYTHON) -m job_application_agent prepare-offline "$(JOB_URL)" $(ARGS)
