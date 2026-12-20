@@ -12,3 +12,5 @@ __pycache__/
 *.jpeg
 *.png
 *.pdf
+
+/data/
