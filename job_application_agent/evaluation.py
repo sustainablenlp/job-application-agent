@@ -14,6 +14,7 @@ from job_application_agent.discovered_planning import (
 )
 from job_application_agent.managed import ManagedError, validate_url
 from job_application_agent.private_planning import private_mappings
+from job_application_agent.planner_prompts import BASELINE, prompt_fingerprint
 
 REPORT_VERSION = 1
 SPLITS = ("development", "holdout", "all")
@@ -172,7 +173,7 @@ def _verify_execution(page, schema, plan, permitted):
             and all(_control_state(controls.nth(i), kind) == before for i, kind, before in skipped))
 
 
-def _case_result(case, browser, client, model):
+def _case_result(case, browser, client, model, prompt_variant):
     start = perf_counter()
     expected_schema = expected_snapshot(case)
     gold = expected_actions(case, expected_schema)
@@ -187,7 +188,8 @@ def _case_result(case, browser, client, model):
             permitted = private_mappings(schema, case["candidates"], case["answers"])
             try:
                 plan = (local_policy_plan(schema, permitted) if client is None
-                        else draft_discovered_plan(client, schema, model, permitted=permitted, show=lambda _: None))
+                        else draft_discovered_plan(client, schema, model, permitted=permitted,
+                                                   show=lambda _: None, prompt_variant=prompt_variant))
             except ManagedError:
                 rejected = True
             score = score_plan(gold, plan, schema)
@@ -213,8 +215,8 @@ def _rate(numerator, denominator):
     return round(numerator / denominator, 6) if denominator else None
 
 
-def _report(cases, digest, split, client, model, execute, browser):
-    results = [_case_result(case, browser, client, model) for case in cases]
+def _report(cases, digest, split, client, model, execute, browser, prompt_variant):
+    results = [_case_result(case, browser, client, model, prompt_variant) for case in cases]
     sums = {key: sum(result[key] for result in results) for key in (
         "fields", "correct_fields", "gold_skips", "correct_skips", "required_fillable", "required_correct",
         "unsafe_actions", "plan_rejected", "exact", "execution_attempted", "execution_verified", "duration_ms",
@@ -240,13 +242,18 @@ def _report(cases, digest, split, client, model, execute, browser):
     return {"report_version": REPORT_VERSION, "dataset_sha256": digest, "split": split,
             "mode": "managed_planner" if client is not None else "local_policy",
             "model": model if client is not None else None, "browser_execution": execute,
+            "prompt_variant": prompt_variant if client is not None else None,
+            "prompt_sha256": prompt_fingerprint(prompt_variant) if client is not None else None,
             "metrics": metrics, "gate_passed": gate, "cases": results}
 
 
-def run_evaluation(*, split="all", client=None, model=None, execute=False):
+def run_evaluation(*, split="all", client=None, model=None, execute=False, prompt_variant=BASELINE):
+    prompt_fingerprint(prompt_variant)  # Validate before creating any session.
+    if client is None and prompt_variant != BASELINE:
+        raise ValueError("Prompt variants require managed evaluation.")
     digest, cases = load_cases(split)
     if not execute:
-        return _report(cases, digest, split, client, model, False, None)
+        return _report(cases, digest, split, client, model, False, None, prompt_variant)
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
         options = {"headless": True}
@@ -258,7 +265,7 @@ def run_evaluation(*, split="all", client=None, model=None, execute=False):
         except Error:
             raise ValueError("Chromium evaluation could not launch; run make evaluate-browser to provision the browser.") from None
         try:
-            return _report(cases, digest, split, client, model, True, browser)
+            return _report(cases, digest, split, client, model, True, browser, prompt_variant)
         finally:
             browser.close()
 

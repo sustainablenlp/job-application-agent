@@ -129,3 +129,28 @@ class CommandLineTests(unittest.TestCase):
         ):
             self.assertEqual(main(), 1)
             self.assertIn('"gate_passed": false', show.call_args.args[0])
+
+    def test_prompt_experiment_requires_explicit_managed_flag(self):
+        with (
+            patch("sys.argv", ["agent", "experiment-prompts"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("sys.stderr"),
+        ):
+            with self.assertRaises(SystemExit) as exc:
+                main()
+            self.assertEqual(exc.exception.code, 2)
+            client.assert_not_called()
+
+    def test_prompt_experiment_cli(self):
+        with (
+            patch("sys.argv", ["agent", "experiment-prompts", "--managed", "--model", "model",
+                               "--candidate", "reference-first-v1", "--repeats", "1"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("job_application_agent.prompt_experiment.run_prompt_experiment",
+                  return_value={"decision": "candidate_for_review"}) as experiment,
+            patch("builtins.print") as show,
+        ):
+            self.assertEqual(main(), 0)
+            experiment.assert_called_once_with(client=client.return_value, model="model",
+                                               candidates=["reference-first-v1"], repeats=1)
+            self.assertIn("candidate_for_review", show.call_args.args[0])

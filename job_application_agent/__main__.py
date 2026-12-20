@@ -15,6 +15,8 @@ from job_application_agent.managed import (
 
 
 from job_application_agent.telemetry import span
+from job_application_agent.planner_prompts import BASELINE, CANDIDATE_VARIANTS, PROMPT_VARIANTS
+from job_application_agent.prompt_experiment import DEFAULT_REPEATS, MAX_REPEATS
 
 
 def main() -> int:
@@ -87,18 +89,36 @@ def _main() -> int:
     evaluation.add_argument("--split", choices=("development", "holdout", "all"), default="all")
     evaluation.add_argument("--managed", action="store_true", help="Explicitly run managed planning (API usage).")
     evaluation.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
+    evaluation.add_argument("--prompt-variant", choices=PROMPT_VARIANTS, default=BASELINE,
+                            help="Reviewed prompt variant (managed evaluation only).")
     evaluation.add_argument("--execute", action="store_true", help="Use an isolated Chromium fixture and verify execution.")
     evaluation.add_argument("--check", action="store_true", help="Fail unless every case meets the exact regression gate.")
     evaluation.add_argument("--baseline", type=Path, help="Compare with a compatible previously saved JSON report.")
+    experiment = commands.add_parser("experiment-prompts", help="Compare reviewed prompts on synthetic development and holdout cases.")
+    experiment.add_argument("--managed", action="store_true", required=True, help="Explicitly authorize managed API usage.")
+    experiment.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
+    experiment.add_argument("--candidate", choices=CANDIDATE_VARIANTS, action="append",
+                            help="Candidate variant; repeat for multiple (default: all reviewed candidates).")
+    experiment.add_argument("--repeats", type=int, choices=range(1, MAX_REPEATS + 1), default=DEFAULT_REPEATS)
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
         return 0
     try:
+        if args.command == "experiment-prompts":
+            from job_application_agent.prompt_experiment import run_prompt_experiment
+            client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
+            report = run_prompt_experiment(client=client, model=args.model,
+                                           candidates=args.candidate or CANDIDATE_VARIANTS, repeats=args.repeats)
+            print(json.dumps(report, indent=2, sort_keys=True))
+            return 0
         if args.command == "evaluate":
             from job_application_agent.evaluation import compare_reports, run_evaluation
+            if args.prompt_variant != BASELINE and not args.managed:
+                parser.error("--prompt-variant requires --managed.")
             client = AgentsClient(os.getenv("OPENAI_API_KEY", "")) if args.managed else None
-            report = run_evaluation(split=args.split, client=client, model=args.model, execute=args.execute)
+            report = run_evaluation(split=args.split, client=client, model=args.model, execute=args.execute,
+                                    prompt_variant=args.prompt_variant)
             if args.baseline is not None:
                 try:
                     baseline = json.loads(args.baseline.read_text())
