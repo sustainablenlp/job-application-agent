@@ -2,6 +2,7 @@
 from dataclasses import asdict
 import re
 from job_application_agent.evidence_matching import resolve_answer
+from job_application_agent.semantic_evidence import SemanticEvidenceIndex
 
 TOOL_SCHEMAS = (
     {"name": "lookup_common_answer", "description": "Resolve a configured answer with provenance.",
@@ -10,16 +11,20 @@ TOOL_SCHEMAS = (
     {"name": "search_resume", "description": "Find verbatim resume evidence by keyword.",
      "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
                     "required": ["query"], "additionalProperties": False}},
+    {"name": "search_semantic_evidence", "description": "Find local resume and answer candidates for human review only.",
+     "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
+                    "required": ["query"], "additionalProperties": False}},
 )
 
 
 class EvidenceTools:
-    def __init__(self, candidates, answers):
+    def __init__(self, candidates, answers, *, encode=None):
         self._candidates = candidates
         self._answers = answers
+        self._semantic = SemanticEvidenceIndex(candidates, answers, encode) if encode is not None else None
 
     def call(self, name, arguments):
-        if name not in {"lookup_common_answer", "search_resume"}:
+        if name not in {tool["name"] for tool in TOOL_SCHEMAS}:
             raise ValueError("Unknown evidence tool.")
         key = "question" if name == "lookup_common_answer" else "query"
         if (not isinstance(arguments, dict) or set(arguments) != {key}
@@ -29,6 +34,10 @@ class EvidenceTools:
         if name == "lookup_common_answer":
             evidence = resolve_answer(self._answers, arguments[key])
             return asdict(evidence) if evidence else None
+        if name == "search_semantic_evidence":
+            if self._semantic is None:
+                raise ValueError("Semantic search requires an explicitly configured local embedding model.")
+            return self._semantic.search(arguments[key])
         terms = set(re.findall(r"\w+", arguments[key].casefold()))
         if not terms:
             return []

@@ -64,15 +64,18 @@ def _main() -> int:
     ]:
         command = commands.add_parser(name, help=description)
         command.add_argument("session_id", nargs="?", default=os.getenv("SESSION_ID"))
-    evidence = commands.add_parser("applicant-evidence", help="Inspect local resume and answer bank; no model or browser.")
+    evidence = commands.add_parser("applicant-evidence", help="Inspect local evidence or search it with an optional local embedding model.")
     evidence.add_argument("--resume", type=Path, required=True)
     evidence.add_argument("--answers", type=Path, required=True)
     evidence.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
+    evidence.add_argument("--query", help="Semantic search query; requires --embedding-model.")
+    evidence.add_argument("--embedding-model", type=Path, help="Trusted local SentenceTransformer directory.")
     prep = commands.add_parser("prepare-offline", help="Approve and fill an isolated browser; never submit.")
     prep.add_argument("url", nargs="?", default=os.getenv("JOB_URL"))
     prep.add_argument("--resume", type=Path, required=True)
     prep.add_argument("--answers", type=Path, required=True)
     prep.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
+    prep.add_argument("--embedding-model", type=Path, help="Opt into local evidence suggestions during human resolution.")
     prep.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
     prep.add_argument("--allow-post-path", action="append", default=[],
                       help="Opt into manual online takeover after review; exact same-host POST path.")
@@ -87,14 +90,24 @@ def _main() -> int:
             from job_application_agent.approved_executor import prepare_offline
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
             return 0 if prepare_offline(client, args.url, args.model, args.resume,
-                                        args.answers, args.resume_cache, online_paths=args.allow_post_path) else 1
+                                        args.answers, args.resume_cache, online_paths=args.allow_post_path,
+                                        embedding_model=args.embedding_model) else 1
         if args.command == "applicant-evidence":
+            if (args.query is None) != (args.embedding_model is None):
+                parser.error("Semantic search requires both --query and --embedding-model.")
             from job_application_agent.applicant_tools import cached_resume_candidates, load_answers
             with span("resume_read"):
                 candidates = cached_resume_candidates(args.resume, args.resume_cache)
             with span("answer_load"):
                 answers = load_answers(args.answers)
-            print(json.dumps({"resume_candidates": candidates, "configured_answers": answers}, indent=2))
+            if args.query is not None:
+                from job_application_agent.evidence_tools import EvidenceTools
+                from job_application_agent.semantic_evidence import LocalSentenceEncoder
+                tools = EvidenceTools(candidates, answers, encode=LocalSentenceEncoder(args.embedding_model))
+                output = tools.call("search_semantic_evidence", {"query": args.query})
+            else:
+                output = {"resume_candidates": candidates, "configured_answers": answers}
+            print(json.dumps(output, indent=2))
             return 0
         if args.command in {"cleanup", "session-status", "session-turns"}:
             if not args.session_id:

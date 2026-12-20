@@ -14,6 +14,7 @@ Use OpenAI's Agents API for planning. Private planning registers native function
 flowchart TD
     A[Local Playwright discovery] --> B[Local evidence mapping]
     B --> H[Optional human resolution]
+    S[Opt-in local semantic evidence] -->|Candidate suggestions only| H
     H --> M[OpenAI Agents API: single managed session]
     M -->|Native function request| T[Local inspect_mapping handler]
     T -->|Opaque tool result| M
@@ -30,10 +31,11 @@ flowchart TD
 | Native function event transport | `managed.py` / `_run_turn()` |
 | Tool schema and safe mapping observations | `managed_tools.py` |
 | Private resume and answer evidence | Local Python / `evidence_tools.py` |
+| Optional semantic retrieval | Local SentenceTransformer / `semantic_evidence.py` (human review only) |
 | Plan validation | `discovered_planning.py` |
 | Human approval and browser execution | Local Python / Playwright |
 
-The managed session receives opaque field IDs, required flags and canonical action references, never raw applicant values or authenticated DOM labels. The only native function currently registered is `inspect_mapping`; raw resume search stays local. Function results return to the same session via `agent.session.input.tool_result`. A 16-call limit and duplicate-call guard bound local dispatch. The custom JSON reasoning loop has been removed; the remaining event loop is transport, not model orchestration. Native API event compatibility still needs live verification.
+The managed session receives opaque field IDs, required flags and canonical action references, never raw applicant values or authenticated DOM labels. The only native function currently registered is `inspect_mapping`; raw resume and semantic answer-candidate searches stay local. Function results return to the same session via `agent.session.input.tool_result`. A 16-call limit and duplicate-call guard bound local dispatch. The custom JSON reasoning loop has been removed; the remaining event loop is transport, not model orchestration. Native API event compatibility still needs live verification.
 
 The CLI provides these workflow commands:
 
@@ -337,11 +339,10 @@ Build an answer bank for recurring questions, such as:
 
 ### Answer reuse workflow
 
-1. Normalize the new question and search the approved answer bank (exact matching first, semantic similarity later).
-2. If a strong answer exists, reuse or adapt it within the question's constraints.
-3. Otherwise, draft a response grounded in the resume and known profile.
-4. Require user approval for any new or materially changed response.
-5. Save approved question/answer pairs for future applications.
+1. Normalize the new question and resolve exact or curated-alias matches conservatively.
+2. For unresolved questions, optionally retrieve similar configured questions and resume lines on-device as suggestions for the human.
+3. Require explicit human entry for a new or materially changed answer; related questions are not equivalent, regardless of similarity.
+4. Review the plan before offline execution. Only eligible newly confirmed answers can be saved after offline review with explicit opt-in.
 
 Never infer legal work authorization, sponsorship, demographic disclosures, or start dates from a resume. Leave ambiguous or sensitive questions unanswered until the user reviews them.
 
@@ -458,7 +459,7 @@ job-application-agent/
 - [ ] Store approved answers and application history in SQLite.
 - [ ] Detect duplicate applications.
 - [ ] Reuse known ATS-field mappings.
-- [ ] Add semantic retrieval for similar questions.
+- [x] Add opt-in local semantic retrieval for similar questions (human-review suggestions only; quality evaluation pending).
 - [ ] Track job URL, company, role, submission status, and confirmation.
 
 **Exit criterion:** Repeated questions and fields require less manual input across applications.
@@ -587,14 +588,14 @@ Default prepare-offline remains offline. To opt into manual online takeover afte
 
 Manual online takeover now prints local aggregate network diagnostics by HTTP method, outcome, authorized POST flag and status class. No URL, path, query, header, request/response body or applicant value is retained in the report. A successful HTTP response does not establish server-side resume acceptance; upload_verified remains false. Endpoint identification and ATS-specific verification remain pending. Run make ci.
 
-Private planning now uses a local curated question-equivalence resolver for relocation, work arrangement and referral source. It returns answer provenance (source question and exact/curated_alias match), rejects conflicting/null entries, and does not fuzzy-match sensitive questions. Checkbox matching remains exact. No LLM/embedding inference is used for question matching. Run make ci.
+Private planning now uses a local curated question-equivalence resolver for relocation, work arrangement and referral source. It returns answer provenance (source question and exact/curated_alias match), rejects conflicting/null entries, and does not fuzzy-match sensitive questions. Checkbox matching remains exact. No LLM/embedding inference is used for automatic answer matching. Run make ci.
 
-Local applicant-evidence now includes bounded verbatim resume lines grouped under recognized experience, education, skills, projects, certifications and other headings. Cache schema v2 invalidates older caches and rejects identical resume/cache paths and detected PDF changes during extraction. Section lines are candidates for local review only, not parsed employment records or automatic answers. No model receives section text. Unrecognized layouts and scanned PDFs remain unsupported. Run make ci.
+Local applicant-evidence now includes bounded verbatim resume lines grouped under recognized experience, education, skills, projects, certifications and other headings. Cache schema v2 invalidates older caches and rejects identical resume/cache paths and detected PDF changes during extraction. Section lines are candidates for local review only, not parsed employment records or automatic answers. No managed model receives section text. Unrecognized layouts and scanned PDFs remain unsupported. Run make ci.
 
-Local EvidenceTools dispatcher exposes JSON-schema-described lookup_common_answer and search_resume read-only functions. Private planning invokes the answer tool; resume search returns up to ten verbatim section lines with section and zero-based line index, ranked by keyword overlap. Tool results contain private data and must stay local. These raw-evidence tools are not registered with the managed model; semantic retrieval remains pending. Run make ci.
+Local EvidenceTools dispatcher exposes JSON-schema-described lookup_common_answer and search_resume read-only functions. Private planning invokes the answer tool; resume search returns up to ten verbatim section lines with section and zero-based line index, ranked by keyword overlap. Tool results contain private data and must stay local. These raw-evidence tools are not registered with the managed model; an optional semantic search for human review is described below. Run make ci.
 
 
-Offline preparation now offers RESOLVE or CANCEL when required fields lack mappings. Session-local human answers for unique supported text, checkbox and single-select controls are collected before planning; blank skips, choice answers must exactly match enabled unique options. No answer-bank writes or private values sent to the model. Existing final approval and snapshot checks remain required. Radio groups, unsupported controls and full HTML constraint validation remain pending. Run make ci.
+Offline preparation now offers RESOLVE or CANCEL when required fields lack mappings. Session-local human answers for unique supported text, checkbox and single-select controls are collected before planning; blank skips, choice answers must exactly match enabled unique options. No answer-bank writes during resolution or private values sent to the managed model. Existing final approval and snapshot checks remain required. Radio groups, unsupported controls and full HTML constraint validation remain pending. Run make ci.
 
 Private planning now uses native Agents API function registration (inspect_mapping), environment type none, and same-session tool_result events instead of the four-turn JSON loop. Up to 16 distinct function calls per draft; final schema validation and local approval remain. The superseded custom planning loop and its tests have been removed. Raw evidence tools remain local. Mocked managed event-dispatch tests cover same-session results, duplicate requests, budget exhaustion, unsupported actions and incomplete streams. Live API validation remains pending. Reference: https://developers.openai.com/api/docs/guides/agents-api/tools/functions . Run make ci.
 
@@ -603,3 +604,36 @@ Managed function dispatch now emits opt-in `managed_function` telemetry spans ne
 ## Opt-in reusable applicant answers
 
 After successful offline execution and REVIEWED, prepare-offline offers SAVE for newly human-confirmed relocation and work-arrangement answers only. Enter skips. Existing equivalent answers are displayed before explicit replacement. The existing local answers JSON is atomically replaced with mode 0600, with checks for changes since loading; concurrent writers are not locked. All other answers remain session-local. No raw values go to the managed model or telemetry. The answer bank remains the existing string/null format; durable per-answer provenance is not yet implemented. Keep it under ignored data/ and review it before reuse. Run make ci.
+
+
+## Local semantic evidence retrieval
+
+`search_semantic_evidence` ranks verbatim resume section lines and configured answer-bank questions using an opt-in, CPU-based local SentenceTransformer. The index is built in memory once per tool instance; no vector database, remote embedding API, or on-disk embedding cache is used. Answer values are not embedded; null or conflicting answer-bank entries are excluded. Up to five hits per source are returned with original section/line index or source question and answer, cosine similarity, and `semantic_candidate` marker. The 0.5 similarity cutoff is a heuristic, not calibrated confidence, and related questions may have different correct answers. Keyword search and exact/curated-alias answer resolution remain unchanged.
+
+Install the optional dependencies with `.venv/bin/python -m pip install '.[semantic]'` after `make venv`. Provision a trusted, compatible SentenceTransformer model directory (with safetensors weights, e.g. a locally saved all-MiniLM-L6-v2 model) separately before processing any private data; the agent requests local files only and disables remote model code. This is not an OS-level sandbox; use only trusted model files and dependencies. The default install and CI do not download model weights or install the optional ML stack.
+
+For example, while online and **before loading private applicant data**, download and save the public model once:
+
+```sh
+.venv/bin/python -c 'from sentence_transformers import SentenceTransformer; SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", trust_remote_code=False, model_kwargs={"use_safetensors": True}).save("data/models/all-MiniLM-L6-v2")'
+```
+
+Search without a browser or managed agent:
+
+```sh
+.venv/bin/python -m job_application_agent applicant-evidence \
+  --resume data/resume.pdf --answers data/answers.json \
+  --embedding-model data/models/all-MiniLM-L6-v2 \
+  --query "Describe your experience with scalable infrastructure"
+```
+
+Pass both `--embedding-model` (an existing local directory, not a model ID) and `--query`; without either, `applicant-evidence` retains its existing inspection behavior. Search output may contain private data; do not pass private values in shell arguments or share terminal output.
+
+To show related evidence when resolving an unmet required field in the offline workflow:
+
+```sh
+make prepare-offline JOB_URL="https://your-ats.example/application" \
+  ARGS="--resume data/resume.pdf --answers data/answers.json --embedding-model data/models/all-MiniLM-L6-v2"
+```
+
+The existing `RESOLVE` prompt and explicit typed answer (blank skips) still apply. The agent does not automatically adopt a semantic match, including for sensitive or job-specific questions. The managed planner receives only existing opaque mapping observations, not raw retrieval results, vectors or queries; telemetry does not record them. All existing offline approval, validation and verification gates remain. Explicitly requested semantic retrieval fails rather than calling a remote service if the local model cannot be used. Unit tests use deterministic fake vectors and a mocked local model loader; real model retrieval quality and live workflow behavior require separate validation.
