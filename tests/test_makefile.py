@@ -17,6 +17,8 @@ class MakefileTests(unittest.TestCase):
     def test_browser_installation_precedes_browser_operations(self):
         for args, command in [
             (["tests-browser"], "-m unittest discover -s tests -p browser_integration.py"),
+            (["evaluate-browser"], "-m job_application_agent evaluate --check --execute"),
+            (["run", "ARGS=evaluate --execute"], "-m job_application_agent evaluate --execute"),
             (["demo-local"], "-m job_application_agent demo-local"),
             (["inspect-local"], "-m job_application_agent inspect-local"),
             (["draft-local"], "-m job_application_agent draft-local"),
@@ -37,7 +39,7 @@ class MakefileTests(unittest.TestCase):
                 self.assertEqual(output.count("-m playwright install"), 1)
 
     def test_non_browser_targets_do_not_install_chromium(self):
-        for args in [["all"], ["tests"], ["inspect"], ["draft"], ["demo"], ["run", "ARGS=--help"]]:
+        for args in [["all"], ["tests"], ["evaluate"], ["run", "ARGS=evaluate"], ["inspect"], ["draft"], ["demo"], ["run", "ARGS=--help"]]:
             with self.subTest(args=args):
                 self.assertNotIn("-m playwright install", self.dry_run(*args))
 
@@ -48,6 +50,8 @@ class MakefileTests(unittest.TestCase):
         self.assertEqual(output.count("-m playwright install --with-deps chromium"), 1)
         self.assertIn("-m unittest discover -s tests\n", output)
         self.assertIn("-m unittest discover -s tests -p browser_integration.py", output)
+        self.assertIn("-m job_application_agent evaluate --check", output)
+        self.assertIn("-m job_application_agent evaluate --check --execute", output)
         self.assertLess(output.index("-m venv"), output.index("-m pip install"))
         self.assertLess(output.index("-m pip install"), output.index("-m unittest discover"))
         self.assertLess(

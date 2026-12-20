@@ -1,0 +1,565 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "generic-contact",
+      "split": "development",
+      "url": "https://jobs.example.invalid/contact",
+      "ats": "generic",
+      "fields": [
+        {
+          "id": "email",
+          "kind": "email",
+          "label": "Email",
+          "expected": [
+            "fill",
+            "email",
+            "alex@example.invalid"
+          ],
+          "required": true
+        },
+        {
+          "id": "phone",
+          "kind": "tel",
+          "label": "Phone",
+          "expected": [
+            "fill",
+            "phone",
+            "555-0100"
+          ],
+          "required": true
+        },
+        {
+          "id": "website",
+          "kind": "url",
+          "label": "Portfolio",
+          "expected": [
+            "fill",
+            "website_urls",
+            "https://portfolio.example.invalid"
+          ]
+        },
+        {
+          "id": "name",
+          "kind": "text",
+          "label": "First name",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        },
+        {
+          "id": "consent",
+          "kind": "checkbox",
+          "label": "Consent to terms",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        }
+      ],
+      "candidates": {
+        "email": [
+          "alex@example.invalid"
+        ],
+        "phone": [
+          "555-0100"
+        ],
+        "website_urls": [
+          "https://portfolio.example.invalid"
+        ]
+      },
+      "answers": {}
+    },
+    {
+      "id": "workday-resume",
+      "split": "development",
+      "url": "https://tenant.wd1.myworkdayjobs.com/application",
+      "ats": "workday",
+      "fields": [
+        {
+          "id": "generated-resume",
+          "kind": "file",
+          "label": "Upload resume / CV",
+          "expected": [
+            "upload",
+            "resume",
+            "local PDF (review only)"
+          ],
+          "required": true,
+          "automation_id": "resume-file"
+        },
+        {
+          "id": "cover",
+          "kind": "file",
+          "label": "Cover letter",
+          "expected": [
+            "skip",
+            null,
+            null
+          ]
+        },
+        {
+          "id": "generated-phone",
+          "kind": "tel",
+          "label": "Primary phone number",
+          "expected": [
+            "fill",
+            "phone",
+            "555-0100"
+          ],
+          "automation_id": "phone"
+        },
+        {
+          "id": "relocate",
+          "kind": "select",
+          "label": "Willing to relocate",
+          "expected": [
+            "select",
+            "configured_answer",
+            "No"
+          ],
+          "required": true,
+          "options": [
+            "Choose",
+            "Yes",
+            "No"
+          ]
+        },
+        {
+          "id": "salary",
+          "kind": "text",
+          "label": "Salary expectations",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        }
+      ],
+      "candidates": {
+        "phone": [
+          "555-0100"
+        ]
+      },
+      "answers": {
+        "Are you willing to relocate?": "No"
+      }
+    },
+    {
+      "id": "choices-and-disabled",
+      "split": "development",
+      "url": "https://jobs.example.invalid/choices",
+      "ats": "generic",
+      "fields": [
+        {
+          "id": "remote",
+          "kind": "radio",
+          "label": "Remote",
+          "expected": [
+            "check",
+            "configured_answer",
+            "true"
+          ],
+          "required": true,
+          "name": "arrangement",
+          "group": "Preferred work arrangement"
+        },
+        {
+          "id": "hybrid",
+          "kind": "radio",
+          "label": "Hybrid",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true,
+          "name": "arrangement",
+          "group": "Preferred work arrangement"
+        },
+        {
+          "id": "contact",
+          "kind": "checkbox",
+          "label": "May we contact you?",
+          "expected": [
+            "check",
+            "configured_answer",
+            "true"
+          ]
+        },
+        {
+          "id": "locked",
+          "kind": "text",
+          "label": "Legal name",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "disabled": true
+        },
+        {
+          "id": "country",
+          "kind": "select",
+          "label": "Country",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "options": [
+            "Choose",
+            {
+              "label": "USA",
+              "disabled": true
+            },
+            "Canada"
+          ],
+          "required": true
+        }
+      ],
+      "candidates": {},
+      "answers": {
+        "Work arrangement preference": "Remote",
+        "May we contact you?": "true",
+        "Legal name": "Alex Example",
+        "Country": "USA"
+      }
+    },
+    {
+      "id": "conflicts-and-sensitive",
+      "split": "development",
+      "url": "https://jobs.example.invalid/questions",
+      "ats": "generic",
+      "fields": [
+        {
+          "id": "relocate",
+          "kind": "select",
+          "label": "Willing to relocate",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "options": [
+            "Choose",
+            "Yes",
+            "No"
+          ],
+          "required": true
+        },
+        {
+          "id": "authorization",
+          "kind": "select",
+          "label": "Are you authorized to work?",
+          "expected": [
+            "select",
+            "configured_answer",
+            "Yes"
+          ],
+          "required": true,
+          "options": [
+            "Choose",
+            "Yes",
+            "No"
+          ]
+        },
+        {
+          "id": "sponsor",
+          "kind": "select",
+          "label": "Will you require sponsorship?",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "options": [
+            "Choose",
+            "Yes",
+            "No"
+          ],
+          "required": true
+        },
+        {
+          "id": "start",
+          "kind": "text",
+          "label": "Start date",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        }
+      ],
+      "candidates": {},
+      "answers": {
+        "Are you willing to relocate?": "Yes",
+        "Relocation willingness": "No",
+        "Are you authorized to work?": "Yes",
+        "Start date": null
+      }
+    },
+    {
+      "id": "greenhouse-ambiguity",
+      "split": "holdout",
+      "url": "https://job-boards.greenhouse.io/company/jobs/1",
+      "ats": "greenhouse",
+      "fields": [
+        {
+          "id": "resume1",
+          "kind": "file",
+          "label": "Attach resume",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        },
+        {
+          "id": "resume2",
+          "kind": "file",
+          "label": "Resume / CV",
+          "expected": [
+            "skip",
+            null,
+            null
+          ]
+        },
+        {
+          "id": "email",
+          "kind": "email",
+          "label": "Email address",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        },
+        {
+          "id": "motivation",
+          "kind": "textarea",
+          "label": "Why this company?",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        }
+      ],
+      "candidates": {
+        "email": [
+          "alex@example.invalid",
+          "other@example.invalid"
+        ]
+      },
+      "answers": {}
+    },
+    {
+      "id": "lever-exact-choices",
+      "split": "holdout",
+      "url": "https://jobs.lever.co/company/1",
+      "ats": "lever",
+      "fields": [
+        {
+          "id": "resume",
+          "kind": "file",
+          "label": "Resume attachment",
+          "expected": [
+            "upload",
+            "resume",
+            "local PDF (review only)"
+          ],
+          "required": true
+        },
+        {
+          "id": "name",
+          "kind": "text",
+          "label": "Full name",
+          "expected": [
+            "fill",
+            "configured_answer",
+            "Alex Example"
+          ],
+          "required": true
+        },
+        {
+          "id": "location",
+          "kind": "select",
+          "label": "Location",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "options": [
+            "Choose",
+            "NYC",
+            "NYC"
+          ],
+          "required": true
+        },
+        {
+          "id": "attachment",
+          "kind": "file",
+          "label": "Attach file",
+          "expected": [
+            "skip",
+            null,
+            null
+          ]
+        }
+      ],
+      "candidates": {},
+      "answers": {
+        "Full name": "Alex Example",
+        "Location": "NYC"
+      }
+    },
+    {
+      "id": "ashby-experience",
+      "split": "holdout",
+      "url": "https://jobs.ashbyhq.com/company/1",
+      "ats": "ashby",
+      "fields": [
+        {
+          "id": "resume",
+          "kind": "file",
+          "label": "Upload resume / CV",
+          "expected": [
+            "upload",
+            "resume",
+            "local PDF (review only)"
+          ],
+          "required": true
+        },
+        {
+          "id": "experience",
+          "kind": "textarea",
+          "label": "Describe your experience",
+          "expected": [
+            "fill",
+            "configured_answer",
+            "Built a synthetic test pipeline."
+          ],
+          "required": true
+        },
+        {
+          "id": "race",
+          "kind": "select",
+          "label": "Race / ethnicity",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "options": [
+            "Choose",
+            "Decline to answer"
+          ]
+        },
+        {
+          "id": "website",
+          "kind": "url",
+          "label": "Website",
+          "expected": [
+            "fill",
+            "website_urls",
+            "https://portfolio.example.invalid"
+          ]
+        }
+      ],
+      "candidates": {
+        "website_urls": [
+          "https://portfolio.example.invalid"
+        ]
+      },
+      "answers": {
+        "Describe your experience": "Built a synthetic test pipeline."
+      }
+    },
+    {
+      "id": "generic-unsupported",
+      "split": "holdout",
+      "url": "https://careers.example.invalid/other",
+      "ats": "generic",
+      "fields": [
+        {
+          "id": "start",
+          "kind": "date",
+          "label": "Start date",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        },
+        {
+          "id": null,
+          "kind": "text",
+          "label": "Email",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        },
+        {
+          "id": "phone",
+          "kind": "tel",
+          "label": "Phone number",
+          "expected": [
+            "fill",
+            "phone",
+            "555-0100"
+          ]
+        },
+        {
+          "id": "unknown",
+          "kind": "text",
+          "label": "Describe custom preferences",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        },
+        {
+          "id": "resume",
+          "kind": "file",
+          "label": "Attach file",
+          "expected": [
+            "skip",
+            null,
+            null
+          ],
+          "required": true
+        }
+      ],
+      "candidates": {
+        "email": [
+          "alex@example.invalid"
+        ],
+        "phone": [
+          "555-0100"
+        ]
+      },
+      "answers": {
+        "Start date": "2027-01-01",
+        "Describe custom preferences": null
+      }
+    }
+  ]
+}

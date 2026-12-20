@@ -15,3 +15,6 @@ semantic = ["sentence-transformers>=5,<6"]
 
 [tool.setuptools]
 packages = ["job_application_agent"]
+
+[tool.setuptools.package-data]
+job_application_agent = ["evaluation_cases.json"]

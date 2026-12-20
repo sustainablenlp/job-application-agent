@@ -110,3 +110,22 @@ class CommandLineTests(unittest.TestCase):
         ):
             self.assertEqual(main(), 0)
             self.assertEqual(prepare.call_args.kwargs["upload_receipt"], Path("receipt.json"))
+
+    def test_evaluate_does_not_create_managed_client_by_default(self):
+        with (
+            patch("sys.argv", ["agent", "evaluate", "--split", "holdout", "--check"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("builtins.print") as show,
+        ):
+            self.assertEqual(main(), 0)
+            client.assert_not_called()
+            self.assertIn('"gate_passed": true', show.call_args.args[0])
+
+    def test_evaluation_gate_failure_has_nonzero_exit(self):
+        with (
+            patch("sys.argv", ["agent", "evaluate", "--check"]),
+            patch("job_application_agent.evaluation.private_mappings", return_value={}),
+            patch("builtins.print") as show,
+        ):
+            self.assertEqual(main(), 1)
+            self.assertIn('"gate_passed": false', show.call_args.args[0])
