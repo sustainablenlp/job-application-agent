@@ -73,3 +73,13 @@
 ## CI trigger and concurrency policy
 
 - User confirmed authenticated Workday discovery works on the laptop. CI had successful and cancelled runs on earlier main commits, but cancellation logs were unavailable. Limit triggers to pull requests and main pushes, cancel stale PR checks, and isolate every main run in its own concurrency group. Keep the existing `make ci BROWSER_INSTALL_ARGS=--with-deps` entry point and document the trigger policy.
+
+## Local applicant evidence and telemetry
+
+Run `make resolve-requirements`, then `mkdir -p data` and copy `fixtures/common_answers.json` to `data/answers.json`. Review every example answer, replace it with your own answer or null, and keep your PDF in the ignored data directory. Run:
+
+```sh
+JOB_AGENT_TELEMETRY=1 .venv/bin/python -m job_application_agent applicant-evidence --resume data/resume.pdf --answers data/answers.json
+```
+
+This local-only command extracts PDF text and proposes email, phone and website candidates; it prints private evidence to stdout for review. It does not send resume text to GPT, fill real forms, or upload files. The answer fixture is synthetic; sensitive questions default to null. Exact normalized answer lookup is available as a local Python tool. Scanned PDFs need OCR outside this tool. Opt-in JSON telemetry on stderr records operation, random event ID, duration and exception outcome, not inputs or outputs. It covers CLI, local discovery/planning and evidence loading; it is not yet OpenTelemetry or LangSmith export. CLI exit codes are not reflected in the exception outcome. Connecting evidence to the approved planner and executor remains follow-up work.
