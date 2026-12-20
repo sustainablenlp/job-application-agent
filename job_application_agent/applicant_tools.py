@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 
 from pypdf import PdfReader
+from job_application_agent.resume_sections import section_candidates
 
 
 def read_resume(path: Path) -> str:
@@ -25,8 +26,10 @@ def resume_candidates(text: str) -> dict:
         "phone": r"(?<!\w)(?:\+1[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]\d{3}[ .-]\d{4}(?!\w)",
         "website_urls": r"https?://[^\s<>]+",
     }
-    return {key: list(dict.fromkeys(re.findall(pattern, text)))
-            for key, pattern in patterns.items()}
+    candidates = {key: list(dict.fromkeys(re.findall(pattern, text)))
+                  for key, pattern in patterns.items()}
+    candidates.update(section_candidates(text))
+    return candidates
 
 
 def load_answers(path: Path) -> dict:
@@ -54,11 +57,13 @@ def cached_resume_candidates(path: Path, cache: Path, ask=input) -> dict:
 
     if path.suffix.lower() != ".pdf" or path.stat().st_size > 10_000_000:
         raise ValueError("Expected a PDF no larger than 10 MB")
+    if path.resolve() == cache.resolve():
+        raise ValueError("Resume and cache must be different files")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     if cache.exists():
         try:
             saved = json.loads(cache.read_text())
-            if saved["sha256"] == digest and saved["schema_version"] == 1:
+            if saved["sha256"] == digest and saved["schema_version"] == 2:
                 candidates = saved["candidates"]
                 if isinstance(candidates, dict) and all(
                     isinstance(v, list) and all(isinstance(x, str) for x in v)
@@ -69,11 +74,13 @@ def cached_resume_candidates(path: Path, cache: Path, ask=input) -> dict:
         except (ValueError, KeyError, TypeError):
             pass
     candidates = resume_candidates(read_resume(path))
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise ValueError("Resume changed during extraction")
     cache.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=cache.parent)
     try:
         with os.fdopen(fd, "w") as handle:
-            json.dump({"schema_version": 1, "sha256": digest, "candidates": candidates}, handle)
+            json.dump({"schema_version": 2, "sha256": digest, "candidates": candidates}, handle)
         os.replace(temp, cache)
     finally:
         if os.path.exists(temp):
