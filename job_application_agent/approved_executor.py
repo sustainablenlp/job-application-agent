@@ -37,7 +37,12 @@ def execute_offline(page, schema, plan, permitted, pdf):
             matches = [o for o in field.options if o.label == action.value]
             if field.kind != "select" or field.options_truncated or len(matches) != 1 or matches[0].disabled:
                 raise ManagedError("Unsupported or ambiguous select option.")
-        if action.action not in {"fill", "upload", "select"}:
+        if action.action == "check":
+            if field.kind not in {"radio", "checkbox"} or action.value not in {"true", "false"}:
+                raise ManagedError("Unsupported choice action.")
+            if field.kind == "radio" and action.value != "true":
+                raise ManagedError("Cannot clear a radio option.")
+        if action.action not in {"fill", "upload", "select", "check"}:
             raise ManagedError("Unsupported action.")
         expected.append((field, action))
 
@@ -63,6 +68,10 @@ def execute_offline(page, schema, plan, permitted, pdf):
             loc.fill(action.value, timeout=3000)
         elif action.action == "select":
             loc.select_option(label=action.value, timeout=3000)
+        elif action.action == "check":
+            if not loc.evaluate("(el) => el.tagName === 'INPUT' && ['radio', 'checkbox'].includes(el.type)"):
+                raise ManagedError("Custom choice widgets are unsupported.")
+            loc.set_checked(action.value == "true", timeout=3000)
         else:
             loc.set_input_files({"name": "resume.pdf", "mimeType": "application/pdf",
                                  "buffer": pdf}, timeout=3000)
@@ -75,6 +84,9 @@ def execute_offline(page, schema, plan, permitted, pdf):
         elif action.action == "select":
             if loc.evaluate("(el) => el.selectedOptions.length === 1 ? el.selectedOptions[0].label.replace(/\\s+/g, ' ').trim().slice(0, 200) : null") != action.value:
                 raise ManagedError("Select verification failed.")
+        elif action.action == "check":
+            if loc.is_checked(timeout=3000) != (action.value == "true"):
+                raise ManagedError("Choice verification failed.")
         elif not loc.evaluate("(el) => el.files.length === 1 && el.files[0].name === 'resume.pdf' && el.files[0].size === " + str(len(pdf))):
             raise ManagedError("Resume selection verification failed.")
     return len(expected)
