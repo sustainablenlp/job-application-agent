@@ -24,7 +24,7 @@ export JOB_URL SESSION_ID OPENAI_AGENT_MODEL
 
 # Match the dedicated target's prerequisites for generic CLI dispatch.
 RUN_DEPENDENCY := resolve-requirements
-ifneq ($(filter demo-local inspect-local draft-local,$(firstword $(ARGS))),)
+ifneq ($(filter demo-local inspect-local draft-local prepare-offline,$(firstword $(ARGS))),)
 RUN_DEPENDENCY := install-browser
 endif
 ifneq ($(filter session-status session-turns cleanup,$(firstword $(ARGS))),)
@@ -88,4 +88,4 @@ release: venv
 
 .PHONY: prepare-offline
 prepare-offline: install-browser
-	$(VENV_PYTHON) -m job_application_agent prepare-offline "$(JOB_URL)" $(ARGS)
+	$(VENV_PYTHON) -m job_application_agent prepare-offline $(ARGS)
