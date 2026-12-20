@@ -128,6 +128,12 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
             if schema.blockers or not schema.fields:
                 raise ManagedError("Incomplete discovery; no actions performed.")
             permitted = private_mappings(schema, candidates, configured)
+            if any(f.required and f.id not in permitted for f in schema.fields):
+                if _manual_decision("Resolve missing required answers locally? RESOLVE or CANCEL: ", "RESOLVE", ask, show):
+                    from job_application_agent.human_evidence import resolve_required
+                    permitted = resolve_required(schema, permitted, ask=ask, show=show)
+                else:
+                    return False
             with span("planning"):
                 plan = draft_discovered_plan(client, schema, model, permitted=permitted, show=show)
             show(plan.as_json())
