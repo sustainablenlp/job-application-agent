@@ -1,8 +1,93 @@
 # job-application-agent
 
-A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI displays help.
+A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI includes a managed-browser proof of concept.
 
-> **Status:** Planning / proposed architecture. Features described below are not yet implemented.
+> **Status:** Managed OpenAI Agents API browser spike. The original custom-harness architecture below remains a fallback proposal, not an implemented system.
+
+## Managed-first experiment (current priority)
+
+Start with OpenAI's hosted Agents API and computer-use browser, rather than deploying our own Python worker or implementing an agent loop. GitHub remains the source of truth; a local CLI starts and observes remote sessions. The managed runtime handles agent execution and browser provisioning.
+
+The first spike has three workflow commands:
+
+- **Inspect:** open a public application URL, enumerate fields and propose mappings without entering real personal information.
+- **Draft:** create a complete typed fixture action plan in a separate OpenAI-hosted sandbox with outbound network disabled and no browser tools. The plan contains ordered field operations, all website URLs, the resume upload and explicit skips. No external browser action is possible from this planning session.
+- **Demo:** run the sandbox-first workflow with two iterative human review gates. Review #1 shows the exact action plan and requires explicit `APPROVE` before opening a fresh browser on the user-controlled inert fixture. Review #2 shows the browser report and requires `REVIEWED` to rehearse final review. At either gate, `REVISE` collects specific feedback and returns it to an isolated sandbox to draft a correction. `CANCEL` ends the workflow. The fixture has no submission mechanism.
+
+```mermaid
+flowchart TD
+    A[Fixture field schema and synthetic profile] --> B[Network-disabled sandbox: draft plan]
+    B --> C[Validate every action and value]
+    C --> D{Human approves exact plan?}
+    D -->|Revise| R1[Collect draft feedback]
+    R1 --> B
+    D -->|Cancel| X[Stop]
+    D -->|Approve| E[Separate hosted browser session]
+    E --> F[Report filled fields and blockers]
+    F --> G{Human approves result?}
+    G -->|Revise| R2[Collect result feedback and prior browser report]
+    R2 --> B
+    G -->|Cancel| X
+    G -->|Reviewed| I[Manual handoff only; no submission]
+```
+
+The website profile field is an ordered list, `website_urls`, and the inert fixture has repeatable website inputs with an Add another website control. The draft's `fill_list` operation explicitly covers the required additional input controls and each URL in order. The synthetic data includes two entries to exercise this path.
+
+### Iterative human review
+
+1. The sandbox produces a validated draft. The operator chooses **APPROVE**, **REVISE**, or **CANCEL**. Rejecting the draft prompts for feedback, then starts a new network-disabled sandbox with the previous draft and accumulated feedback. No browser session is started until the latest valid draft is approved.
+2. The separate hosted browser executes the approved fixture plan and reports results. The operator chooses **REVIEWED**, **REVISE**, or **CANCEL**. Rejecting the result collects feedback and returns the prior report and plan to the network-disabled sandbox. The revision goes through review #1 again before a fresh fixture browser execution; review #2 repeats on the new result. Never automatically continue into browser actions from a rejected review.
+3. Both loops continue until the operator approves or explicitly cancels (API failures and invalid plans fail closed). Blank feedback prompts again. Feedback histories remain local to the active demo invocation and are supplied to the sandbox on revision. Do not include real applicant data, credentials, or sensitive information in fixture feedback.
+
+The sandbox may revise execution order, skip optional fixture fields, select or reorder a subset of the configured website URLs, or rewrite the synthetic experience answer. Required identity values and sensitive fields remain fixed; new fields, click/submit operations and unconfigured URLs are rejected. The operator reviews the entire revised plan. If an execution problem requires the same plan to be retried, it still requires a new approval. Each execution attempt uses a fresh inert fixture session, not an uncontrolled replay on a production site.
+
+For the future production workflow, use the same sandbox **plan → validate → review #1 (feedback loop) → execute → validate → review #2 (feedback loop) → submit** boundaries. The executor must enforce the approved actions and stop/replan on any deviation; a final positive approval must be distinct from preparation approval. A website's autosave/navigation can have effects even if no Submit button is clicked, so the generic managed browser is not yet suitable for real data entry without action-level restrictions.
+
+None of these commands offers any submission or follow-up task API. The sandbox draft is fixture-specific; public-form inspection remains separate. Origin access requires an explicit interactive approval; authentication is cancelled, network access is restricted to the target hostname, and the demo creates separate planning and execution sessions. Browser actions on the allowed origin are still model-controlled: the no-write/stop rules are prompt-level constraints, not a guaranteed per-action enforcement mechanism. Do not test on production forms with real applicant data before adding stronger execution controls.
+
+### Run locally (Make convention)
+
+Use an OpenAI Platform API key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions and a project with access to the Agents API beta. Export it in your terminal (do not commit it). The default model is `gpt-6-astra`; set `OPENAI_AGENT_MODEL` to another supported managed-agent model if needed.
+
+```sh
+make tests
+make run
+export OPENAI_API_KEY="your-key"
+make inspect JOB_URL="https://jobs.example.com/apply"
+```
+
+The example URL is a placeholder: replace it with an authorized public form. To save the last available screenshot, create a local ignored `outputs/` directory and pass `ARGS='--screenshot outputs/review.jpg'` to either `make inspect` or `make demo`. Images are private and not overwritten. Successive demo execution attempts use distinct names (for example, `outputs/review-attempt-2.jpg`). The CLI displays the session ID, browser activity status and report; it deletes sessions after terminal outcomes. In case of interruption, it attempts cancellation without automatically repeating the task. After confirming that the turn is finished or cancelled, use `make cleanup SESSION_ID=sess_...`. Sessions also have a 30-minute inactivity retention setting.
+
+To examine the fixture locally, run `make serve-fixture` and open `http://127.0.0.1:8000/application.html`. To test with the **hosted** browser, publish only `fixtures/application.html` on an HTTPS test host you control (the remote browser cannot reach localhost), then run:
+
+```sh
+make draft JOB_URL="https://your-test-host.example/application.html"
+make demo JOB_URL="https://your-test-host.example/application.html"
+```
+
+`make draft` only prints a proposed fixture plan; the demo always generates a fresh plan. In the demo, type TEST to confirm the inert test site, then use the two review prompts:
+
+| Gate | Approve | Request changes | Stop |
+| --- | --- | --- | --- |
+| Draft (review #1) | `APPROVE` | `REVISE` (or `REJECT` / `NO`), then enter feedback | `CANCEL` |
+| Browser result (review #2) | `REVIEWED` | `REVISE` (or `REJECT` / `NO`), then enter feedback | `CANCEL` |
+
+For example, at review #1 enter `REVISE` and "Omit the second website", then review the new draft. At review #2 enter `REVISE` and "Retry resume selection and verify it"; the agent replans in the sandbox, asks for approval #1 again, then executes the newly approved fixture plan and asks for final review again. Each new execution session separately prompts for browser origin access. `REVIEWED` acknowledges the final result but does not submit anything. The task uses synthetic profile data and an inline test resume; it leaves sensitive questions unanswered. File selection from the hosted workspace and browser screenshots must be verified live (the browser may not support file selection); do not assume a reported result means a form was filled.
+
+### Exit criteria before using real applicant data
+
+- [ ] Run the managed spike against the inert fixture and verify actual field accuracy and resume selection.
+- [ ] Validate latency, model/hosting cost, and behavior on representative authorized ATS forms.
+- [ ] Validate auth handoff and dynamic forms. Enforce the reviewed action plan inside the production executor and add a separately approved final submission capability. Human review gates are implemented for the fixture only.
+- [ ] Decide whether to keep the hosted browser, use restricted Playwright tools via MCP, or fall back to a self-hosted Pydantic AI harness.
+
+LangSmith remains an optional observability/evaluation backend. Instrument application-side operations with OpenTelemetry later, but managed runtime internals may not be exportable. Do not forward raw application data, screenshots or session events to telemetry.
+
+References: [Agents API overview](https://developers.openai.com/api/docs/guides/agents-api/overview), [hosted browser](https://developers.openai.com/api/docs/guides/agents-api/tools/computer-use), [sessions](https://developers.openai.com/api/docs/guides/agents-api/sessions), [files](https://developers.openai.com/api/docs/guides/agents-api/environments/files).
+
+---
+
+## Original fallback plan: custom harness
 
 ## Project goals
 
@@ -27,10 +112,17 @@ flowchart TD
     B --> C[Extract form fields via Playwright]
     C --> D[LLM semantic mapping and answer drafting]
     D --> E[Validated ApplicationPlan]
-    E --> F[Playwright executor]
+    E --> P1{Human approves draft?}
+    P1 -->|Approved| F[Playwright executor]
+    P1 -->|Revise| R1[Collect draft feedback]
+    R1 --> D
+    P1 -->|Cancel| X[Stop]
     F --> G[Validate completed form]
     G -->|Missing fields or errors| C
     G -->|Complete| H[Human review and approval]
+    H -->|Revise| R2[Collect result feedback and current state]
+    R2 --> D
+    H -->|Cancel| X
     H -->|Approved| I[Submit application]
     I --> J[(Application history / confirmation)]
 ```
@@ -46,7 +138,7 @@ The LLM should select *what* to fill and with *which* approved information. Play
 | Workflow orchestration | Native Python initially | Manage the application lifecycle |
 | Data validation | Pydantic | Typed profile, form fields, and action plans |
 | Persistence | SQLite | Approved answers, history, reusable mappings |
-| Observability | Pydantic Logfire | Trace decisions, failures, and latency |
+| Observability | LangSmith (via OpenTelemetry) | Trace decisions, failures, and latency; evaluate on sanitized data |
 | LLM provider | OpenAI or Anthropic | Semantic mapping and tailored answers |
 | Tool interface (optional) | MCP | Expose browser/application capabilities to other agents |
 
@@ -76,7 +168,7 @@ Different sites request the same data using different labels.
 | First Name / Given Name | `first_name` |
 | Email / Email Address | `email` |
 | LinkedIn Profile / LinkedIn URL | `linkedin_url` |
-| Professional Website / Portfolio | `website_url` |
+| Professional Website / Portfolio | `website_urls` (list) |
 | Current Employer | `current_employer` |
 | Will you require sponsorship? | `requires_sponsorship` (human review) |
 
@@ -112,8 +204,9 @@ Execution pipeline:
 3. Match fields to canonical profile data or previously approved answers.
 4. Ask an LLM to interpret any unmatched fields and produce an `ApplicationPlan`.
 5. Validate actions against actual elements and allowed options; flag uncertainty.
-6. Execute with Playwright, re-inspect dynamic pages, and verify results.
-7. Stop at the final submission screen for human approval.
+6. Display the draft and require explicit approval before browser form entry. If rejected, collect human feedback and return to sandbox drafting until approved or cancelled.
+7. Execute only approved actions with Playwright, re-inspect dynamic pages, and stop for reapproval if the plan changes.
+8. Stop at the final submission screen for separate human approval. If rejected, collect feedback and current form state in the sandbox, draft corrections, obtain fresh plan approval, execute only approved corrections, and repeat final review.
 
 Treat webpage text as untrusted data, not instructions to the agent. Never let it override submission or privacy safeguards.
 
@@ -129,7 +222,7 @@ profile:
   phone: ""
   linkedin_url: ""
   github_url: ""
-  website_url: ""
+  website_urls: []
   resume_path: "./data/resume.pdf"
 
 preferences:
@@ -207,9 +300,12 @@ A native Python state machine is sufficient for the initial single-application M
 Proposed state progression:
 
 ```text
-Open URL -> Detect ATS -> Extract fields -> Generate plan
-         -> Fill form -> Validate -> [Retry if needed]
-         -> Human approval -> Submit -> Record result
+Open URL -> Detect ATS -> Extract fields -> Sandbox draft
+         -> Review #1 [revise + feedback -> sandbox draft]
+         -> Approved execution -> Validate
+         -> Review #2 [revise + feedback -> sandbox draft -> review #1]
+         -> Final approval -> Submit -> Record result
+         [Either review can cancel]
 ```
 
 Pydantic AI can provide the reasoning inside individual steps while the graph handles execution and persistence.
@@ -287,7 +383,7 @@ job-application-agent/
 - [ ] Evaluate LangGraph or Pydantic Graph for resumable workflows.
 - [ ] Add checkpointing, controlled retries, and recovery.
 - [ ] Support optional application queues.
-- [ ] Instrument traces with Logfire while redacting applicant information.
+- [ ] Instrument application-side traces with OpenTelemetry and LangSmith while redacting applicant information.
 - [ ] Add performance and reliability dashboards.
 
 **Exit criterion:** Interrupted or failed applications can be safely resumed without unintended duplicate submissions.
@@ -338,7 +434,7 @@ Start with explicit acceptance tests on representative Greenhouse pages, then ex
 
 ## Recommendation
 
-**Build the smallest reliable version first:** local Python + Playwright + Pydantic AI + SQLite, with one application at a time and approval before submission. Add LangGraph, MCP, remote browsers, or DSPy only when the corresponding need emerges.
+**Managed-first:** validate the hosted browser spike before building a custom harness. If it does not meet reliability or approval requirements, start with local Python + Playwright + Pydantic AI + SQLite. Add LangGraph, MCP, or DSPy only when the corresponding need emerges.
 
 ## Local development
 
@@ -349,7 +445,12 @@ Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To
 | `make venv` | Creates the local `.venv/` if needed. Git ignores this directory. |
 | `make resolve-requirements` | Creates the environment if needed and installs from `requirements.txt`. |
 | `make tests` or `make` | Sets up the environment and runs the test suite. |
-| `make run` | Sets up the environment and launches `python -m job_application_agent`. |
+| `make run` | Sets up the environment and launches the CLI. Use `ARGS='--help'` or other CLI arguments. |
+| `make inspect JOB_URL=...` | Start an inspection-only managed browser session. |
+| `make draft JOB_URL=...` | Generate a fixture plan in a network-disabled sandbox without opening a browser. |
+| `make demo JOB_URL=...` | Run both iterative feedback and approval loops around an inert synthetic-data fixture. |
+| `make cleanup SESSION_ID=...` | Delete a finished or cancelled managed session. |
+| `make serve-fixture` | Serve the inert fixture on localhost for manual review. |
 
 Set `VENV` to use a different environment directory. Use a fresh directory when switching interpreters.
 

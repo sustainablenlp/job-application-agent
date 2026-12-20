@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Job agent test fixture</title></head>
+<body>
+  <h1>JOB AGENT TEST FIXTURE</h1>
+  <p>Inert browser automation test. No data is submitted or stored.</p>
+  <fieldset>
+    <legend>Applicant information</legend>
+    <p><label>First name <input required name="first_name"></label></p>
+    <p><label>Last name <input required name="last_name"></label></p>
+    <p><label>Email <input type="email" required name="email"></label></p>
+    <p><label>LinkedIn URL <input type="url" name="linkedin_url"></label></p>
+    <fieldset id="websites">
+      <legend>Websites and portfolios</legend>
+      <p><label>Website 1 <input type="url" name="website_urls[]"></label></p>
+      <button id="add-website" type="button">Add another website</button>
+    </fieldset>
+    <p><label>Resume <input type="file" name="resume" accept=".txt,.pdf"></label></p>
+    <p><label>Describe your experience <textarea name="experience"></textarea></label></p>
+    <p><label>Will you need visa sponsorship?
+      <select name="sponsorship" required>
+        <option value="">Please select</option><option>Yes</option><option>No</option>
+      </select>
+    </label></p>
+    <button type="button" disabled>Submit (disabled)</button>
+  </fieldset>
+  <script>
+    const websites = document.getElementById("websites");
+    const addWebsite = document.getElementById("add-website");
+    addWebsite.addEventListener("click", () => {
+      const number = websites.querySelectorAll('input[name="website_urls[]"]').length + 1;
+      const row = document.createElement("p");
+      const label = document.createElement("label");
+      label.textContent = "Website " + number + " ";
+      const input = document.createElement("input");
+      input.type = "url";
+      input.name = "website_urls[]";
+      label.append(input);
+      row.append(label);
+      websites.insertBefore(row, addWebsite);
+      input.focus();
+    });
+  </script>
+</body>
+</html>

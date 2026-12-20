@@ -15,3 +15,12 @@ class CommandLineTests(unittest.TestCase):
         )
 
         self.assertIn("usage: job-application-agent", result.stdout)
+
+    def test_demo_requires_confirmation_before_api(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-m", "job_application_agent", "demo",
+             "https://test.example.com/application.html"],
+            input="no\n", capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Demo cancelled", result.stdout)
