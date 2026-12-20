@@ -18,3 +18,13 @@ Authenticated Workday form discovery has been confirmed by the operator on the l
 ## Key decisions
 
 Use Python 3.12 and Make for all key operations. Keep GPT managed planning (default: `gpt-6-luna`, with model override supported) and run Playwright on the laptop, without a deployed application server. Local execution is deliberately limited to the bundled fixture; public-site discovery and planning never execute the plan; hosted computer-use remains a separate experimental option.
+
+## Local applicant evidence and telemetry
+
+Run `make resolve-requirements`, then `mkdir -p data` and copy `fixtures/common_answers.json` to `data/answers.json`. Review every example answer, replace it with your own answer or null, and keep your PDF in the ignored data directory. Run:
+
+```sh
+JOB_AGENT_TELEMETRY=1 .venv/bin/python -m job_application_agent applicant-evidence --resume data/resume.pdf --answers data/answers.json
+```
+
+This local-only command extracts PDF text and proposes email, phone and website candidates; it prints private evidence to stdout for review. It does not send resume text to GPT, fill real forms, or upload files. The answer fixture is synthetic; sensitive questions default to null. Exact normalized answer lookup is available as a local Python tool. Scanned PDFs need OCR outside this tool. Opt-in JSON telemetry on stderr records operation, random event ID, duration and exception outcome, not inputs or outputs. It covers CLI, local discovery/planning and evidence loading; it is not yet OpenTelemetry or LangSmith export. CLI exit codes are not reflected in the exception outcome. Connecting evidence to the approved planner and executor remains follow-up work.
