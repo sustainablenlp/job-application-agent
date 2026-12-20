@@ -56,7 +56,11 @@ DISCOVER_FIELDS = r"""() => {
     for (const el of elements) {
         const tag = el.localName;
         const role = el.getAttribute('role');
+        const controlled = el.getAttribute('aria-controls');
+        const list = controlled ? document.getElementById(controlled) : null;
         const kind = tag === 'button' && el.type === 'button' &&
+            list && list.getAttribute('role') === 'listbox' &&
+            list.getAttribute('aria-multiselectable') !== 'true' &&
             (role === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox') ? 'aria_listbox' :
             tag === 'select' ? (el.multiple ? 'select_multiple' : 'select') :
             tag === 'textarea' ? 'textarea' : tag === 'input' ? el.type :
@@ -64,9 +68,7 @@ DISCOVER_FIELDS = r"""() => {
         if (['hidden','password','submit','button','reset','image','search'].includes(kind)
             || el.autocomplete === 'one-time-code') continue;
         const group = clean(el.closest('fieldset')?.querySelector('legend')?.textContent);
-        const controlled = el.getAttribute('aria-controls');
-        const list = kind === 'aria_listbox' && controlled ? document.getElementById(controlled) : null;
-        const choices = list && list.getAttribute('role') === 'listbox' &&
+        const choices = kind === 'aria_listbox' && list && list.getAttribute('role') === 'listbox' &&
             list.getAttribute('aria-multiselectable') !== 'true' ?
             [...list.querySelectorAll('[role="option"]')] : [];
         const options = kind === 'aria_listbox' ? choices.slice(0,100).map(option => ({
