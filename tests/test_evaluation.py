@@ -21,6 +21,8 @@ class EvaluationTests(unittest.TestCase):
         report = run_evaluation()
         self.assertTrue(report["gate_passed"])
         self.assertEqual(report["metrics"]["correct_fields"], 36)
+        self.assertIsNone(report["prompt_variant"])
+        self.assertIsNone(report["prompt_sha256"])
         self.assertEqual(report["metrics"]["exact"], 8)
         self.assertEqual(report["metrics"]["unsafe_actions"], 0)
         self.assertEqual(report["metrics"]["discovery_checked_cases"], 0)
@@ -52,6 +54,8 @@ class EvaluationTests(unittest.TestCase):
             report = run_evaluation(split="development", client=client, model="mock-model")
         self.assertEqual(draft.call_count, 4)
         self.assertEqual(report["mode"], "managed_planner")
+        self.assertEqual(report["prompt_variant"], "baseline-v1")
+        self.assertEqual(len(report["prompt_sha256"]), 64)
         self.assertEqual(report["metrics"]["correct_fields"], 0)
         self.assertEqual(report["metrics"]["plan_rejected"], 4)
         self.assertEqual(report["metrics"]["unsafe_actions"], 0)
@@ -60,14 +64,14 @@ class EvaluationTests(unittest.TestCase):
 
     def test_managed_evaluation_invokes_real_planning_boundary_without_gold(self):
         client = Mock()
-        def fake_draft(client, schema, model, *, permitted, show):
+        def fake_draft(client, schema, model, *, permitted, show, prompt_variant):
             return local_policy_plan(schema, permitted)
         with patch("job_application_agent.evaluation.draft_discovered_plan", side_effect=fake_draft) as draft:
             report = run_evaluation(split="holdout", client=client, model="mock-model")
         self.assertEqual(draft.call_count, 4)
         self.assertTrue(report["gate_passed"])
         for call in draft.call_args_list:
-            self.assertEqual(set(call.kwargs), {"permitted", "show"})
+            self.assertEqual(set(call.kwargs), {"permitted", "show", "prompt_variant"})
             self.assertEqual(call.args[0], client)
 
     def test_stale_and_duplicate_plan_not_exact(self):

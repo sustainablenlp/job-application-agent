@@ -42,6 +42,7 @@ flowchart TD
 | Bounded page workflow and human navigation | `approved_executor.py` / `online_handoff.py` |
 | Optional server-reported upload receipt verification | Local `upload_receipt.py` during authorized manual online phase |
 | Synthetic evaluation, regression gates and A/B report comparison | Local `evaluation.py` (managed evaluation is opt-in) |
+| Controlled prompt experiments | `planner_prompts.py` / `prompt_experiment.py` (evaluation only; no automatic deployment) |
 
 The managed session receives opaque field IDs, required flags and canonical action references, never raw applicant values or authenticated DOM labels. The only native function currently registered is `inspect_mapping`; raw resume and semantic answer-candidate searches stay local. Function results return to the same session via `agent.session.input.tool_result`. A 16-call limit and duplicate-call guard bound local dispatch. The custom JSON reasoning loop has been removed; the remaining event loop is transport, not model orchestration. Native API event compatibility still needs live verification. The local multi-page workflow is deterministic application control flow, not a custom agent reasoning loop; each page uses a fresh Agents API session and snapshot-bound plan.
 
@@ -732,4 +733,70 @@ mkdir -p outputs
 
 Comparison requires the same report version, exact corpus hash, split, mode and browser-execution setting (managed model may differ). It rejects a decrease in correctness/coverage/exact/verified outcomes or an increase in unsafe/rejected/mismatched outcomes, including regressions on individual case IDs even if an aggregate improves. The baseline is an operator-provided record, not a trusted external evaluation attestation. Store reports under ignored `outputs/`; review changes to corpus/gold separately from candidate changes.
 
-This enables an evaluation-driven improvement workflow: establish a baseline, make a small reviewed prompt/policy/adapter change, compare on development, then run holdout once before promoting and keep CI green. Automated prompt optimization (DSPy/GEPA), failure capture from real applications, token/cost accounting, independent live benchmarks and autonomous code/policy changes are **not** implemented. The production managed harness and all approval boundaries are unchanged.
+This enables an evaluation-driven improvement workflow: establish a baseline, make a small reviewed prompt/policy/adapter change, compare on development, then run holdout once before promoting and keep CI green. The bounded prompt experiment below automates comparison and candidate selection, not prompt generation or deployment. DSPy/GEPA, failure capture from real applications, token/cost accounting, independent live benchmarks and autonomous code/policy changes are **not** implemented. The production managed harness and all approval boundaries are unchanged.
+
+
+## Controlled managed-planner prompt experiments
+
+The production private planner uses `baseline-v1` (the original instructions unchanged).
+Two reviewed candidate variations append decision aids to the same output and safety contract:
+`reference-first-v1` emphasizes copying the field-specific canonical reference or skipping,
+and `coverage-check-v1` emphasizes checking completeness and allowed action pairs before returning JSON.
+All use the same native Agents API environment, `inspect_mapping` function, reference-only input
+and local plan validator. No arbitrary model-generated or user-supplied prompt override is accepted.
+Production commands have no variant-selection flag.
+
+To evaluate an individual variant on a synthetic split, explicitly opt into managed usage:
+
+```sh
+.venv/bin/python -m job_application_agent evaluate --managed --split development \
+  --prompt-variant reference-first-v1
+```
+
+Managed evaluation reports identify the variant and SHA-256 of its full instruction string.
+Local-policy reports have null prompt identity. Existing version-1 reports remain comparable
+by dataset, mode, split and execution setting, including across models/prompts.
+
+To run the controlled experiment (requires API credentials and incurs API usage):
+
+```sh
+mkdir -p outputs
+.venv/bin/python -m job_application_agent experiment-prompts --managed \
+  --model gpt-6-luna --repeats 2 > outputs/prompt-experiment.json
+```
+
+Optionally repeat `--candidate` to select a subset of the reviewed candidates. A single
+model is held fixed within an experiment. The default is two repeats (range 1–3).
+With both candidates and two repeats, at most 40 fresh managed planning attempts are
+scheduled (24 development, plus 16 holdout only if there is a unique winner); the
+absolute maximum is 60 with three repeats. These are case-level attempts, not a
+token, tool-call or dollar limit. Failures count as rejected cases; there is no
+automatic retry or expansion of the experiment.
+
+1. Interleave the baseline and each candidate in each development round.
+2. A candidate must improve the exact number of correct fields **in every round**,
+   pass the existing aggregate and per-case non-regression comparison, make no unsafe
+   action or rejected proposal, and correctly abstain on all gold skip fields.
+3. Select the eligible candidate with the greatest total field gain; no winner if
+   tied or if no candidate improves over the baseline. Do not consult holdout to
+   break ties.
+4. Freeze the winner and compare only it and the baseline on holdout for the same
+   number of repeats. Require safety and non-regression in every round; a holdout
+   tie is acceptable but is not evidence of an improvement there. A failed holdout
+   comparison never triggers a search for the next candidate.
+5. Output all individual reports, comparisons, corpus/prompt hashes, model, planned
+   attempt counts and a decision. `candidate_for_review` is a recommendation only,
+   not a production change. `no_development_improvement`, `development_tie` and
+   `holdout_regression` retain the baseline. Exit zero means the experiment
+   completed, not that a candidate won.
+
+The runner uses only bundled synthetic cases, without Chromium, applicant files,
+real ATS access, gold actions in model inputs, or new private-data tools. No prompts,
+raw model responses or applicant values appear in the report. The small visible
+holdout and nondeterministic API outputs limit interpretation: these comparisons
+are engineering regression signals, not statistical proof or independently
+validated generalization. Do not repeatedly tune against the holdout. The deterministic
+local mapping baseline already matches the current corpus exactly, so no policy
+improvement or managed quality improvement is claimed by adding this experiment.
+No managed API experiment runs automatically in CI; mocked tests exercise the
+candidate decision rules and unchanged planning boundary.
