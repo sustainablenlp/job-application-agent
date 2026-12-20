@@ -84,3 +84,13 @@ class MakefileTests(unittest.TestCase):
                 self.assertEqual(output.count("-m pip install"), 1)
                 self.assertLess(output.index("-m venv"), output.index("-m pip install"))
                 self.assertLess(output.index("-m pip install"), output.index(command))
+
+
+    def test_optional_gepa_setup_stays_separate_and_browser_free(self):
+        for args in (["tests-gepa"], ["run", "ARGS=optimize-prompts --managed --reflection-model teacher"]):
+            with self.subTest(args=args):
+                output = self.dry_run(*args)
+                self.assertIn("'.[optimization]'", output)
+                self.assertNotIn("-m playwright install", output)
+                self.assertLess(output.index("'.[optimization]'"), output.rindex("-m "))
+        self.assertNotIn("'.[optimization]'", self.dry_run("ci"))

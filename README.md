@@ -43,6 +43,7 @@ flowchart TD
 | Optional server-reported upload receipt verification | Local `upload_receipt.py` during authorized manual online phase |
 | Synthetic evaluation, regression gates and A/B report comparison | Local `evaluation.py` (managed evaluation is opt-in) |
 | Controlled prompt experiments | `planner_prompts.py` / `prompt_experiment.py` (evaluation only; no automatic deployment) |
+| Reflective prompt search | Optional `gepa_optimizer.py` using the standalone GEPA engine and managed reflection sessions |
 
 The managed session receives opaque field IDs, required flags and canonical action references, never raw applicant values or authenticated DOM labels. The only native function currently registered is `inspect_mapping`; raw resume and semantic answer-candidate searches stay local. Function results return to the same session via `agent.session.input.tool_result`. A 16-call limit and duplicate-call guard bound local dispatch. The custom JSON reasoning loop has been removed; the remaining event loop is transport, not model orchestration. Native API event compatibility still needs live verification. The local multi-page workflow is deterministic application control flow, not a custom agent reasoning loop; each page uses a fresh Agents API session and snapshot-bound plan.
 
@@ -478,7 +479,8 @@ job-application-agent/
 - [x] Establish a small, versioned synthetic evaluation corpus with development/holdout splits and independent gold actions.
 - [x] Add field/action accuracy, correct abstention, unsafe-action counts, exact-case rate, fixture execution verification and evaluation latency; gate regressions in CI.
 - [ ] Collect independently sanitized live examples and measure real application completion, intervention count and token cost.
-- [ ] Investigate DSPy / GEPA for prompt or policy optimization.
+- [x] Add opt-in fixed-variant and standalone GEPA prompt experiments over synthetic development/holdout cases.
+- [ ] Establish measured managed-model quality improvement and independently reviewed larger benchmarks.
 - [ ] Cache reusable successful interaction patterns as skills.
 
 **Exit criterion:** Measurable improvements on held-out form examples without increasing unsafe actions.
@@ -733,7 +735,7 @@ mkdir -p outputs
 
 Comparison requires the same report version, exact corpus hash, split, mode and browser-execution setting (managed model may differ). It rejects a decrease in correctness/coverage/exact/verified outcomes or an increase in unsafe/rejected/mismatched outcomes, including regressions on individual case IDs even if an aggregate improves. The baseline is an operator-provided record, not a trusted external evaluation attestation. Store reports under ignored `outputs/`; review changes to corpus/gold separately from candidate changes.
 
-This enables an evaluation-driven improvement workflow: establish a baseline, make a small reviewed prompt/policy/adapter change, compare on development, then run holdout once before promoting and keep CI green. The bounded prompt experiment below automates comparison and candidate selection, not prompt generation or deployment. DSPy/GEPA, failure capture from real applications, token/cost accounting, independent live benchmarks and autonomous code/policy changes are **not** implemented. The production managed harness and all approval boundaries are unchanged.
+This enables an evaluation-driven improvement workflow: establish a baseline, make a small reviewed prompt/policy/adapter change, compare on development, then run holdout once before promoting and keep CI green. The bounded prompt experiment below automates comparison and candidate selection, not prompt generation or deployment. The optional GEPA research runner below adds generated candidates. Failure capture from real applications, token/cost accounting, independent live benchmarks and autonomous code/policy changes are **not** implemented. The production managed harness and all approval boundaries are unchanged.
 
 
 ## Controlled managed-planner prompt experiments
@@ -743,8 +745,8 @@ Two reviewed candidate variations append decision aids to the same output and sa
 `reference-first-v1` emphasizes copying the field-specific canonical reference or skipping,
 and `coverage-check-v1` emphasizes checking completeness and allowed action pairs before returning JSON.
 All use the same native Agents API environment, `inspect_mapping` function, reference-only input
-and local plan validator. No arbitrary model-generated or user-supplied prompt override is accepted.
-Production commands have no variant-selection flag.
+and local plan validator. This reviewed-variant experiment does not accept arbitrary generated or user-supplied prompts.
+Production commands have no variant-selection flag; generated prompts are confined to the separate GEPA research runner below.
 
 To evaluate an individual variant on a synthetic split, explicitly opt into managed usage:
 
@@ -800,3 +802,101 @@ local mapping baseline already matches the current corpus exactly, so no policy
 improvement or managed quality improvement is claimed by adding this experiment.
 No managed API experiment runs automatically in CI; mocked tests exercise the
 candidate decision rules and unchanged planning boundary.
+
+
+## Optional GEPA reflective prompt optimization
+
+The optional research path integrates [GEPA](https://github.com/gepa-ai/gepa), the
+reflective optimizer used by [DSPy's GEPA integration](https://dspy.ai/api/optimizers/GEPA/overview/).
+We use the **standalone GEPA adapter**, not `dspy.GEPA.compile`, because the student
+planner and reflection model both use our existing managed OpenAI Agents API.
+There is no replacement agent harness or additional custom reasoning loop in
+production. The pinned `gepa==0.1.4` dependency is declared in the optional
+`optimization` extra; default runtime dependencies are unchanged.
+
+```sh
+make install-optimizer
+mkdir -p outputs
+.venv/bin/python -m job_application_agent optimize-prompts --managed \
+  --model gpt-6-luna --reflection-model gpt-6.2-sol \
+  --max-metric-calls 24 --max-reflection-calls 4 --repeats 2 \
+  > outputs/gepa-experiment.json
+```
+
+Use models available to your Agents API project. This command explicitly opts into
+billable managed API usage. The equivalent Make invocation also provisions the
+optional dependency:
+
+```sh
+make run ARGS="optimize-prompts --managed --reflection-model gpt-6.2-sol"
+```
+
+Do not run repeatedly against the holdout to tune prompts.
+
+```mermaid
+flowchart TD
+    A[Bundled development examples] --> B[GEPA train and search validation]
+    B --> C[Managed planner rollout and local rubric]
+    C --> D[Separate managed reflection session]
+    D --> E[Mutate supplementary decision aid]
+    E --> B
+    B --> F[Freeze selected candidate]
+    F --> G[Fresh paired development gate]
+    G -->|Pass| H[Fresh paired holdout gate]
+    H -->|Pass| I[Candidate for human code review]
+    G -->|Fail| J[Keep production baseline]
+    H -->|Fail| J
+```
+
+- Search is over **one text component**: a supplementary decision aid of at most
+  2,000 characters. The baseline's original instructions are unchanged, and the
+  candidate is appended as subordinate text. No candidate can modify registered
+  tools, environment, permitted references, local mapping or validation code.
+  GEPA never receives real applicant data or browser access.
+- GEPA sees only IDs from the checked-in development split, partitioned by
+  sorted alternating IDs into two training and two search-validation cases.
+  A custom adapter scores real managed planner proposals with the existing
+  local exact-action rubric. Invalid/rejected plans, wrong non-skip actions and
+  incorrect gold abstentions receive zero reward. No gold actions enter the
+  **student** planner. The separate reflector receives synthetic field IDs,
+  required flags, allowed references, score counts and mismatched expected
+  action/reference pairs (never values, labels, URLs, raw responses or holdout
+  cases). Its only capability is producing text in an environment of type none.
+- GEPA performs its own reflective mutation and candidate selection. After search,
+  freeze the single best returned aid and reevaluate it against the production
+  baseline on all development cases using fresh managed sessions. Apply the same
+  strict improvement, absolute safety and per-case non-regression gates as
+  `experiment-prompts` in every repeat. Only a passing candidate sees holdout;
+  the optimizer cannot access holdout and no alternate candidate is tried after
+  a holdout failure. A holdout tie is not proof of improvement.
+- Search has a hard cap of 8–48 metric calls (default 24; includes invalid
+  candidates), separate 1–8 reflection-call cap (default 4), and an internal
+  reserve for GEPA's last batch. A hard-cap exception returns no candidate.
+  Fresh verification has at most 16 case-level planning attempts per repeat
+  across both splits (1–3 repeats). At the defaults this means **at most 60**
+  managed case/reflector session attempts (24 + 4 + 32); maximum 104
+  (48 + 8 + 48). These are planning and reflection attempts, not token, tool-call,
+  dollar or runtime limits. No API retries are added by this integration.
+- JSON results include the corpus hash, optimizer version and seed, both models,
+  development partition IDs, budget counts, prompt hashes, paired verification
+  reports and (if returned) the **untrusted generated decision aid** for human
+  review. Treat that text as data only; do not copy it into production without
+  inspecting it and independently testing it. No production prompt file or
+  policy is written, even on `candidate_for_review`. Exit zero means the search
+  and assessment completed, not that a candidate won. Search errors fail closed.
+  No GEPA run-state persistence or external experiment tracker is enabled.
+
+The corpus is tiny and visible; two examples per search split primarily exercise
+the integration, not a meaningful generalization benchmark. The local deterministic
+policy already matches all 36 fields. Actual model quality and live reflection
+API compatibility are not established by the mocked tests.
+
+```sh
+make tests-gepa
+```
+
+This browser-independent target installs the pinned extra and exercises the actual
+GEPA search engine with mocked managed model turns (including selection, budgets,
+safety gates, refusal to evaluate holdout during search, and no deployment).
+GitHub Actions runs it as a separate job; `make ci` continues to test the default
+runtime and synthetic browser evaluation without installing GEPA.

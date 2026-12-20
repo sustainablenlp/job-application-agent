@@ -154,3 +154,29 @@ class CommandLineTests(unittest.TestCase):
             experiment.assert_called_once_with(client=client.return_value, model="model",
                                                candidates=["reference-first-v1"], repeats=1)
             self.assertIn("candidate_for_review", show.call_args.args[0])
+
+    def test_gepa_search_requires_explicit_api_usage_and_reflection_model(self):
+        for args in (["agent", "optimize-prompts", "--reflection-model", "teacher"],
+                     ["agent", "optimize-prompts", "--managed"]):
+            with (
+                self.subTest(args=args), patch("sys.argv", args), patch("sys.stderr"),
+                patch("job_application_agent.__main__.AgentsClient") as client,
+            ):
+                with self.assertRaises(SystemExit):
+                    main()
+                client.assert_not_called()
+
+    def test_gepa_cli_dispatch(self):
+        with (
+            patch("sys.argv", ["agent", "optimize-prompts", "--managed", "--model", "student",
+                               "--reflection-model", "teacher", "--max-metric-calls", "12",
+                               "--max-reflection-calls", "2", "--repeats", "1"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("job_application_agent.gepa_optimizer.run_gepa_experiment",
+                  return_value={"decision": "candidate_for_review"}) as optimize,
+            patch("builtins.print") as show,
+        ):
+            self.assertEqual(main(), 0)
+            optimize.assert_called_once_with(client=client.return_value, model="student", reflection_model="teacher",
+                                             max_metric_calls=12, max_reflection_calls=2, repeats=1)
+            self.assertIn("candidate_for_review", show.call_args.args[0])
