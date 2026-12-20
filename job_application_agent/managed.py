@@ -672,12 +672,14 @@ def _run_turn(
                                 continue
                             if len(function_calls) >= 16:
                                 raise ManagedError("Managed function call budget exhausted.")
-                            result = function_handler(action["name"], action["arguments"])
-                            client.send(session_id, {
-                                "type": "agent.session.input.tool_result",
-                                "turn_id": identity[0], "call_id": identity[1],
-                                "success": True, "output": json.dumps(result),
-                            })
+                            from job_application_agent.telemetry import span
+                            with span("managed_function"):
+                                result = function_handler(action["name"], action["arguments"])
+                                client.send(session_id, {
+                                    "type": "agent.session.input.tool_result",
+                                    "turn_id": identity[0], "call_id": identity[1],
+                                    "success": True, "output": json.dumps(result),
+                                })
                             function_calls.add(identity)
                         continue
                     if host is None:
