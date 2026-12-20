@@ -6,13 +6,13 @@ Python 3.12 CLI with Make-based setup, unit tests, and GitHub Actions CI. The lo
 
 ## Active work
 
-Validate the Chromium discovery integration test and a live GPT planning + local fixture demo; inspect an authorized Workday form after human sign-in on the laptop. The local executor blocks page network requests, uses fixed selectors, and retains a visible browser for final review. Unit and browser integration testing use mock API responses. Browser-dependent Make targets automatically install Chromium. The aggregate `make ci` target runs both suites with shared setup; diagnostics and cleanup only require the virtual environment. Managed diagnostic targets expose session and turn records, and unsuccessful sessions are retained for investigation. A live GPT run still requires available OpenAI Platform usage/billing quota.
+Authenticated Workday form discovery has been confirmed by the operator on the laptop. Validate a live GPT planning + local fixture demo. The local executor blocks page network requests, uses fixed selectors, and retains a visible browser for final review. Unit and browser integration testing use mock API responses. Browser-dependent Make targets automatically install Chromium. The aggregate `make ci` target runs both suites with shared setup; GitHub CI runs on pull requests and main pushes, superseding stale PR runs but giving each main run a unique concurrency group; diagnostics and cleanup only require the virtual environment. Managed diagnostic targets expose session and turn records, and unsuccessful sessions are retained for investigation. A live GPT run still requires available OpenAI Platform usage/billing quota.
 
 ## Next steps
 
 - Validate the browser integration tests in GitHub CI and on the laptop.
 - Verify end-to-end GPT planning and both review gates with local Chromium.
-- Validate the authenticated handoff and read-only discovery on real Workday forms; next implement persistent applicant profile data and an explicitly approved real-site action executor before any submission capability.
+- Implement persistent applicant profile data and an explicitly approved real-site action executor before any submission capability; continue validating authenticated discovery on other ATS forms.
 - Add optional application-side OpenTelemetry / LangSmith tracing after workflow validation.
 
 ## Key decisions

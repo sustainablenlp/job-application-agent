@@ -522,4 +522,4 @@ Install GNU Make and Python 3.12 or newer. Make uses `python3.12` by default. To
 
 Set `VENV` to use a different environment directory. Use a fresh directory when switching interpreters.
 
-GitHub Actions runs `make ci BROWSER_INSTALL_ARGS=--with-deps` with Python 3.12 on branch pushes and pull requests.
+GitHub Actions runs `make ci BROWSER_INSTALL_ARGS=--with-deps` with Python 3.12 on pull requests and pushes to `main`. New commits supersede stale CI runs for the same pull request; each `main` run has its own concurrency group so newer pushes do not cancel it. Feature branch pushes without an open pull request do not trigger CI; use `make ci` locally before opening one.

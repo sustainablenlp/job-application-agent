@@ -69,3 +69,7 @@
 - User reported a Google SSO human-verification loop and pressed CONTINUE before sign-in returned to Workday. The origin guard correctly stopped. Added origin-only diagnostics before and after offline handoff and clearer instructions to cancel incomplete verification; no relaxation of origin or challenge controls.
 
 - Separated successful handoff status and origin observations into informational snapshot notices; actual access/navigation/incomplete discovery issues remain blockers. Null HTTP status is expected for a manually navigated snapshot.
+
+## CI trigger and concurrency policy
+
+- User confirmed authenticated Workday discovery works on the laptop. CI had successful and cancelled runs on earlier main commits, but cancellation logs were unavailable. Limit triggers to pull requests and main pushes, cancel stale PR checks, and isolate every main run in its own concurrency group. Keep the existing `make ci BROWSER_INSTALL_ARGS=--with-deps` entry point and document the trigger policy.
