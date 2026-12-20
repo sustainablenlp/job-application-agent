@@ -12,6 +12,19 @@ def private_mappings(schema, candidates, answers):
         if field.kind == "file" and label in KNOWN_LABELS["resume"]:
             result[field.id] = Mapping("upload", "resume", "local PDF (review only)")
             continue
+        if field.kind == "checkbox":
+            answer = lookup_answer(answers, field.label)
+            if field.label and answer in {"true", "false"} and field.locator.matches == 1:
+                result[field.id] = Mapping("check", "configured_answer", answer)
+            continue
+        if field.kind == "radio":
+            if field.group and field.name and field.label and field.locator.matches == 1:
+                answer = lookup_answer(answers, field.group)
+                group = [f for f in schema.fields if f.kind == "radio" and f.name == field.name]
+                if (answer == field.label and all(f.group == field.group for f in group)
+                        and sum(f.label == answer for f in group) == 1):
+                    result[field.id] = Mapping("check", "configured_answer", "true")
+            continue
         if field.kind == "select":
             answer = lookup_answer(answers, field.label)
             if answer and not field.options_truncated:
