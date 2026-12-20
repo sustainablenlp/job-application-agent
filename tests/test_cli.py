@@ -76,3 +76,24 @@ class CommandLineTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 main()
             self.assertEqual(ctx.exception.code, 2)
+
+    def test_prepare_offline_page_limit_forwarded(self):
+        args = ["agent", "prepare-offline", "https://example.com/application",
+                "--resume", "resume.pdf", "--answers", "answers.json", "--max-pages", "3"]
+        with (
+            patch("sys.argv", args),
+            patch("job_application_agent.__main__.AgentsClient"),
+            patch("job_application_agent.approved_executor.prepare_offline", return_value=True) as prepare,
+        ):
+            self.assertEqual(main(), 0)
+            self.assertEqual(prepare.call_args.kwargs["max_pages"], 3)
+
+    def test_invalid_page_limit_stops_before_client_creation(self):
+        with (
+            patch("sys.argv", ["agent", "prepare-offline", "https://example.com/application",
+                               "--resume", "resume.pdf", "--answers", "answers.json", "--max-pages", "11"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("builtins.print"),
+        ):
+            self.assertEqual(main(), 1)
+            client.assert_not_called()

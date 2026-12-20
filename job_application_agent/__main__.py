@@ -77,8 +77,10 @@ def _main() -> int:
     prep.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
     prep.add_argument("--embedding-model", type=Path, help="Opt into local evidence suggestions during human resolution.")
     prep.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
+    prep.add_argument("--max-pages", type=int, default=1, metavar="N",
+                      help="Opt into up to N separately reviewed application pages (1-10).")
     prep.add_argument("--allow-post-path", action="append", default=[],
-                      help="Opt into manual online takeover after review; exact same-host POST path.")
+                      help="Opt into manual online transitions or final takeover; exact same-host POST path.")
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
@@ -87,11 +89,12 @@ def _main() -> int:
         if args.command == "prepare-offline":
             if not args.url:
                 parser.error("Set JOB_URL or provide an application URL.")
-            from job_application_agent.approved_executor import prepare_offline
+            from job_application_agent.approved_executor import prepare_offline, validate_page_limit
+            validate_page_limit(args.max_pages)
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
             return 0 if prepare_offline(client, args.url, args.model, args.resume,
                                         args.answers, args.resume_cache, online_paths=args.allow_post_path,
-                                        embedding_model=args.embedding_model) else 1
+                                        embedding_model=args.embedding_model, max_pages=args.max_pages) else 1
         if args.command == "applicant-evidence":
             if (args.query is None) != (args.embedding_model is None):
                 parser.error("Semantic search requires both --query and --embedding-model.")

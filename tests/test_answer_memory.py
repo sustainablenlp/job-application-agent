@@ -2,7 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from job_application_agent.answer_memory import remember_answers
+from job_application_agent.answer_memory import remember_answers, merge_reviewed_answers
 
 
 class AnswerMemoryTests(unittest.TestCase):
@@ -34,3 +34,10 @@ class AnswerMemoryTests(unittest.TestCase):
                 remember_answers(path, {}, {"willing to relocate": "Yes"},
                     ask=lambda _: "SAVE", show=lambda _: None)
             self.assertEqual(json.loads(path.read_text()), {"other": "new"})
+
+
+    def test_repeated_page_confirmations_must_agree(self):
+        self.assertEqual(merge_reviewed_answers([
+            {"willing to relocate": "Yes", "Preferred work arrangement": "Remote", "Salary": "100"},
+            {"Are you willing to relocate?": "No", "Work arrangement preference": "Remote"},
+        ]), {"Preferred work arrangement": "Remote"})
