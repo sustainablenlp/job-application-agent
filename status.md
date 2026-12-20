@@ -17,4 +17,4 @@ Validate the real-browser integration tests and a live GPT planning + local fixt
 
 ## Key decisions
 
-Use Python 3.12 and Make for all key operations. Keep GPT managed planning and run Playwright on the laptop, without a deployed application server. The local provider is deliberately limited to the bundled fixture; hosted computer-use remains a separate experimental option.
+Use Python 3.12 and Make for all key operations. Keep GPT managed planning (default: `gpt-6-luna`, with model override supported) and run Playwright on the laptop, without a deployed application server. The local provider is deliberately limited to the bundled fixture; hosted computer-use remains a separate experimental option.

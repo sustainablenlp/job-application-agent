@@ -1,8 +1,12 @@
 """Smoke coverage for the module entry point."""
 
+import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
+
+from job_application_agent.__main__ import main
 
 
 class CommandLineTests(unittest.TestCase):
@@ -24,3 +28,30 @@ class CommandLineTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("Demo cancelled", result.stdout)
+
+    def test_model_default_and_override_precedence(self) -> None:
+        url = "https://test.example.com/application.html"
+        cases = [
+            (["draft", url], "draft_plan"),
+            (["inspect", url], "run_browser"),
+            (["demo", url], "run_demo"),
+            (["demo-local"], "run_demo"),
+        ]
+        for args, function in cases:
+            for environment, flags, expected in [
+                ({}, [], "gpt-6-luna"),
+                ({"OPENAI_AGENT_MODEL": "gpt-6.2-sol"}, [], "gpt-6.2-sol"),
+                ({"OPENAI_AGENT_MODEL": "gpt-6.2-sol"}, ["--model", "gpt-6-astra"], "gpt-6-astra"),
+            ]:
+                with (
+                    self.subTest(args=args, environment=environment, flags=flags),
+                    patch.dict(os.environ, environment, clear=True),
+                    patch("sys.argv", ["agent", *args, *flags]),
+                    patch("builtins.input", return_value="TEST"),
+                    patch("builtins.print"),
+                    patch("job_application_agent.__main__.AgentsClient"),
+                    patch(f"job_application_agent.__main__.{function}") as operation,
+                ):
+                    self.assertEqual(main(), 0)
+                    operation.assert_called_once()
+                    self.assertEqual(operation.call_args.args[2], expected)

@@ -48,7 +48,7 @@ None of these commands offers any submission or follow-up task API. The sandbox 
 
 ### Run locally (Make convention)
 
-Use an OpenAI Platform API key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions and a project with access to the Agents API beta. Export it in your terminal (do not commit it). The default model is `gpt-6-astra`; set `OPENAI_AGENT_MODEL` to another supported managed-agent model if needed. GPT planning still requires an authorized API key and available OpenAI Platform usage/billing quota; local Playwright does not use an additional model or hosted browser session.
+Use an OpenAI Platform API key with `api.agents.read`, `api.agents.write`, and `api.responses.write` permissions and a project with access to the Agents API beta. Export it in your terminal (do not commit it). The default model is the cost-efficient `gpt-6-luna`; set `OPENAI_AGENT_MODEL` to another supported managed-agent model if needed (for example, `make demo-local OPENAI_AGENT_MODEL=gpt-6.2-sol`). An explicit CLI `--model` option takes precedence over the environment variable. GPT planning still requires an authorized API key and available OpenAI Platform usage/billing quota; local Playwright does not use an additional model or hosted browser session.
 
 ```sh
 make tests

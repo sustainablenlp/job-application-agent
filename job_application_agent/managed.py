@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 API_URL = "https://api.openai.com/v1/agents/sessions"
-DEFAULT_MODEL = "gpt-6-astra"
+DEFAULT_MODEL = "gpt-6-luna"
 RESUME_PATH = "/workspace/fixture-resume.txt"
 SYNTHETIC_PROFILE = {
     "first_name": "Alex",
