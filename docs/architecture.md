@@ -73,6 +73,49 @@ The orchestrator owns local evidence, deterministic decisions, native function r
 
 ## 3. Ordered workflow
 
+### Agent orchestration overview
+
+```mermaid
+flowchart TD
+    A[Resume + common answers] --> B[Check resume freshness]
+    B --> C[Discover application form]
+    C --> D[Match local evidence]
+    D --> E{Unanswered questions?}
+    E -->|Yes| F[Ask user interactively]
+    E -->|No| G[OpenAI Agents API planner]
+    F --> G
+    G --> H[Validate and approve plan]
+    H --> I[Playwright execution]
+    I --> J[Human review]
+    J --> K{Next page?}
+    K -->|Yes| C
+    K -->|No| L[Save approved reusable answers]
+```
+
+This high-level view shows the preparation loop. Sign-in, network isolation, explicit local approvals, cancellation, and restricted manual handoff are shown in the detailed flow below.
+
+### Detailed execution flow
+
+```mermaid
+flowchart TD
+    A[Resume PDF + common answers] --> B[Local evidence and resume freshness check]
+    B --> C[Human sign-in: START / CONTINUE]
+    C --> D[Isolate browser and discover form]
+    D --> E[Match private evidence]
+    E --> F[Human resolves new questions if needed]
+    F --> G[Managed Agents API: opaque mapping references]
+    G --> H[Validate plan locally]
+    H --> I{APPROVE?}
+    I -->|Yes| J[Offline Playwright fill / select / check / attach]
+    I -->|Cancel| X[Stop]
+    J --> K[Verify controls; human REVIEWED]
+    K --> L{More pages?}
+    L -->|NEXT| M[Manual navigation or approved offline Next click]
+    M --> D
+    L -->|FINISH or limit| N[Offer SAVE for reusable answers]
+    N --> O[Finish offline or separately authorized manual handoff]
+```
+
 | Step | Action | Human input |
 | --- | --- | --- |
 | 1 | Validate URL, page limit, distinct private file paths, and optional network/receipt configuration. | START or CANCEL |

@@ -1,6 +1,8 @@
 # Job Application Agent
 
-A local-first application preparation agent: OpenAI Agents API plans actions; Python and Playwright Chromium handle private evidence, human input, and browser execution. **No automated application submission.**
+A one-click agent intended to simplify & streamline job applications by automating repetitive form filling and uploads. The current CLI includes managed GPT planning, local Playwright fixture execution, and read-only discovery and proposal generation for public application forms.
+
+**Current scope:** No automated application submission.
 
 ## Quick start
 
@@ -18,25 +20,7 @@ The Make target installs dependencies and Chromium. Set `OPENAI_AGENT_MODEL` to 
 
 ## Workflow
 
-```mermaid
-flowchart TD
-    A[Resume PDF + common answers] --> B[Local evidence and resume freshness check]
-    B --> C[Human sign-in: START / CONTINUE]
-    C --> D[Isolate browser and discover form]
-    D --> E[Match private evidence]
-    E --> F[Human resolves new questions if needed]
-    F --> G[Managed Agents API: opaque mapping references]
-    G --> H[Validate plan locally]
-    H --> I{APPROVE?}
-    I -->|Yes| J[Offline Playwright fill / select / check / attach]
-    I -->|Cancel| X[Stop]
-    J --> K[Verify controls; human REVIEWED]
-    K --> L{More pages?}
-    L -->|NEXT| M[Manual navigation or approved offline Next click]
-    M --> D
-    L -->|FINISH or limit| N[Offer SAVE for reusable answers]
-    N --> O[Finish offline or separately authorized manual handoff]
-```
+See the [agent orchestration diagram](docs/architecture.md#agent-orchestration-overview) and [detailed execution flow](docs/architecture.md#detailed-execution-flow) for the complete workflow.
 
 - Unknown required and eligible optional questions are asked locally; blank skips. New answers are candidates for reuse only after execution and review, and only saved with explicit `SAVE`.
 - Each page has a fresh snapshot, managed plan, approval, execution and review.
