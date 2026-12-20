@@ -64,15 +64,16 @@ def _main() -> int:
     evidence = commands.add_parser("applicant-evidence", help="Inspect local resume and answer bank; no model or browser.")
     evidence.add_argument("--resume", type=Path, required=True)
     evidence.add_argument("--answers", type=Path, required=True)
+    evidence.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
         return 0
     try:
         if args.command == "applicant-evidence":
-            from job_application_agent.applicant_tools import read_resume, resume_candidates, load_answers
+            from job_application_agent.applicant_tools import cached_resume_candidates, load_answers
             with span("resume_read"):
-                candidates = resume_candidates(read_resume(args.resume))
+                candidates = cached_resume_candidates(args.resume, args.resume_cache)
             with span("answer_load"):
                 answers = load_answers(args.answers)
             print(json.dumps({"resume_candidates": candidates, "configured_answers": answers}, indent=2))
