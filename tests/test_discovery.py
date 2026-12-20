@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from job_application_agent.discovery import (
-    Field, FormSchema, LocatorCandidate, allowed_request, inspect_page, route_read_only,
+    Field, FormSchema, LocatorCandidate, allowed_request, inspect_local, inspect_page, route_read_only,
 )
 from job_application_agent.discovered_planning import (
     allowed_mappings, parse_discovered_plan, review_discovered_plan,
@@ -76,10 +76,33 @@ class DiscoveryTests(unittest.TestCase):
         route.fetch.assert_called_once_with(max_redirects=0, max_retries=0, timeout=15000)
         route.abort.assert_called_once()
         route.fulfill.assert_not_called()
+        self.assertTrue(any("HTTP 302 redirect" in message for message in blocked))
         route.reset_mock()
         route.fetch.return_value.status = 200
         route_read_only(route, "jobs.example.com", blocked)
         route.fulfill.assert_called_once_with(response=route.fetch.return_value)
+
+    @patch("playwright.sync_api.sync_playwright")
+    def test_http_status_and_access_error_reported_without_reading_body(self, start):
+        playwright = start.return_value.__enter__.return_value
+        browser = playwright.chromium.launch.return_value
+        page = browser.new_context.return_value.new_page.return_value
+        page.goto.return_value.status = 403
+        result = inspect_local(URL)
+        self.assertEqual(result.http_status, 403)
+        self.assertFalse(result.fields)
+        self.assertTrue(any("HTTP 403" in message for message in result.blockers))
+        page.evaluate.assert_not_called()
+        browser.close.assert_called_once()
+
+    @patch("playwright.sync_api.sync_playwright")
+    def test_no_response_distinct_from_http_error(self, start):
+        playwright = start.return_value.__enter__.return_value
+        page = playwright.chromium.launch.return_value.new_context.return_value.new_page.return_value
+        page.goto.return_value = None
+        result = inspect_local(URL)
+        self.assertIsNone(result.http_status)
+        self.assertIn("No HTTP response", " ".join(result.blockers))
 
     def test_authentication_prevents_field_collection(self):
         page = Mock()

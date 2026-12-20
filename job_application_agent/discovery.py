@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 import json
 import os
+import re
 from typing import Any
 
 from job_application_agent.managed import ManagedError, validate_url
@@ -103,6 +104,7 @@ class FormSchema:
     url: str
     fields: tuple[Field, ...]
     blockers: tuple[str, ...] = ()
+    http_status: int | None = None
 
     @property
     def snapshot_id(self) -> str:
@@ -112,13 +114,15 @@ class FormSchema:
         return json.dumps({"snapshot_id": self.snapshot_id, **asdict(self)}, indent=2)
 
 
-def inspect_page(page: Any, url: str, *, notices: tuple[str, ...] = ()) -> FormSchema:
+def inspect_page(
+    page: Any, url: str, *, notices: tuple[str, ...] = (), http_status: int | None = None,
+) -> FormSchema:
     """Snapshot a page already loaded by the caller; no interactive operations."""
     raw = page.evaluate(DISCOVER_FIELDS)
     blockers = list(notices)
     if raw["auth"] or raw["captcha"]:
         blockers.append("Authentication or challenge detected; stopped without collecting fields.")
-        return FormSchema(url, (), tuple(blockers))
+        return FormSchema(url, (), tuple(blockers), http_status)
     if raw["frames"]:
         blockers.append("Visible iframe(s) not inspected; main document only.")
     if raw["truncated"]:
@@ -136,7 +140,7 @@ def inspect_page(page: Any, url: str, *, notices: tuple[str, ...] = ()) -> FormS
     )
     if not fields:
         blockers.append("No visible application fields found. Supply the public application form URL, not just a job description; sign-in and Apply navigation are not automated.")
-    return FormSchema(url, fields, tuple(blockers))
+    return FormSchema(url, fields, tuple(blockers), http_status)
 
 
 def allowed_request(method: str, request_url: str, host: str) -> bool:
@@ -147,24 +151,54 @@ def allowed_request(method: str, request_url: str, host: str) -> bool:
         return False
 
 
+def http_error_message(status: int) -> str:
+    """Return useful diagnostics without including response bodies or headers."""
+    if status in (401, 403):
+        detail = "Access denied or authentication required; stop and verify authorized access."
+    elif status in (404, 410):
+        detail = "Verify the public form URL and whether the posting is still available."
+    elif status == 429:
+        detail = "Rate limited; wait according to the site's instructions before another attempt."
+    elif 500 <= status <= 599:
+        detail = "The site or an intermediary reported a server error."
+    else:
+        detail = "Verify the URL and site access."
+    return f"Public page returned HTTP {status}. {detail}"
+
+
+def navigation_error_message(error: Exception) -> str:
+    """Expose a bounded browser network error code, not the raw exception/URL."""
+    match = re.search(r"net::(ERR_[A-Z0-9_]{1,60})\b", str(error))
+    if match:
+        return f"Public page could not be loaded ({match.group(1)})."
+    if type(error).__name__ == "TimeoutError":
+        return "Public page load timed out."
+    return "Public page could not be loaded (no HTTP response available)."
+
+
 def route_read_only(route: Any, host: str, blocked: set[str]) -> None:
     """Never follow an HTTP redirect or allow a state-changing request method."""
     request = route.request
     if not allowed_request(request.method, request.url, host):
-        blocked.add("Blocked non-GET/HEAD or cross-origin requests; page may be incomplete.")
+        if request.method not in {"GET", "HEAD"}:
+            blocked.add("Blocked non-GET/HEAD request; page may require a read-only data query or other unsupported action.")
+        else:
+            blocked.add("Blocked non-authorized-origin request; page may be incomplete.")
         route.abort()
         return
     response = None
     try:
         response = route.fetch(max_redirects=0, max_retries=0, timeout=15000)
         if 300 <= response.status < 400:
-            blocked.add("HTTP redirect blocked; supply the final authorized public form URL.")
+            blocked.add(f"HTTP {response.status} redirect blocked; supply the final authorized public form URL.")
             route.abort()
         else:
+            if response.status >= 400:
+                blocked.add(f"A page resource returned HTTP {response.status}; see main document status.")
             route.fulfill(response=response)
-    except Exception:
+    except Exception as error:
         # A failed read is not automatically retried or redirected.
-        blocked.add("A page resource could not be loaded; discovery may be incomplete.")
+        blocked.add("Resource load failure: " + navigation_error_message(error))
         route.abort()
     finally:
         if response is not None:
@@ -196,14 +230,17 @@ def inspect_local(url: str, *, headed: bool = False, settle_ms: int = 1500) -> F
             page = context.new_page()
             try:
                 response = page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            except Error:
-                return FormSchema(url, (), tuple(sorted(blocked)) + ("Public page could not be loaded.",))
-            if response is None or response.status >= 400:
-                return FormSchema(url, (), tuple(sorted(blocked)) + ("Public page returned an error.",))
+            except Error as error:
+                return FormSchema(url, (), tuple(sorted(blocked)) + (navigation_error_message(error),))
+            if response is None:
+                return FormSchema(url, (), tuple(sorted(blocked)) + ("No HTTP response for the public page.",))
+            if response.status >= 400:
+                return FormSchema(url, (), tuple(sorted(blocked)) + (http_error_message(response.status),),
+                                  response.status)
             page.wait_for_timeout(settle_ms)
             if not allowed_request("GET", page.url, host):
                 return FormSchema(url, (), ("Navigation left the authorized origin; stopped.",))
-            return inspect_page(page, page.url, notices=tuple(sorted(blocked)))
+            return inspect_page(page, page.url, notices=tuple(sorted(blocked)), http_status=response.status)
         except Error:
             raise ManagedError("Local read-only discovery failed; no form actions performed.") from None
         finally:
