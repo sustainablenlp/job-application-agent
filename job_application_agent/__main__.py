@@ -14,7 +14,15 @@ from job_application_agent.managed import (
 )
 
 
+from job_application_agent.telemetry import span
+
+
 def main() -> int:
+    with span("cli"):
+        return _main()
+
+
+def _main() -> int:
     parser = argparse.ArgumentParser(
         prog="job-application-agent",
         description="Sandbox planning and browser preparation proof of concept.",
@@ -53,11 +61,23 @@ def main() -> int:
     ]:
         command = commands.add_parser(name, help=description)
         command.add_argument("session_id", nargs="?", default=os.getenv("SESSION_ID"))
+    evidence = commands.add_parser("applicant-evidence", help="Inspect local resume and answer bank; no model or browser.")
+    evidence.add_argument("--resume", type=Path, required=True)
+    evidence.add_argument("--answers", type=Path, required=True)
+    evidence.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
         return 0
     try:
+        if args.command == "applicant-evidence":
+            from job_application_agent.applicant_tools import cached_resume_candidates, load_answers
+            with span("resume_read"):
+                candidates = cached_resume_candidates(args.resume, args.resume_cache)
+            with span("answer_load"):
+                answers = load_answers(args.answers)
+            print(json.dumps({"resume_candidates": candidates, "configured_answers": answers}, indent=2))
+            return 0
         if args.command in {"cleanup", "session-status", "session-turns"}:
             if not args.session_id:
                 parser.error("Set SESSION_ID or provide a session ID.")
@@ -76,8 +96,9 @@ def main() -> int:
         if args.command in {"inspect-local", "draft-local"}:
             if not args.url:
                 parser.error("Set JOB_URL or provide a public application form URL.")
-            schema = inspect_local(args.url, headed=args.headed, settle_ms=args.settle_ms,
-                                   human_login=args.human_login, ask=input, show=print)
+            with span("discovery"):
+                schema = inspect_local(args.url, headed=args.headed, settle_ms=args.settle_ms,
+                                       human_login=args.human_login, ask=input, show=print)
             print(schema.as_json())
             if args.command == "inspect-local":
                 return 0 if schema.fields else 1
@@ -85,7 +106,8 @@ def main() -> int:
                 print("No visible fields to plan; see discovery blockers.", file=sys.stderr)
                 return 1
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
-            return 0 if review_discovered_plan(client, schema, args.model) else 1
+            with span("planning"):
+                return 0 if review_discovered_plan(client, schema, args.model) else 1
         if args.command == "demo-local":
             if input("Confirm local synthetic fixture (type TEST): ") != "TEST":
                 print("Demo cancelled.")
