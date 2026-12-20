@@ -1,0 +1,31 @@
+"""Private evidence mapping; values never enter the managed planner."""
+from job_application_agent.discovered_planning import Mapping, KNOWN_LABELS, _normalized
+from job_application_agent.applicant_tools import lookup_answer
+
+
+def private_mappings(schema, candidates, answers):
+    result = {}
+    for field in schema.fields:
+        if field.disabled or not field.locator:
+            continue
+        label = _normalized(field.label)
+        if field.kind == "file" and label in KNOWN_LABELS["resume"]:
+            result[field.id] = Mapping("upload", "resume", "local PDF (review only)")
+            continue
+        if field.kind not in {"text", "textarea", "email", "url", "tel"}:
+            continue
+        answer = lookup_answer(answers, field.label)
+        if answer is not None and answer.strip():
+            result[field.id] = Mapping("fill", "configured_answer", answer)
+            continue
+        key = None
+        if label in KNOWN_LABELS["email"] and field.kind in {"text", "email"}:
+            key = "email"
+        elif label in {"phone", "phone number", "mobile phone", "telephone"} and field.kind in {"text", "tel"}:
+            key = "phone"
+        elif label in {"website", "website url", "portfolio", "portfolio url"} and field.kind in {"text", "url"}:
+            key = "website_urls"
+        values = candidates.get(key, [])
+        if key and len(values) == 1:
+            result[field.id] = Mapping("fill", key, values[0])
+    return result
