@@ -33,16 +33,16 @@ def execute_offline(page, schema, plan, permitted, pdf):
             raise ManagedError("Unsupported fill control.")
         if action.action == "upload" and field.kind != "file":
             raise ManagedError("Unsupported upload control.")
-        if action.action == "select":
+        if action.action in {"select", "aria_select"}:
             matches = [o for o in field.options if o.label == action.value]
-            if field.kind != "select" or field.options_truncated or len(matches) != 1 or matches[0].disabled:
+            if field.kind != ("select" if action.action == "select" else "aria_listbox") or field.options_truncated or len(matches) != 1 or matches[0].disabled:
                 raise ManagedError("Unsupported or ambiguous select option.")
         if action.action == "check":
             if field.kind not in {"radio", "checkbox"} or action.value not in {"true", "false"}:
                 raise ManagedError("Unsupported choice action.")
             if field.kind == "radio" and action.value != "true":
                 raise ManagedError("Cannot clear a radio option.")
-        if action.action not in {"fill", "upload", "select", "check"}:
+        if action.action not in {"fill", "upload", "select", "check", "aria_select"}:
             raise ManagedError("Unsupported action.")
         expected.append((field, action))
 
@@ -68,6 +68,9 @@ def execute_offline(page, schema, plan, permitted, pdf):
             loc.fill(action.value, timeout=3000)
         elif action.action == "select":
             loc.select_option(label=action.value, timeout=3000)
+        elif action.action == "aria_select":
+            from job_application_agent.aria_controls import select_listbox
+            select_listbox(page, loc, action.value)
         elif action.action == "check":
             if not loc.evaluate("(el) => el.tagName === 'INPUT' && ['radio', 'checkbox'].includes(el.type)"):
                 raise ManagedError("Custom choice widgets are unsupported.")
@@ -84,6 +87,9 @@ def execute_offline(page, schema, plan, permitted, pdf):
         elif action.action == "select":
             if loc.evaluate("(el) => el.selectedOptions.length === 1 ? el.selectedOptions[0].label.replace(/\\s+/g, ' ').trim().slice(0, 200) : null") != action.value:
                 raise ManagedError("Select verification failed.")
+        elif action.action == "aria_select":
+            from job_application_agent.aria_controls import verify_listbox
+            verify_listbox(page, loc, action.value)
         elif action.action == "check":
             if loc.is_checked(timeout=3000) != (action.value == "true"):
                 raise ManagedError("Choice verification failed.")

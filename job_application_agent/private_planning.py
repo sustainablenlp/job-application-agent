@@ -25,12 +25,12 @@ def private_mappings(schema, candidates, answers):
                         and sum(f.label == answer for f in group) == 1):
                     result[field.id] = Mapping("check", "configured_answer", "true")
             continue
-        if field.kind == "select":
+        if field.kind in {"select", "aria_listbox"}:
             answer = lookup_answer(answers, field.label)
             if answer and not field.options_truncated:
                 matches = [o for o in field.options if o.label == answer]
                 if len(matches) == 1 and not matches[0].disabled:
-                    result[field.id] = Mapping("select", "configured_answer", answer)
+                    result[field.id] = Mapping("select" if field.kind == "select" else "aria_select", "configured_answer", answer)
             continue
         if field.kind not in {"text", "textarea", "email", "url", "tel"}:
             continue

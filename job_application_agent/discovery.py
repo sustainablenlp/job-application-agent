@@ -56,13 +56,25 @@ DISCOVER_FIELDS = r"""() => {
     for (const el of elements) {
         const tag = el.localName;
         const role = el.getAttribute('role');
-        const kind = tag === 'select' ? (el.multiple ? 'select_multiple' : 'select') :
+        const controlled = el.getAttribute('aria-controls');
+        const list = controlled ? document.getElementById(controlled) : null;
+        const kind = tag === 'button' && el.type === 'button' &&
+            list && list.getAttribute('role') === 'listbox' &&
+            list.getAttribute('aria-multiselectable') !== 'true' &&
+            (role === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox') ? 'aria_listbox' :
+            tag === 'select' ? (el.multiple ? 'select_multiple' : 'select') :
             tag === 'textarea' ? 'textarea' : tag === 'input' ? el.type :
             role || 'combobox';
         if (['hidden','password','submit','button','reset','image','search'].includes(kind)
             || el.autocomplete === 'one-time-code') continue;
         const group = clean(el.closest('fieldset')?.querySelector('legend')?.textContent);
-        const options = tag === 'select' ? [...el.options].slice(0, 100)
+        const choices = kind === 'aria_listbox' && list && list.getAttribute('role') === 'listbox' &&
+            list.getAttribute('aria-multiselectable') !== 'true' ?
+            [...list.querySelectorAll('[role="option"]')] : [];
+        const options = kind === 'aria_listbox' ? choices.slice(0,100).map(option => ({
+            label: clean(option.getAttribute('aria-label') || option.textContent),
+            disabled: option.getAttribute('aria-disabled') === 'true' || option.matches(':disabled')
+        })) : tag === 'select' ? [...el.options].slice(0, 100)
             .map(option => ({label: clean(option.label), disabled: option.disabled ||
                 !!option.closest('optgroup[disabled]')})) : [];
         fields.push({kind, label: label(el), group,
@@ -71,7 +83,7 @@ DISCOVER_FIELDS = r"""() => {
             disabled: el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true'
                 || !!el.readOnly || el.getAttribute('aria-readonly') === 'true',
             locator: locator(el), options,
-            options_truncated: tag === 'select' && el.options.length > 100});
+            options_truncated: choices.length > 100 || (tag === 'select' && el.options.length > 100)});
     }
     return {fields: fields.slice(0, 200), truncated: fields.length > 200,
             auth, captcha, frames: frames.length};

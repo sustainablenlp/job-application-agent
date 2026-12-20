@@ -42,3 +42,5 @@ Use `make draft-local JOB_URL="https://your-ats.example/application" ARGS="--res
 Native single-select controls now support exact, unique, enabled option labels from configured answers. Browser integration tests cover text, select, local PDF selection and stale snapshot rejection. Custom ARIA widgets, radio groups and network-enabled execution remain unsupported. Run `make ci` to validate.
 
 Offline native choice controls: use exact fieldset legend as radio question and exact option label as answer (e.g. `"Relocate": "No"`); use explicit string `"true"` or `"false"` for a uniquely located native checkbox. Unknown or ambiguous choices are skipped. Custom ARIA widgets and network-enabled uploads remain unsupported. Chromium integration coverage extended; CI not yet verified.
+
+Experimental ARIA listbox adapter: explicit non-submit button triggers with aria-controls, pre-rendered single-select options, exact configured answer labels and aria-selected verification. Options must remain in the DOM; lazy-loaded, searchable, multi-select and other custom widgets are unsupported. Offline only; no Workday live validation. Chromium fixture added; run make ci.
