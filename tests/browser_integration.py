@@ -206,3 +206,33 @@ class ApprovedOfflineIntegrationTests(unittest.TestCase):
                     execute_offline(page, schema, plan, permitted, b"%PDF-fixture")
             finally:
                 browser.close()
+
+
+class AriaListboxIntegrationTests(unittest.TestCase):
+    def test_pre_rendered_options(self):
+        from playwright.sync_api import sync_playwright
+        from job_application_agent.discovery import inspect_page
+        from job_application_agent.private_planning import private_mappings
+        from job_application_agent.discovered_planning import parse_discovered_plan
+        from job_application_agent.approved_executor import execute_offline
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(headless=True)
+            try:
+                context = browser.new_context(offline=True, service_workers="block")
+                context.route("**/*", lambda route: route.abort())
+                page = context.new_page()
+                page.set_content("""<button type="button" id="country" aria-label="Country"
+                    aria-haspopup="listbox" aria-controls="choices" aria-expanded="false"
+                    onclick="this.setAttribute('aria-expanded','true'); choices.hidden=false">Choose</button>
+                    <div id="choices" role="listbox" hidden>
+                    <div role="option" aria-selected="false" onclick="this.setAttribute('aria-selected','true'); choices.hidden=true; country.setAttribute('aria-expanded','false')">USA</div>
+                    </div>""")
+                schema = inspect_page(page, page.url)
+                permitted = private_mappings(schema, {}, {"Country": "USA"})
+                field = schema.fields[0].id
+                plan = parse_discovered_plan(json.dumps({"actions": [
+                    {"field": field, "action": "aria_select", "profile_key": "configured_answer"}
+                ]}), schema, permitted=permitted)
+                self.assertEqual(execute_offline(page, schema, plan, permitted, b""), 1)
+            finally:
+                browser.close()
