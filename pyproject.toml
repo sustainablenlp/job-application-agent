@@ -11,7 +11,6 @@ requires-python = ">=3.12"
 dependencies = ["playwright==1.62.0", "pypdf>=6,<7", "langsmith>=0.3,<1"]
 
 [project.optional-dependencies]
-semantic = ["sentence-transformers>=5,<6"]
 optimization = ["gepa==0.1.4"]
 
 [tool.setuptools]

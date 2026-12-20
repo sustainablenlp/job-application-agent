@@ -3,6 +3,7 @@ import json
 import os
 import re
 import tempfile
+from job_application_agent import prompts
 from job_application_agent.applicant_tools import load_answers
 from job_application_agent.evidence_matching import exact_normalize, normalize, ALIASES
 
@@ -64,7 +65,7 @@ def remember_answers(path, baseline, confirmed, *, ask=input, show=print):
         if matches:
             show("Existing equivalent answers will be replaced: " + repr({key: updated[key] for key in matches}))
         show("Save only if this answer is reusable across employers and still correct; otherwise skip.")
-        if ask("Type SAVE to remember this answer locally, or press Enter to skip: ").strip() != "SAVE":
+        if ask(prompts.SAVE_ANSWER_PROMPT).strip() != "SAVE":
             continue
         for key in matches:
             del updated[key]

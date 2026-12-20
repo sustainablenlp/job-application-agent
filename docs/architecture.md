@@ -17,14 +17,17 @@ flowchart LR
       Q --> R
     end
     subgraph Managed["OpenAI Agents API, environment none"]
-      M[Planner]
+      M[Reference-only planner]
+      S[Optional semantic search / no tools]
     end
+    E -->|Preview + SEARCH consent: query and source text| S
+    S -->|Candidate IDs only| E
     T <-->|inspect_mapping: action + reference only| M
     M -->|Plan references| V
     B <-->|Restricted human-only online phases| W[Authorized application host]
 ```
 
-The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The model sees sanitized form metadata, action types and opaque field/profile references. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
+The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, resume excerpts and question labels after user consent; it has no tools and does not receive stored answer values as fields. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
 
 ## 2. Public tool inventory
 
@@ -37,10 +40,10 @@ The orchestrator owns local evidence, deterministic decisions, native function r
 | | `resume_status` | Compare PDF digest to cache: new, updated, unchanged or refresh_required. |
 | | `load_resume_evidence` | Ask whether matching resume is unchanged; confirm reuse or re-extract. |
 | Evidence | `load_common_answers` | Parse JSON strings/nulls; reject duplicate keys. |
-| | `evidence_session` | Local private evidence tool dispatcher. |
+| | `evidence_session` | Local private evidence dispatcher; optionally bind consent-gated managed retrieval. |
 | | `lookup_common_answer` | Exact or curated alias lookup with provenance. |
 | | `search_resume` | Verbatim keyword evidence. |
-| | `search_semantic_evidence` | Optional local semantic candidates for human review only. |
+| | `search_semantic_evidence` | Separate, explicitly authorized LLM search for verbatim resume excerpts and equivalent question references; resolve selected IDs locally. |
 | | `map_fields` | Match evidence to supported observed controls and construct local permissions. |
 | Human | `needs_human_input` | Identify unresolved required/eligible optional questions. |
 | | `confirm` | Fixed confirmation/cancellation token. |
@@ -102,7 +105,7 @@ flowchart TD
     B --> C[Human sign-in: START / CONTINUE]
     C --> D[Isolate browser and discover form]
     D --> E[Match private evidence]
-    E --> F[Human resolves new questions if needed]
+    E --> F[Human resolves new questions; optional LLM search]
     F --> G[Managed Agents API: opaque mapping references]
     G --> H[Validate plan locally]
     H --> I{APPROVE?}
@@ -122,7 +125,7 @@ flowchart TD
 | 2 | Load common answers; load PDF and cache. A matching current cache is reused only on confirmation. | y/yes to reuse; otherwise re-extract |
 | 3 | Open fresh headed Chromium. Human handles authentication and finds the intended form. | CONTINUE or CANCEL |
 | 4 | Disable networking, discover supported visible controls, block incomplete/repeated snapshots. | — |
-| 5 | Match local evidence, use optional local semantic retrieval to suggest evidence, ask for unresolved required and eligible optional controls. | RESOLVE or CANCEL; type exact answer or blank |
+| 5 | Match local evidence, offer opt-in LLM semantic retrieval for unresolved required and eligible optional controls; validate selected evidence and ask locally. | RESOLVE or CANCEL; SEARCH or Enter; USE candidate ID, type answer or blank |
 | 6 | Create a fresh Agents API session for this page, environment none. Native tool calls return permitted action/reference only. Validate the final proposal against snapshot and permissions. | — |
 | 7 | Show exact action references and PDF digest, and require approval. | APPROVE or CANCEL |
 | 8 | Execute and verify the permitted actions offline; no server-side success claim. | REVIEWED or CANCEL |
@@ -135,9 +138,32 @@ flowchart TD
 
 - Keep the resume, answer bank and cache in ignored local `data/`. The example JSON contains only null placeholders; fill in your own exact answers, including work authorization and current/future sponsorship separately. Never commit real applicant information.
 - PDF support: text-extractable, unencrypted, up to 10 MB and 30 pages. No OCR or inferred identity/employment facts. Resume candidates remain evidence; ambiguous values do not automatically map. LinkedIn auto-mapping requires a unique recognized profile URL. Cache version 3 refreshes older extractions; digest and confirmation guard reuse, not the truthfulness of the resume contents.
-- Standard question matching uses exact case/whitespace normalization (punctuation preserved), or a small list of deliberately curated aliases. Semantic similarity does not authorize a value. Review freshness and correctness of configured answers before each application.
+- Standard question matching uses exact case/whitespace normalization (punctuation preserved), or a small list of deliberately curated aliases. Neither LLM relevance nor a proposed question equivalence authorizes a value. A human must explicitly select a source or type the answer. Review freshness and correctness of configured answers before each application.
 - Local prompts support uniquely located text, textarea, URL, email, phone, native and supported ARIA selections, checkboxes and unambiguous named native radio groups. Unsupported, duplicate, disabled or ambiguous controls stay unresolved. Known choices and configured answers do not need a second question, but all actions require plan approval.
-- User-entered answers are local to the current snapshot until successful execution and review. Conflicting confirmations are excluded. Each proposed reusable answer requires its own SAVE, including any replacement of an existing equivalent answer. The privacy/portability filter excludes obvious sensitive and application-specific categories (e.g. salary, sponsorship, referral, consent, demographic, secrets). It is a conservative heuristic, not a guarantee; decline SAVE for anything employer-specific or sensitive. Prefill such answers explicitly when appropriate and review them each time. The answer bank is atomically replaced with owner-only permissions; concurrent modifications are checked, not locked.
+- User-entered or explicitly source-confirmed answers are local to the current snapshot until successful execution and review. Conflicting confirmations are excluded. Each proposed reusable answer requires its own SAVE, including any replacement of an existing equivalent answer. The privacy/portability filter excludes obvious sensitive and application-specific categories (e.g. salary, sponsorship, referral, consent, demographic, secrets). It is a conservative heuristic, not a guarantee; decline SAVE for anything employer-specific or sensitive. Prefill such answers explicitly when appropriate and review them each time. The answer bank is atomically replaced with owner-only permissions; concurrent modifications are checked, not locked.
+
+### LLM semantic retrieval
+
+```mermaid
+flowchart TD
+    A[Unresolved, supported question] --> B{Semantic search enabled?}
+    B -->|No| H[Type answer or skip]
+    B -->|Yes| C[Preview query and candidate source texts]
+    C --> D{SEARCH?}
+    D -->|No| H
+    D -->|Yes| E[Fresh managed session / no tools]
+    E --> F[Validate returned source IDs]
+    F --> G[Show verbatim evidence and local answer values]
+    G --> I{Explicit USE ID or type answer?}
+    I -->|Valid answer| J[Local mapping: fresh plan and approval]
+    I -->|Blank / invalid| K[Leave unresolved]
+    H --> I
+```
+
+- Replaces SentenceTransformer and cosine similarity; no model download, embedding index or vector database.
+- The model sees the unresolved question, bounded recognized resume section excerpts and the labels of non-null/non-conflicting configured questions. Dedicated contact fields, browser state (cookies, selectors and application-page URLs), and stored answer-value fields are not included in the payload. Source text itself can contain personal information or answer-like text; inspect the exact serialized JSON preview before each `SEARCH`. Declining sends nothing. The LLM cannot search arbitrary files, generate application actions or change the answer bank.
+- Each authorized search uses the configured Agents API model in a fresh session with environment `none` and no native tools. At most 300 candidate rows and 64 KB of serialized input; larger inputs skip search without sending data. The strict JSON output contains up to five resume IDs and five question IDs; unknown, duplicated, cross-kind, invented or malformed references stop the search/workflow without retry. There are no model-generated answer strings or confidence scores.
+- Resolve references against local source records, display the verbatim excerpt or configured value, then type `USE <candidate ID>` to confirm its use, enter an independent answer, or leave blank. Exact select/radio/checkbox option validation still applies. The normal plan approval, verified execution, review and per-answer SAVE are unchanged. Treat LLM matching as a suggestion, never a proof of equivalence or eligibility.
 
 ## 5. Browser and network policies
 
@@ -156,3 +182,36 @@ Offline Next accepts only a unique, visible, enabled native `button[type="button
 ## 6. Research and verification
 
 Existing local regression corpus, optional managed experiments, feedback capture and GEPA are retained, not expanded in this PR. Use `make tests` and `make ci` for regression validation. The [historical reference](legacy-reference.md) retains prior research instructions. Synthetic fixtures test behavior, not real ATS compatibility or live managed planning quality.
+
+## 7. LLM suitability audit
+
+LLMs should handle language ambiguity and evidence selection, not replace invariants or authorization.
+
+| Existing tool or responsibility | Decision | Reason |
+| --- | --- | --- |
+| `search_semantic_evidence` / semantic resume evidence extraction | **Switch to LLM** | A small resume and answer bank fit a bounded reference-based retrieval task; no embedding model is needed. The LLM selects verbatim source lines by meaning. |
+| `lookup_common_answer` / `map_fields` | **Hybrid** | Keep exact/curated aliases as the cheap, private fast path. The new LLM fallback handles paraphrases and unfamiliar questions; a human must confirm the cited value. |
+| `extract_resume` / PDF and contact extraction | **Hybrid** | Parse bytes, extract unique identifiers and recognize sections deterministically; semantic retrieval interprets those excerpts. Whole-resume LLM extraction/classification of unfamiliar headings or OCR could be a future opt-in extension; not needed for verified contact facts and would broaden private input. |
+| `search_resume` | **Keep deterministic** | Exact keyword search remains a useful local-only fallback and supports provenance, especially when managed search is declined. |
+| `draft_form_plan` / hosted public inspection | **Already LLM-backed** | Use managed reasoning and reviewed prompts rather than another model or local reasoning loop. |
+| `inspect_form` / `snapshot_form` / ATS adapters | **Keep deterministic** | DOM structure, unique locators, native options, disabled state and snapshot identity are observable facts. LLM interpretation may assist question-to-evidence mapping, never invent selectors or controls. |
+| `resume_status`, `load_common_answers`, `merge_reviewed_answers`, `remember_answers` | **Keep deterministic + human** | Hashes, parsing, conflict detection, consent, atomic persistence and nonportable-answer safeguards need exact behavior. |
+| `needs_human_input`, `confirm`, `ask_questions` | **Keep human as authority** | LLMs retrieve evidence and suggest matches; they cannot answer sensitive or unsupported questions, grant consent or approve execution. |
+| Chromium actions, network routes, URL/POST policy, receipt verification | **Keep deterministic** | Capability checks, network isolation, host validation, execution and verification are safety boundaries, not language tasks. |
+
+Future candidates: evidence-backed drafting of free-text application responses and broader semantic resume extraction, each requiring its own privacy/review contract. Do not change the safety boundary or GEPA/evaluation corpus in this PR.
+
+## 8. Central prompt registry
+
+All authored model prompts, task-message templates, model-visible function descriptions and terminal input prompts are defined in [`job_application_agent/prompts.py`](../job_application_agent/prompts.py). The previous `planner_prompts.py` is a compatibility re-export with no prompt definitions.
+
+| Prompt family | Consumers |
+| --- | --- |
+| Reference-only planner and reviewed variants | discovered planning, evaluation, prompt experiments |
+| Hosted inspection and fixture browser tasks | managed browser |
+| Synthetic fixture draft and revisions | managed fixture planner |
+| Semantic source-reference retrieval | managed semantic search |
+| GEPA reflection instructions, template and experimental aid | paused synthetic research only |
+| Human confirmation and question entry | CLI, browser, offline executor, answer memory, feedback |
+
+Existing planner strings/fingerprints and fixture task contracts are preserved. Dynamic form/evidence JSON is data assembled at call sites, not an authored instruction. No new prompt variants or evaluation data are introduced.

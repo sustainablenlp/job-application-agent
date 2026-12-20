@@ -165,3 +165,7 @@ The original production instructions are versioned as baseline-v1; reference-fir
 ## Tool-first workflow and human input
 
 Consolidated public tools and native schemas in job_application_agent/tools.py, re-exported by root tools.py. Added a common-answer template, resume freshness, local resolution and reviewed answer reuse, and an opt-in human-approved offline Next-button tool. README now links to docs/architecture.md for workflow and tool/network inventory. Research work paused; existing regression checks remain.
+
+## Semantic search and central prompts
+
+Replaced optional local embeddings with consent-gated Agents API semantic evidence retrieval and explicit source selection. Preserved existing prompt text/fingerprints while consolidating model, fixture, GEPA and human-input prompts in prompts.py. Kept exact lookup, digest, browser and network policies deterministic. GEPA and evaluation curation remain paused.

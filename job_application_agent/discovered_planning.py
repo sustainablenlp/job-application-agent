@@ -6,8 +6,9 @@ import json
 import re
 from typing import Any
 
+from job_application_agent import prompts
 from job_application_agent.discovery import FormSchema
-from job_application_agent.planner_prompts import BASELINE, planner_instructions
+from job_application_agent.prompts import BASELINE, planner_instructions
 from job_application_agent.managed import (
     AgentsClient, ManagedError, SYNTHETIC_PROFILE, ReviewFeedback, _run_turn,
     create_draft_payload, request_feedback, review_decision,
@@ -201,7 +202,7 @@ def review_discovered_plan(
                                          feedback=tuple(feedback), show=show, permitted=permitted)
         show(previous.as_json())
         decision = review_decision(
-            "Review #1: APPROVE, REVISE, or CANCEL? ", "APPROVE", ask, show,
+            prompts.PLAN_REVIEW_PROMPT, "APPROVE", ask, show,
         )
         if decision == "approve":
             show("Planning review approved. No real-site action or submission is enabled.")

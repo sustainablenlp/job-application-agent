@@ -33,14 +33,14 @@ class HumanEvidenceTests(unittest.TestCase):
 
     def test_semantic_candidates_are_never_accepted_without_typed_answer(self):
         tools = Mock()
-        tools.call.return_value = {"resume": [], "answers": [{"source_question": "Different question", "value": "No"}]}
+        tools.call.return_value = {"resume": [], "answers": [{"id":"q001", "source_question": "Different question", "value": "No"}]}
         schema = NS(fields=[field("f1", "Current question")])
         confirmed = {}
         shown = []
         self.assertEqual(resolve_required(schema, {}, ask=lambda _: "", show=shown.append,
                                           confirmed=confirmed, evidence_tools=tools), {})
         self.assertEqual(confirmed, {})
-        self.assertIn("not equivalent answers", " ".join(shown))
+        self.assertIn("not verified equivalent answers", " ".join(shown))
         tools.call.assert_called_once_with("search_semantic_evidence", {"query": "Current question"})
         result = resolve_required(schema, {}, ask=lambda _: "Yes", show=lambda _: None,
                                   confirmed=confirmed, evidence_tools=tools)
@@ -66,3 +66,23 @@ class HumanEvidenceTests(unittest.TestCase):
         self.assertEqual(confirmed, {"Additional skills": "Python", "Can you travel?": "No"})
         self.assertEqual(confirmed_fields, {"f1": "Additional skills", "f3": "Can you travel?"})
         self.assertFalse(needs_human_input(schema, resolved))
+
+    def test_explicit_use_resolves_source_value_but_never_bypasses_control_options(self):
+        tools = Mock()
+        tools.call.return_value = {"resume": [{"id": "r001", "text": "Python"}],
+                                   "answers": [{"id": "q001", "source_question": "Other", "value": "No"}]}
+        schema = NS(fields=[field("f1", "Current question")])
+        confirmed = {}
+        result = resolve_required(schema, {}, ask=lambda _: "USE q001", show=Mock(),
+                                  confirmed=confirmed, evidence_tools=tools)
+        self.assertEqual(result["f1"].value, "No")
+        self.assertEqual(confirmed, {"Current question": "No"})
+        result = resolve_required(schema, {}, ask=lambda _: "USE r001", show=Mock(),
+                                  evidence_tools=tools)
+        self.assertEqual(result["f1"].value, "Python")
+        schema = NS(fields=[field("f1", "Current question", "select",
+                                 options=[NS(label="Yes", disabled=False)])])
+        self.assertEqual(resolve_required(schema, {}, ask=lambda _: "USE q001", show=Mock(),
+                                          evidence_tools=tools), {})
+        self.assertEqual(resolve_required(schema, {}, ask=lambda _: "USE q999", show=Mock(),
+                                          evidence_tools=tools), {})

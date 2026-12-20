@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 
+from job_application_agent import prompts
 from job_application_agent.local_browser import LOCAL_FIXTURE_URL
 from job_application_agent.tools import inspect_form as inspect_local
 from job_application_agent.discovered_planning import review_discovered_plan
@@ -15,7 +16,7 @@ from job_application_agent.managed import (
 
 
 from job_application_agent.telemetry import span
-from job_application_agent.planner_prompts import BASELINE, CANDIDATE_VARIANTS, PROMPT_VARIANTS
+from job_application_agent.prompts import BASELINE, CANDIDATE_VARIANTS, PROMPT_VARIANTS
 from job_application_agent.prompt_experiment import DEFAULT_REPEATS, MAX_REPEATS
 from job_application_agent.gepa_optimizer import (
     DEFAULT_METRIC_CALLS, MIN_METRIC_CALLS, MAX_METRIC_CALLS, DEFAULT_REFLECTION_CALLS, MAX_REFLECTION_CALLS,
@@ -69,18 +70,19 @@ def _main() -> int:
     ]:
         command = commands.add_parser(name, help=description)
         command.add_argument("session_id", nargs="?", default=os.getenv("SESSION_ID"))
-    evidence = commands.add_parser("applicant-evidence", help="Inspect local evidence or search it with an optional local embedding model.")
+    evidence = commands.add_parser("applicant-evidence", help="Inspect evidence locally or explicitly authorize managed semantic search.")
     evidence.add_argument("--resume", type=Path, required=True)
     evidence.add_argument("--answers", type=Path, required=True)
     evidence.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
-    evidence.add_argument("--query", help="Semantic search query; requires --embedding-model.")
-    evidence.add_argument("--embedding-model", type=Path, help="Trusted local SentenceTransformer directory.")
+    evidence.add_argument("--query", help="Semantic search query; requires --semantic-search.")
+    evidence.add_argument("--semantic-search", action="store_true", help="Offer an explicitly authorized managed search.")
+    evidence.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
     prep = commands.add_parser("prepare-offline", help="Approve and fill an isolated browser; never submit.")
     prep.add_argument("url", nargs="?", default=os.getenv("JOB_URL"))
     prep.add_argument("--resume", type=Path, required=True)
     prep.add_argument("--answers", type=Path, required=True)
     prep.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
-    prep.add_argument("--embedding-model", type=Path, help="Opt into local evidence suggestions during human resolution.")
+    prep.add_argument("--semantic-search", action="store_true", help="Offer managed LLM evidence search with an exact input preview and per-query consent.")
     prep.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
     prep.add_argument("--max-pages", type=int, default=1, metavar="N",
                       help="Opt into up to N separately reviewed application pages (1-10).")
@@ -174,20 +176,24 @@ def _main() -> int:
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
             return 0 if prepare_application(client, args.url, args.model, args.resume,
                                         args.answers, args.resume_cache, online_paths=args.allow_post_path,
-                                        embedding_model=args.embedding_model, max_pages=args.max_pages,
+                                        semantic_search=args.semantic_search, max_pages=args.max_pages,
                                         upload_receipt=args.upload_receipt,
                                         capture_feedback=args.capture_feedback, auto_next=args.auto_next) else 1
         if args.command == "applicant-evidence":
-            if (args.query is None) != (args.embedding_model is None):
-                parser.error("Semantic search requires both --query and --embedding-model.")
+            if (args.query is not None) != args.semantic_search:
+                parser.error("Semantic search requires both --query and --semantic-search.")
             from job_application_agent.tools import load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers
-            with span("resume_read"):
-                candidates = cached_resume_candidates(args.resume, args.resume_cache)
+            if len({args.resume.resolve(), args.answers.resolve(), args.resume_cache.resolve()}) != 3:
+                raise ValueError("Resume, common answers and resume cache must be separate files.")
             with span("answer_load"):
                 answers = load_answers(args.answers)
+            with span("resume_read"):
+                candidates = cached_resume_candidates(args.resume, args.resume_cache)
             if args.query is not None:
                 from job_application_agent.tools import search_semantic_evidence
-                output = search_semantic_evidence(candidates, answers, args.query, args.embedding_model)
+                output = search_semantic_evidence(candidates, answers, args.query,
+                                                  client=AgentsClient(os.getenv("OPENAI_API_KEY", "")),
+                                                  model=args.model, ask=input, show=print)
             else:
                 output = {"resume_candidates": candidates, "configured_answers": answers}
             print(json.dumps(output, indent=2))
@@ -224,7 +230,7 @@ def _main() -> int:
             if args.resume or args.answers:
                 if not args.resume or not args.answers:
                     parser.error("Private planning requires both --resume and --answers.")
-                if input("Use private applicant evidence for local review only? [y/N] ").strip().lower() != "y":
+                if input(prompts.PRIVATE_REVIEW_PROMPT).strip().lower() != "y":
                     return 1
                 from job_application_agent.tools import load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers
                 from job_application_agent.tools import map_fields as private_mappings
@@ -238,7 +244,7 @@ def _main() -> int:
                     return 0 if review_discovered_plan(client, schema, args.model) else 1
                 return 0 if review_discovered_plan(client, schema, args.model, permitted=permitted) else 1
         if args.command == "demo-local":
-            if input("Confirm local synthetic fixture (type TEST): ") != "TEST":
+            if input(prompts.LOCAL_FIXTURE_PROMPT) != "TEST":
                 print("Demo cancelled.")
                 return 1
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
@@ -250,7 +256,7 @@ def _main() -> int:
             parser.error("Set JOB_URL or provide an application URL.")
         validate_url(args.url)
         if args.command == "demo":
-            if input("Confirm this is your own inert test fixture (type TEST): ") != "TEST":
+            if input(prompts.HOSTED_FIXTURE_PROMPT) != "TEST":
                 print("Demo cancelled.")
                 return 1
         client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))

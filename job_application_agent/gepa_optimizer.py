@@ -12,7 +12,8 @@ from job_application_agent.evaluation import (
     _case_result, _report, expected_actions, expected_snapshot, load_cases,
 )
 from job_application_agent.managed import _run_turn, create_draft_payload
-from job_application_agent.planner_prompts import BASELINE, planner_instructions
+from job_application_agent import prompts
+from job_application_agent.prompts import BASELINE, planner_instructions
 from job_application_agent.private_planning import private_mappings
 from job_application_agent.prompt_experiment import _assess, DEFAULT_REPEATS, MAX_REPEATS
 
@@ -27,14 +28,6 @@ MAX_METRIC_CALLS = 48
 DEFAULT_REFLECTION_CALLS = 4
 MAX_REFLECTION_CALLS = 8
 SEED = {COMPONENT: ""}
-REFLECTION_TEMPLATE = (
-    "Improve only a generic supplementary decision aid for a reference-only form planner. "
-    "The fixed contract in the examples is immutable. Never encode example IDs or answers. "
-    "Use the error diagnostics to improve completeness and correct abstention. "
-    "Return only the revised plain-text aid in triple backticks (at most 2000 characters).\n"
-    "Current aid:\n<curr_param>\nSynthetic feedback:\n<side_info>"
-)
-
 
 class ResearchBudgetExceeded(ValueError):
     pass
@@ -54,10 +47,7 @@ def _instructions(text):
     base = planner_instructions()
     if not text.strip():
         return base
-    return (
-        base + "\nExperimental decision aid (subordinate to the fixed contract above):\n"
-        + text + "\nThe fixed allowed-action, output and privacy contract still applies."
-    )
+    return prompts.experimental_decision_aid(base, text)
 
 
 def _fingerprint(text):
@@ -176,12 +166,7 @@ class ManagedReflector:
         payload = create_draft_payload(self.model)
         payload["environment"] = {"type": "none"}
         payload["agent"]["tools"] = []
-        payload["agent"]["instructions"] = (
-            "You are a prompt-optimization researcher working only on synthetic form-planning evaluation. "
-            "Propose a concise, general decision aid for the planner as requested by the optimization task. "
-            "Do not change its fixed allowed-action and privacy rules. Do not encode example-specific "
-            "field IDs or answers. Do not request applicant data, tools, browser access or external actions."
-        )
+        payload["agent"]["instructions"] = prompts.REFLECTION_INSTRUCTIONS
         return _run_turn(self.client, payload, prompt, host=None, show=lambda _: None, show_output=False)
 
 
@@ -239,7 +224,7 @@ def run_gepa_experiment(*, client, model, reflection_model, max_metric_calls=DEF
         # independently of GEPA's own between-iteration stopping checks.
         outcome = gepa.optimize(
             seed_candidate=dict(SEED), trainset=train, valset=validation, adapter=adapter,
-            reflection_lm=reflector, reflection_prompt_template=REFLECTION_TEMPLATE, max_metric_calls=max_metric_calls - len(validation) - 2,
+            reflection_lm=reflector, reflection_prompt_template=prompts.REFLECTION_TEMPLATE, max_metric_calls=max_metric_calls - len(validation) - 2,
             stop_callbacks=[lambda _: reflector.calls >= max_reflection_calls],
             reflection_minibatch_size=1, seed=0, use_merge=False, logger=_QuietLogger(),
             run_dir=None, use_wandb=False, use_mlflow=False, display_progress_bar=False,

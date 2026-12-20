@@ -2,16 +2,15 @@
 from dataclasses import asdict
 import re
 from job_application_agent.evidence_matching import resolve_answer
-from job_application_agent.semantic_evidence import SemanticEvidenceIndex
 
 from job_application_agent.tools import LOCAL_EVIDENCE_SCHEMAS as TOOL_SCHEMAS
 
 
 class EvidenceTools:
-    def __init__(self, candidates, answers, *, encode=None):
+    def __init__(self, candidates, answers, *, semantic_search=None):
         self._candidates = candidates
         self._answers = answers
-        self._semantic = SemanticEvidenceIndex(candidates, answers, encode) if encode is not None else None
+        self._semantic = semantic_search
 
     def call(self, name, arguments):
         if name not in {tool["name"] for tool in TOOL_SCHEMAS}:
@@ -26,7 +25,7 @@ class EvidenceTools:
             return asdict(evidence) if evidence else None
         if name == "search_semantic_evidence":
             if self._semantic is None:
-                raise ValueError("Semantic search requires an explicitly configured local embedding model.")
+                raise ValueError("Semantic search requires an explicitly authorized managed search.")
             return self._semantic.search(arguments[key])
         terms = set(re.findall(r"\w+", arguments[key].casefold()))
         if not terms:

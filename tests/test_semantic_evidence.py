@@ -1,106 +1,99 @@
-import sys
-import tempfile
+"""Managed semantic evidence is opt-in, bounded and reference-only."""
+import json
 import unittest
-from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from job_application_agent.managed import ManagedError
+from job_application_agent.prompts import SEMANTIC_EVIDENCE_INSTRUCTIONS
+from job_application_agent.semantic_evidence import SemanticEvidenceSearch, MAX_CANDIDATES
+from job_application_agent.tools import search_semantic_evidence
 from job_application_agent.evidence_tools import EvidenceTools
-from job_application_agent.semantic_evidence import LocalSentenceEncoder, TOP_K
 
 
 class SemanticEvidenceTests(unittest.TestCase):
-    def test_nonlexical_retrieval_and_provenance(self):
-        vectors = {
-            "Built distributed pipelines": [3, 0],
-            "Graphic design": [0, 1],
-            "Describe your scalable infrastructure work": [2, 1],
-            "Backend architecture": [1, 0],
-        }
-        encoder = Mock(side_effect=lambda texts: [vectors[text] for text in texts])
-        tools = EvidenceTools(
-            {"section_experience": ["Graphic design", "Built distributed pipelines"],
-             "email": ["private@example.com"]},
-            {"Describe your scalable infrastructure work": "Worked on confidential project"},
-            encode=encoder,
-        )
-        query = {"query": "Backend architecture"}
-        self.assertEqual(tools.call("search_resume", query), [])
-        result = tools.call("search_semantic_evidence", query)
-        self.assertEqual(result["resume"], [{"section": "section_experience", "line_index": 1,
-                                             "text": "Built distributed pipelines", "similarity": 1.0,
-                                             "match": "semantic_candidate"}])
-        self.assertEqual(result["answers"][0]["source_question"], "Describe your scalable infrastructure work")
-        self.assertEqual(result["answers"][0]["value"], "Worked on confidential project")
-        self.assertEqual(result["answers"][0]["similarity"], 0.8944)
-        # Only the question, not the answer value or extracted contact candidates,
-        # is sent to the local encoder; the managed resolver still abstains.
-        self.assertEqual(encoder.call_args_list[0].args[0], ["Graphic design", "Built distributed pipelines",
-                                                            "Describe your scalable infrastructure work"])
-        self.assertIsNone(tools.call("lookup_common_answer", {"question": query["query"]}))
-        self.assertEqual(tools.call("search_semantic_evidence", query), result)
-        self.assertEqual(encoder.call_count, 3)  # corpus indexed once, query twice
+    def setUp(self):
+        self.candidates = {"section_skills": ["Python, SQL", "Java"],
+                           "email": ["excluded-contact@example.invalid"]}
+        self.answers = {"Are you willing to relocate?": "PRIVATE_ANSWER",
+                        "Will you require sponsorship in the future?": "No",
+                        "Unanswered": None}
+        self.client, self.show = Mock(), Mock()
+        self.query = "Would you move for this role?"
 
-    def test_unresolved_answers_excluded(self):
-        encoder = Mock(side_effect=lambda texts: [[1, 0] for _ in texts])
-        tools = EvidenceTools({}, {"Are you willing to relocate?": "Yes",
-                                   "Willing to relocate": "No", "Salary": None,
-                                   "Consent": "  ", "Experience": "Five years"}, encode=encoder)
-        result = tools.call("search_semantic_evidence", {"query": "career"})
-        self.assertEqual([entry["source_question"] for entry in result["answers"]], ["Experience"])
-        self.assertEqual(encoder.call_args_list[0].args[0], ["Experience"])
+    @patch("job_application_agent.semantic_evidence._run_turn",
+           return_value='{"resume":["r002","r001"],"answers":["q001"]}')
+    def test_authorized_managed_search_only_source_references(self, turn):
+        result = search_semantic_evidence(self.candidates, self.answers, self.query,
+                    client=self.client, model="model", ask=lambda _: "SEARCH", show=self.show)
+        self.assertEqual([r["text"] for r in result["resume"]], ["Java", "Python, SQL"])
+        self.assertEqual(result["answers"], [{"id": "q001", "value": "PRIVATE_ANSWER",
+            "source_question": "Are you willing to relocate?", "match": "semantic_candidate"}])
+        client, payload, message = turn.call_args.args
+        self.assertIs(client, self.client)
+        self.assertEqual(payload["environment"], {"type": "none"})
+        self.assertEqual(payload["agent"]["tools"], [])
+        self.assertEqual(payload["agent"]["instructions"], SEMANTIC_EVIDENCE_INSTRUCTIONS)
+        self.assertFalse(turn.call_args.kwargs["show_output"])
+        self.assertIsNone(turn.call_args.kwargs["host"])
+        data = json.loads(message)
+        self.assertEqual(data["query"], self.query)
+        self.assertEqual(len(data["candidates"]), 4)
+        for secret in ("PRIVATE_ANSWER", "excluded-contact@example.invalid", "Unanswered"):
+            self.assertNotIn(secret, message)
+        self.assertIn(message, [c.args[0] for c in self.show.call_args_list])
 
-    def test_bounded_deterministic_ties_and_no_matches(self):
-        encoder = Mock(side_effect=lambda texts: [[0, 1] if text == "unrelated" else [1, 0]
-                                                  for text in texts])
-        tools = EvidenceTools({"section_skills": [f"skill {i}" for i in range(10)]},
-                              {f"question {i}": str(i) for i in range(10)}, encode=encoder)
-        result = tools.call("search_semantic_evidence", {"query": "related"})
-        self.assertEqual([item["line_index"] for item in result["resume"]], list(range(TOP_K)))
-        self.assertEqual([item["source_question"] for item in result["answers"]],
-                         [f"question {i}" for i in range(TOP_K)])
-        self.assertEqual(tools.call("search_semantic_evidence", {"query": "unrelated"}),
-                         {"resume": [], "answers": []})
+    @patch("job_application_agent.semantic_evidence._run_turn")
+    def test_no_consent_no_api_and_empty_search(self, turn):
+        ask = Mock(return_value="")
+        search = SemanticEvidenceSearch(self.candidates, self.answers, client=self.client,
+                                         model="m", ask=ask, show=self.show)
+        self.assertEqual(search.search(self.query), {"resume": [], "answers": []})
+        ask.assert_called_once()
+        empty = SemanticEvidenceSearch({}, {"Unknown": None}, client=self.client,
+                                       model="m", ask=ask, show=self.show)
+        self.assertEqual(empty.search(self.query), {"resume": [], "answers": []})
+        ask.assert_called_once()
+        turn.assert_not_called()
+        self.client.assert_not_called()
 
-    def test_empty_index_and_unconfigured_search(self):
-        encoder = Mock()
-        tools = EvidenceTools({"phone": ["private"]}, {"missing": None}, encode=encoder)
-        self.assertEqual(tools.call("search_semantic_evidence", {"query": "test"}),
-                         {"resume": [], "answers": []})
-        encoder.assert_not_called()
-        with self.assertRaisesRegex(ValueError, "explicitly configured"):
-            EvidenceTools({}, {}).call("search_semantic_evidence", {"query": "test"})
+    @patch("job_application_agent.semantic_evidence._run_turn")
+    def test_conflicting_answer_sources_excluded_and_budget_fails_closed(self, turn):
+        ask = Mock(return_value="SEARCH")
+        search = SemanticEvidenceSearch({}, {"Are you willing to relocate?": "Yes",
+            "Willing to relocate": "No"}, client=self.client, model="m", ask=ask, show=self.show)
+        self.assertEqual(search.search(self.query), {"resume": [], "answers": []})
+        big = SemanticEvidenceSearch({"section_skills": ["line"] * (MAX_CANDIDATES + 1)}, {},
+                                     client=self.client, model="m", ask=ask, show=self.show)
+        self.assertEqual(big.search(self.query), {"resume": [], "answers": []})
+        ask.assert_not_called()
+        turn.assert_not_called()
+
+    @patch("job_application_agent.semantic_evidence._run_turn")
+    def test_malformed_unknown_cross_kind_duplicate_and_literal_output_rejected(self, turn):
+        search = SemanticEvidenceSearch(self.candidates, self.answers, client=self.client,
+                              model="m", ask=lambda _: "SEARCH", show=self.show)
+        for response in [
+            'not json', '{"resume":[],"answers":[],"extra":true}',
+            '{"resume":["r999"],"answers":[]}', '{"resume":["q001"],"answers":[]}',
+            '{"resume":["r001","r001"],"answers":[]}',
+            '{"resume":[],"answers":["PRIVATE_ANSWER"]}',
+            '{"resume":[],"resume":[],"answers":[]}',
+            '{"resume":[],"answers":[{"id":"q001","value":"invented"}]}',
+            '{"resume":["r001"],"answers":["r001"]}',
+        ]:
+            with self.subTest(response=response):
+                turn.return_value = response
+                with self.assertRaisesRegex(ManagedError, "valid source references") as ctx:
+                    search.search(self.query)
+                self.assertNotIn("PRIVATE_ANSWER", str(ctx.exception))
+
+    def test_local_dispatch_requires_configured_search_and_valid_query(self):
+        tools = EvidenceTools(self.candidates, self.answers)
+        with self.assertRaisesRegex(ValueError, "explicitly authorized"):
+            tools.call("search_semantic_evidence", {"query": self.query})
+        search = Mock()
+        tools = EvidenceTools(self.candidates, self.answers, semantic_search=search)
         for query in [" ", "x" * 501, None]:
             with self.assertRaises(ValueError):
                 tools.call("search_semantic_evidence", {"query": query})
-
-    def test_invalid_vectors_fail_closed(self):
-        for bad in [[], [[0]], [[float("nan")]], [[float("inf")]], [[1], [1]], [[1], [1, 2]]]:
-            with self.subTest(bad=bad):
-                tools = EvidenceTools({"section_skills": ["one"]}, {}, encode=lambda _: bad)
-                with self.assertRaisesRegex(ValueError, "valid local embeddings"):
-                    tools.call("search_semantic_evidence", {"query": "test"})
-        encoder = Mock(side_effect=[[[1, 0]], [[1]]])
-        tools = EvidenceTools({"section_skills": ["one"]}, {}, encode=encoder)
-        with self.assertRaisesRegex(ValueError, "dimensions changed"):
-            tools.call("search_semantic_evidence", {"query": "test"})
-
-    def test_encoder_is_local_only_and_lazy(self):
-        model = Mock()
-        model.encode.return_value.tolist.return_value = [[1, 0]]
-        factory = Mock(return_value=model)
-        with tempfile.TemporaryDirectory() as folder, patch.dict(
-                sys.modules, {"sentence_transformers": SimpleNamespace(SentenceTransformer=factory)}):
-            encoder = LocalSentenceEncoder(folder)
-            factory.assert_not_called()
-            self.assertEqual(encoder(["query"]), [[1, 0]])
-            self.assertEqual(encoder(["another"]), [[1, 0]])
-            factory.assert_called_once_with(str(Path(folder).resolve()), device="cpu", local_files_only=True,
-                                            trust_remote_code=False, model_kwargs={"use_safetensors": True})
-            model.encode.assert_called_with(["another"], show_progress_bar=False, convert_to_numpy=True)
-            model.encode.side_effect = RuntimeError("private error body")
-            with self.assertRaisesRegex(ValueError, "Local embedding model failed") as ctx:
-                encoder(["query"])
-            self.assertNotIn("private error body", str(ctx.exception))
-            with self.assertRaisesRegex(ValueError, "existing local directory"):
-                LocalSentenceEncoder(Path(folder) / "missing")
+        search.assert_not_called()

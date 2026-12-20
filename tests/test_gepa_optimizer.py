@@ -11,7 +11,7 @@ from job_application_agent.gepa_optimizer import (
     _candidate_text, _fingerprint, _instructions, run_gepa_experiment,
 )
 from job_application_agent.managed_tools import INSPECT_MAPPING
-from job_application_agent.planner_prompts import planner_instructions, prompt_fingerprint
+from job_application_agent.prompts import planner_instructions, prompt_fingerprint
 
 
 class OptimizerBoundaryTests(unittest.TestCase):

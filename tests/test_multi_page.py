@@ -54,7 +54,7 @@ class MultiPageTests(unittest.TestCase):
         ask = Mock(side_effect=decisions)
         return prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
                              {}, {}, b"pdf", max_pages=max_pages, online_paths=paths,
-                             embedding_model=None, ask=ask, show=self.show)
+                             semantic_search=False, ask=ask, show=self.show)
 
     def test_fresh_snapshot_plan_and_typed_answers_on_each_page(self):
         first, second = form("Question one"), form("Question two")
@@ -155,10 +155,44 @@ class MultiPageTests(unittest.TestCase):
         self.snapshots.side_effect = [form("First"), form("Second")]
         with patch("job_application_agent.approved_executor.click_next_offline", return_value=True) as click:
             reviewed = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
-                {}, {}, b"pdf", max_pages=2, online_paths=(), embedding_model=None,
+                {}, {}, b"pdf", max_pages=2, online_paths=(), semantic_search=False,
                 ask=Mock(side_effect=["RESOLVE", "one", "APPROVE", "REVIEWED", "NEXT",
                                       "RESOLVE", "two", "APPROVE", "REVIEWED"]),
                 show=self.show, auto_next=True)
         self.assertEqual(reviewed, [{"First": "one"}, {"Second": "two"}])
         click.assert_called_once()
         self.transition.assert_not_called()
+
+    def test_semantic_search_requires_consent_and_explicit_use_before_planning(self):
+        self.snapshots.side_effect = [form("Would you move for the role?")]
+        with patch("job_application_agent.semantic_evidence._run_turn",
+                   return_value='{"resume":[],"answers":["q001"]}') as search:
+            reviewed = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
+                {}, {"Are you willing to relocate?": "Yes"}, b"pdf", max_pages=1,
+                online_paths=(), semantic_search=True,
+                ask=Mock(side_effect=["RESOLVE", "SEARCH", "USE q001", "APPROVE", "REVIEWED"]),
+                show=self.show)
+        self.assertEqual(reviewed, [{"Would you move for the role?": "Yes"}])
+        self.assertEqual(self.execute.call_args.args[3]["f001"].value, "Yes")
+        search.assert_called_once()
+        self.assertNotIn('"value"', search.call_args.args[2])
+        self.assertEqual(self.draft.call_args.kwargs["permitted"]["f001"].value, "Yes")
+
+    def test_declined_semantic_search_falls_back_to_local_answer(self):
+        self.snapshots.side_effect = [form("Would you move for the role?")]
+        with patch("job_application_agent.semantic_evidence._run_turn") as search:
+            reviewed = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
+                {}, {"Are you willing to relocate?": "Yes"}, b"pdf", max_pages=1,
+                online_paths=(), semantic_search=True,
+                ask=Mock(side_effect=["RESOLVE", "", "No", "APPROVE", "REVIEWED"]), show=self.show)
+        self.assertEqual(reviewed, [{"Would you move for the role?": "No"}])
+        search.assert_not_called()
+
+    def test_known_exact_question_does_not_invoke_semantic_search(self):
+        self.snapshots.side_effect = [form("First name")]
+        with patch("job_application_agent.semantic_evidence._run_turn") as search:
+            reviewed = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
+                {}, {"First name": "Alex"}, b"pdf", max_pages=1, online_paths=(),
+                semantic_search=True, ask=Mock(side_effect=["APPROVE", "REVIEWED"]), show=self.show)
+        self.assertEqual(reviewed, [{}])
+        search.assert_not_called()

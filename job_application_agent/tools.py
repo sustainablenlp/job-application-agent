@@ -1,12 +1,14 @@
 """Public application-tool API.
 
 Local orchestration calls these typed Python interfaces. Only inspect_mapping is
-registered as an OpenAI Agents API function; local data and browser/network
-capabilities are not exposed to the managed model. Lazy imports keep the API
-available without browser/optional ML initialization and avoid circular imports.
+registered as an OpenAI Agents API function; the planner has no raw values or
+browser/network capabilities. A separately authorized semantic search can send
+previewed evidence text to an isolated managed session. Lazy imports keep the API
+available without browser or managed API initialization and avoid circular imports.
 """
 from copy import deepcopy
 from dataclasses import dataclass
+from job_application_agent import prompts
 
 
 @dataclass(frozen=True)
@@ -19,18 +21,18 @@ class ToolSpec:
 # Single source of truth for the native managed tool and local evidence schemas.
 INSPECT_MAPPING = {
     "type": "function", "name": "inspect_mapping",
-    "description": "Inspect the permitted action reference for an observed field.",
+    "description": prompts.INSPECT_MAPPING_DESCRIPTION,
     "parameters": {"type": "object", "properties": {"field": {"type": "string"}},
                    "required": ["field"], "additionalProperties": False},
 }
 LOCAL_EVIDENCE_SCHEMAS = (
-    {"name": "lookup_common_answer", "description": "Resolve a configured answer with provenance.",
+    {"name": "lookup_common_answer", "description": prompts.LOOKUP_ANSWER_DESCRIPTION,
      "parameters": {"type": "object", "properties": {"question": {"type": "string"}},
                     "required": ["question"], "additionalProperties": False}},
-    {"name": "search_resume", "description": "Find verbatim resume evidence by keyword.",
+    {"name": "search_resume", "description": prompts.SEARCH_RESUME_DESCRIPTION,
      "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
                     "required": ["query"], "additionalProperties": False}},
-    {"name": "search_semantic_evidence", "description": "Find local resume and answer candidates for human review only.",
+    {"name": "search_semantic_evidence", "description": prompts.SEMANTIC_EVIDENCE_DESCRIPTION,
      "parameters": {"type": "object", "properties": {"query": {"type": "string"}},
                     "required": ["query"], "additionalProperties": False}},
 )
@@ -61,9 +63,13 @@ def load_common_answers(path):
     return load_answers(path)
 
 
-def evidence_session(candidates, answers, *, encode=None):
+def evidence_session(candidates, answers, *, client=None, model=None, ask=input, show=print):
     from job_application_agent.evidence_tools import EvidenceTools
-    return EvidenceTools(candidates, answers, encode=encode)
+    search = None
+    if client is not None:
+        from job_application_agent.semantic_evidence import SemanticEvidenceSearch
+        search = SemanticEvidenceSearch(candidates, answers, client=client, model=model, ask=ask, show=show)
+    return EvidenceTools(candidates, answers, semantic_search=search)
 
 
 def lookup_common_answer(answers, question):
@@ -74,9 +80,10 @@ def search_resume(candidates, query):
     return evidence_session(candidates, {}).call("search_resume", {"query": query})
 
 
-def search_semantic_evidence(candidates, answers, query, embedding_model):
-    from job_application_agent.semantic_evidence import LocalSentenceEncoder
-    return evidence_session(candidates, answers, encode=LocalSentenceEncoder(embedding_model)).call(
+def search_semantic_evidence(candidates, answers, query, *, client, model, ask=input, show=print):
+    if client is None or not isinstance(model, str) or not model.strip():
+        raise ValueError("Managed semantic search requires a client and model.")
+    return evidence_session(candidates, answers, client=client, model=model, ask=ask, show=show).call(
         "search_semantic_evidence", {"query": query})
 
 
@@ -240,11 +247,11 @@ def upload_receipt_verifier(expectation):
 
 
 def prepare_application(client, url, model, resume, answers, cache, *, online_paths=(),
-                        embedding_model=None, max_pages=1, upload_receipt=None, capture_feedback=False,
+                        semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
                         auto_next=False, ask=input, show=print):
     from job_application_agent.approved_executor import prepare_offline
     return prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
-                           embedding_model=embedding_model, max_pages=max_pages, upload_receipt=upload_receipt,
+                           semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
                            capture_feedback=capture_feedback, auto_next=auto_next, ask=ask, show=show)
 
 
@@ -254,10 +261,10 @@ TOOL_CATALOG = tuple(ToolSpec(*row) for row in (
     ("resume_status", "local", "Check the PDF against the previous extraction."),
     ("load_resume_evidence", "local+human", "Confirm cache reuse or re-extract."),
     ("load_common_answers", "local", "Load the prefilled JSON question bank."),
-    ("evidence_session", "local", "Build a scoped private evidence tool session."),
+    ("evidence_session", "local", "Build a private evidence session with optional consent-gated managed retrieval."),
     ("lookup_common_answer", "local", "Resolve exact/curated question with provenance."),
     ("search_resume", "local", "Find verbatim keyword evidence."),
-    ("search_semantic_evidence", "local", "Opt-in local semantic candidates for human review."),
+    ("search_semantic_evidence", "managed+human+local", "Authorized LLM retrieval of local source references for human review."),
     ("map_fields", "local", "Build action/reference permissions from local evidence."),
     ("needs_human_input", "local", "Detect unresolved required or eligible optional questions."),
     ("confirm", "human", "Require a fixed approval or cancellation token."),

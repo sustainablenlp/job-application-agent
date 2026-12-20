@@ -218,7 +218,7 @@ class WorkflowFeedbackTests(unittest.TestCase):
             patch("job_application_agent.online_handoff.manual_transition", return_value=True),
         ):
             result = prepare_pages(Mock(), Mock(), Mock(), "jobs.example.com", URL, "model", {}, {}, b"pdf",
-                                   max_pages=2, online_paths=(), embedding_model=None,
+                                   max_pages=2, online_paths=(), semantic_search=False,
                                    ask=Mock(side_effect=["RESOLVE", MARKER, "APPROVE", "REVIEWED", "NEXT",
                                                          "RESOLVE", MARKER, "CANCEL"]),
                                    show=Mock(), capture=capture)

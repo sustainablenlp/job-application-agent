@@ -298,7 +298,7 @@ class MultiPageIntegrationTests(unittest.TestCase):
                 ):
                     reviewed = prepare_pages(Mock(), context, page, "jobs.example.com", url, "gpt-6-luna",
                                              {}, {"First name": "Alex", "Last name": "Example"}, b"pdf",
-                                             max_pages=2, online_paths=(), embedding_model=None,
+                                             max_pages=2, online_paths=(), semantic_search=False,
                                              ask=lambda _: next(decisions), show=Mock(), capture=capture, auto_next=auto_next)
                 self.assertEqual(reviewed, [{}, {}])
                 report = capture.finish("completed")

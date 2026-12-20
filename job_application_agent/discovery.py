@@ -9,6 +9,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from job_application_agent import prompts
 from job_application_agent.managed import ManagedError, validate_url
 from job_application_agent.ats_adapters import GENERIC, select_adapter
 
@@ -346,7 +347,7 @@ def _human_inspection(
         "use CANCEL if you cannot complete sign-in. No credentials should be entered in the terminal."
     )
     if not _manual_decision(
-        "Human handoff: CONTINUE to take a read-only snapshot, or CANCEL? ", "CONTINUE", ask, show,
+        prompts.DISCOVERY_CONTINUE_PROMPT, "CONTINUE", ask, show,
     ):
         return FormSchema(_redacted_url(url), (), ("Human handoff cancelled; no form inspection.",),
                           human_handoff=True)
@@ -362,10 +363,7 @@ def inspect_local(
     if not 0 <= settle_ms <= 10000:
         raise ValueError("Set --settle-ms between 0 and 10000.")
     if human_login and not _manual_decision(
-        "Open a temporary browser for YOU to sign in and navigate? Normal website network "
-        "requests (including authentication POSTs and redirects) are permitted only during "
-        "this manual phase. The agent will not enter credentials or interact with forms. "
-        "Type START or CANCEL: ", "START", ask, show,
+        prompts.DISCOVERY_START_PROMPT, "START", ask, show,
     ):
         return FormSchema(_redacted_url(url), (), ("Human handoff cancelled before browser launch.",),
                           human_handoff=True)
