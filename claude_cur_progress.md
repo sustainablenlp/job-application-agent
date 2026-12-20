@@ -51,3 +51,11 @@
 - Made Chromium provisioning a Make prerequisite of browser integration tests and local demo launches (including the generic launcher); CI passes its Linux dependency-install flag directly to the browser test target.
 
 - Audited the Make dependency graph: removed redundant virtualenv dependencies, kept session diagnostics/cleanup independent of third-party installs, matched generic launcher prerequisites to dedicated commands, added `make ci` for local/CI parity, and made screenshot parent directory creation automatic.
+
+## Public form discovery and schema-backed planning
+
+- Added `make inspect-local JOB_URL=...` for read-only Chromium snapshots of public application controls, with fixed DOM extraction, candidate locators, required/disabled flags, options and explicit blockers. Fresh context, same-host HTTPS GET/HEAD guard, blocked redirects/non-read methods/WebSockets and service workers disabled; no automated clicks, form entry, login or submission.
+- Added `make draft-local JOB_URL=...` for a network-disabled GPT proposal based on the observed field IDs and compatible synthetic profile references. Strict validation rejects unknown/extra/duplicate fields, unexpected mappings and model-supplied values. Review #1 loops on rejection; approval cannot trigger real-site execution.
+- Added offline tests for the guard, plan validation, feedback and automatic browser prerequisites plus a dynamic Chromium fixture test. Real Workday form access remains to be validated on the laptop; full real applicant profile and execution are later milestones.
+
+- Added main-document HTTP status and bounded browser/network diagnostics after a public form returned an unspecified HTTP error. The same URL opens manually for the operator; the actual automated-session status still needs to be captured before attributing or fixing the site-specific failure. Read-only restrictions remain unchanged.
