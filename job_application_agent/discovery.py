@@ -235,12 +235,40 @@ def _manual_decision(prompt: str, positive: str, ask: Callable[[str], str],
         show(f"Enter {positive} or CANCEL. Never enter credentials in the terminal.")
 
 
+def _origin_label(url: str | None) -> str:
+    """Diagnostic scheme/hostname/port only; never expose paths or session tokens."""
+    if not url:
+        return "unavailable"
+    try:
+        parts = urlsplit(url)
+        scheme = parts.scheme
+        if scheme in {"http", "https"} and parts.hostname:
+            hostname = parts.hostname
+            if not re.fullmatch(r"[a-z0-9.-]{1,253}", hostname):
+                return f"{scheme}: (hostname omitted)"
+            return f"{scheme}://{hostname}" + (f":{parts.port}" if parts.port else "")
+        if scheme in {"about", "chrome-error", "chrome", "data", "file", "blob"}:
+            return f"{scheme}:"
+    except ValueError:
+        pass
+    return "unavailable"
+
+
 def snapshot_after_handoff(context: Any, page: Any, host: str, url: str) -> FormSchema:
     """Stop network activity before observing the human-navigated main document.
 
     No reload, session export, cookie/storage access, click or form operation.
     Offline mode and routing restrict page traffic; not an OS-level firewall.
     """
+    # The human has released control; read only the tab URL before and after
+    # switching offline so an unfinished sign-in is distinguishable from
+    # a navigation error caused by the offline transition.
+    before_url = None
+    if not page.is_closed():
+        try:
+            before_url = page.evaluate("() => location.href")
+        except Exception:
+            pass
     context.set_offline(True)
     context.route("**/*", lambda route: route.abort())
     context.route_web_socket("**/*", lambda socket: socket.close())
@@ -250,16 +278,33 @@ def snapshot_after_handoff(context: Any, page: Any, host: str, url: str) -> Form
     if page.is_closed():
         return FormSchema(_redacted_url(url), (), ("Original application tab was closed; stopped.",),
                           human_handoff=True)
-    # Synchronize with the currently displayed document only after the user
-    # releases control and networking has been disabled.
-    actual_url = page.evaluate("() => location.href")
+    actual_url = None
+    try:
+        actual_url = page.evaluate("() => location.href")
+    except Exception:
+        pass
+    origins = (
+        f"Expected origin: https://{host}; "
+        f"observed before offline: {_origin_label(before_url)}; "
+        f"after offline: {_origin_label(actual_url)}."
+    )
+    if before_url is None or actual_url is None:
+        return FormSchema(_redacted_url(url), (), (
+            "Application tab was still navigating or its URL was unavailable; stopped.", origins,
+        ), human_handoff=True)
+    if not allowed_request("GET", before_url, host):
+        return FormSchema(_redacted_url(url), (), (
+            "Application tab is outside the authorized origin; stopped. "
+            "Complete sign-in on the site and return to the visible application form before CONTINUE.", origins,
+        ), human_handoff=True)
     if not allowed_request("GET", actual_url, host):
-        return FormSchema(_redacted_url(url), (), ("Application tab is outside the authorized origin; stopped.",),
-                          human_handoff=True)
+        return FormSchema(_redacted_url(url), (), (
+            "Application tab origin changed after networking was disabled; stopped.", origins,
+        ), human_handoff=True)
     return inspect_page(
         page, _redacted_url(actual_url), human_handoff=True,
         notices=("Human handoff complete; snapshot taken offline without reloading. "
-                 "HTTP status is unavailable for the manually navigated document.",),
+                 "HTTP status is unavailable for the manually navigated document.", origins),
     )
 
 
@@ -279,7 +324,8 @@ def _human_inspection(
     show(
         "Complete sign-in/MFA and navigate to the intended application form in the original tab. "
         "Do not enter applicant data, upload a resume, or submit. Return to the terminal when the "
-        "form is fully visible. No credentials should be entered in the terminal."
+        "form is fully visible. If sign-in or verification is still ongoing, do not CONTINUE; "
+        "use CANCEL if you cannot complete sign-in. No credentials should be entered in the terminal."
     )
     if not _manual_decision(
         "Human handoff: CONTINUE to take a read-only snapshot, or CANCEL? ", "CONTINUE", ask, show,

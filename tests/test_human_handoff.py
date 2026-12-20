@@ -40,11 +40,11 @@ class HandoffTests(unittest.TestCase):
         page.is_closed.return_value = False
 
         def evaluate(script):
+            if script == "() => location.href":
+                return URL + "?secret=session-token#callback"
             context.set_offline.assert_called_once_with(True)
             context.route.assert_called_once()
             other.close.assert_called_once()
-            if script == "() => location.href":
-                return URL + "?secret=session-token#callback"
             self.assertEqual(script, DISCOVER_FIELDS)
             return raw_fields(schema())
 
@@ -67,7 +67,7 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(result.fields)
         playwright.chromium.launch.assert_called_once_with(headless=False)
         page.goto.assert_called_once_with(URL, wait_until="domcontentloaded", timeout=30000)
-        self.assertEqual(page.evaluate.call_count, 2)
+        self.assertEqual(page.evaluate.call_count, 3)
         context.storage_state.assert_not_called()
         context.cookies.assert_not_called()
         browser.close.assert_called_once()
@@ -93,8 +93,23 @@ class HandoffTests(unittest.TestCase):
         result = snapshot_after_handoff(context, page, "jobs.example.com", URL)
         self.assertFalse(result.fields)
         self.assertIn("outside the authorized origin", result.blockers[0])
-        page.evaluate.assert_called_once_with("() => location.href")
-        self.assertNotIn("identity.example.com", result.as_json())
+        self.assertEqual(page.evaluate.call_count, 2)
+        self.assertIn("https://identity.example.com", result.as_json())
+        self.assertNotIn("secret=token", result.as_json())
+        self.assertNotIn("/login", result.as_json())
+
+    def test_offline_navigation_error_is_identified_separately(self):
+        context, page = Mock(), Mock()
+        context.pages = [page]
+        page.is_closed.return_value = False
+        page.evaluate.side_effect = [URL + "?private=token", "chrome-error://chromewebdata/"]
+        result = snapshot_after_handoff(context, page, "jobs.example.com", URL)
+        self.assertFalse(result.fields)
+        self.assertIn("changed after networking was disabled", " ".join(result.blockers))
+        self.assertIn("https://jobs.example.com", result.as_json())
+        self.assertIn("chrome-error:", result.as_json())
+        self.assertNotIn("private=token", result.as_json())
+        self.assertEqual(page.evaluate.call_count, 2)
 
     def test_closed_application_tab_stops_without_inspection(self):
         context, page = Mock(), Mock()
