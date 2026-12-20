@@ -171,9 +171,13 @@ class DiscoveryTests(unittest.TestCase):
 
     @patch("job_application_agent.__main__.inspect_local")
     @patch("job_application_agent.__main__.AgentsClient")
-    def test_inspect_local_without_api_key(self, client, inspect):
+    def test_inspect_local_without_openai_api_key(self, client, inspect):
         from job_application_agent.__main__ import main
         inspect.return_value = schema()
-        with patch("sys.argv", ["agent", "inspect-local", URL]), patch("builtins.print"):
+        with (
+            patch("sys.argv", ["agent", "inspect-local", URL]),
+            patch("builtins.print"),
+            patch("job_application_agent.telemetry._new_client", return_value=(Mock(), "synthetic-test")),
+        ):
             self.assertEqual(main(), 0)
         client.assert_not_called()

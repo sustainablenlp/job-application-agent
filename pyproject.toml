@@ -8,7 +8,7 @@ version = "0.1.25"
 description = "An agent for simplifying repetitive job application tasks."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["playwright==1.62.0", "pypdf>=6,<7", "langsmith>=0.3,<1"]
+dependencies = ["playwright==1.62.0", "pypdf>=6,<7", "langsmith>=0.18,<1"]
 
 [project.optional-dependencies]
 optimization = ["gepa==0.1.4"]

@@ -19,6 +19,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from job_application_agent.telemetry import traced
 from job_application_agent import prompts
 
 API_URL = "https://api.openai.com/v1/agents/sessions"
@@ -574,6 +575,7 @@ def _failure_message(event: dict, fallback: str) -> str:
     return fallback
 
 
+@traced("managed_turn")
 def _run_turn(
     client: AgentsClient, payload: dict, message: str, *, host: str | None,
     ask: Callable[[str], str] = input, show: Callable[[str], Any] = print,

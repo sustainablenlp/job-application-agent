@@ -254,9 +254,21 @@ def prepare_application(client, url, model, resume, answers, cache, *, online_pa
                         semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
                         auto_next=False, ask=input, show=print, cancelled=None):
     from job_application_agent.approved_executor import prepare_offline
-    return prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
-                           semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
-                           capture_feedback=capture_feedback, auto_next=auto_next, ask=ask, show=show, cancelled=cancelled)
+    from job_application_agent.telemetry import required_trace
+    with required_trace("application") as trace:
+        show(f"LangSmith trace ID: {trace.trace_id}")
+        try:
+            result = prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
+                                     semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
+                                     capture_feedback=capture_feedback, auto_next=auto_next, ask=ask, show=show,
+                                     cancelled=cancelled)
+        except BaseException:
+            if cancelled is not None and cancelled():
+                trace.finish("cancelled")
+            raise
+        if not result:
+            trace.finish("cancelled")
+        return result
 
 
 TOOL_CATALOG = tuple(ToolSpec(*row) for row in (

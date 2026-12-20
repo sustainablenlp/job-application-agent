@@ -6,12 +6,19 @@ A one-click agent intended to simplify & streamline job applications by automati
 
 ## Quick start — local dashboard
 
-Requires macOS or Linux, Python 3.12+, an OpenAI API key with Agents API access, and a graphical browser environment.
+Requires macOS or Linux, Python 3.12+, an OpenAI API key with Agents API access, **a LangSmith API key**, and a graphical browser environment.
+
+Create a [LangSmith](https://smith.langchain.com/) API key in your workspace settings. Export your keys in the terminal (never commit them):
 
 ```bash
-# Set OPENAI_API_KEY in your terminal first.
+export OPENAI_API_KEY="your-openai-key"
+export LANGSMITH_API_KEY="your-langsmith-key"
+export LANGSMITH_PROJECT="job-application-agent"
+make telemetry-check
 make ui
 ```
+
+Use `LANGSMITH_WORKSPACE_ID` if the key needs a specific workspace; `LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com` for the EU service. The US endpoint and project above are defaults. `make telemetry-check` creates and closes an empty trace to verify actual ingestion; no OpenAI key or browser is needed for that check.
 
 Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromium.
 
@@ -31,7 +38,13 @@ Place your PDF and JSON answer bank in the ignored `data/` directory.
 make prepare-offline ARGS='https://jobs.example.com/application --resume data/resume.pdf --answers data/answers.json'
 ```
 
-Set `OPENAI_AGENT_MODEL` to override the default managed planner model. Both interfaces use the same agent, tools and resume cache logic.
+Set `OPENAI_AGENT_MODEL` to override the default managed planner model. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces.
+
+## Required telemetry and observability
+
+LangSmith is mandatory for live application preparation, dashboard startup, and live managed/browser CLI commands. There is no opt-out switch or silent untraced fallback. Open the configured project in LangSmith and locate the trace ID shown in each application's activity log or CLI; the trace tree includes page-level discovery, evidence resolution, managed turns/tools, approvals, execution, verification, navigation and handoff latency/outcome. Only fixed operation names, random trace/span IDs, timing and generic outcomes are sent—not resumes, answers, URLs, prompts, DOM, screenshots, raw model outputs, API keys or error details.
+
+Missing credentials or an ingestion failure stops the live workflow at the next trace checkpoint. Previously authorized actions may persist. Synthetic CI/evaluation, local-only evidence review, catalog/help and recovery diagnostics need no LangSmith account. See [telemetry architecture and verification](docs/architecture.md#10-required-langsmith-telemetry) for details.
 
 ## Workflow
 
@@ -90,7 +103,8 @@ Previewed resume excerpts and question labels may contain private information. S
 ## Development
 
 ```bash
-make tests                 # unit + loopback HTTP tests
+make telemetry-check       # mandatory LangSmith connectivity check for live runs
+make tests                 # unit + loopback HTTP tests (mocked telemetry)
 make ci                    # unit, evaluation, and Chromium fixture regression checks
 make tests-postgres        # optional; requires JOB_AGENT_TEST_DATABASE_URL
 make run ARGS='tools'       # public catalog, no browser/API required

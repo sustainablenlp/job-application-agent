@@ -122,3 +122,8 @@ Local-only HTTP dashboard wraps the existing `tools.prepare_application` with ex
 Clarified PR33 architecture and public execution-tool contract: `execute_approved_plan` wraps the snapshot-validated offline Playwright dispatcher (`fill`, `select`, `check`, `aria_select`, `upload`, `skip`). Dashboard resume ingestion, browser PDF attachment, and separately authorized human server transmission are distinct; the managed planner has no browser tool. Updated canonical end-to-end, detailed, and local dashboard diagrams plus README references. No runtime behavior changed.
 
 Added the verbatim canonical compact workflow diagram from the design discussion, plus exactly one primary classification and implementation mapping for each of its 11 nodes and 10 edges. Human approval/verification gates are stopping criteria, and local routing is distinguished from managed LLM decisions. Expanded lifecycle and detailed flow remain as references.
+
+
+## Required LangSmith observability
+
+Replaced optional best-effort export with synchronous mandatory metadata-only LangSmith root and child spans for live application preparation (UI and CLI), live managed/browser CLI commands, and dashboard connectivity preflight. `make telemetry-check` checks real ingestion; traces include fixed names, random IDs, timings, generic outcomes and no applicant payload, exception detail or SDK runtime metadata. Trace failure is a stopping criterion; credential-free synthetic tests and local/recovery diagnostics remain independent. Added tests for sanitized SDK calls, failure handling, and dashboard worker traces. No changes to the browser authorization/approval workflow or managed planner permissions.

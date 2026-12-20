@@ -33,9 +33,10 @@ flowchart LR
     T <-->|"inspect_mapping: action + reference only"| M
     M -->|"Plan references"| V
     H -->|"Human-controlled online actions in Chromium"| W["Authorized application host"]
+    O -.->|"Required structural traces"| LS["LangSmith project (metadata only)"]
 ```
 
-Both the localhost dashboard and CLI call the same public orchestration function, `tools.prepare_application`. The dashboard adds profile ingestion, a prompt bridge, one worker and persistent metadata; it does not add a new planner or browser implementation. The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, resume excerpts and question labels after user consent; it has no tools and does not receive stored answer values as fields. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
+Both the localhost dashboard and CLI call the same public orchestration function, `tools.prepare_application`. The dashboard adds profile ingestion, a prompt bridge, one worker and persistent metadata; it does not add a new planner or browser implementation. Live preparation requires a separate, metadata-only LangSmith trace, without relaxing application-browser isolation. The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, resume excerpts and question labels after user consent; it has no tools and does not receive stored answer values as fields. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
 
 ## 2. Public tool inventory
 
@@ -165,7 +166,7 @@ Every node and edge in the compact diagram has exactly one primary classificatio
 | Node | Diagram label | Classification | Concrete implementation / responsibility |
 | --- | --- | --- | --- |
 | A | Local UI / CLI | Tool call | Human initiates a run; dashboard `POST /api/applications` → `LocalUI.start` / worker, or CLI `prepare-offline`. This is entry-point dispatch, not LLM reasoning. |
-| B | prepare_application | Tool call | Public `tools.prepare_application` invokes `approved_executor.prepare_offline` and the shared bounded workflow. Validates configuration and obtains initial START, loads the PDF/cache and answers, opens Chromium, then obtains CONTINUE from the operator. |
+| B | prepare_application | Tool call | Public `tools.prepare_application` invokes `approved_executor.prepare_offline` and the shared bounded workflow. Requires an acknowledged LangSmith root trace (see section 10), validates configuration and obtains initial START, loads the PDF/cache and answers, opens Chromium, then obtains CONTINUE from the operator. |
 | C | Discover form and resolve evidence | Tool call | `snapshot_form`, `map_fields`, `needs_human_input`, `ask_questions`; optionally `evidence_session` / consent-gated semantic search. Resolve private values locally; incomplete/repeated snapshots stop. |
 | D | Managed Agent: generate plan | LLM/agent decision | `draft_form_plan` invokes a fresh OpenAI Agents API session; its only native function is `inspect_mapping`. The model selects permitted opaque action/reference pairs; the local validator rejects malformed/unpermitted proposals. |
 | E | Human approval 1 | Stopping criteria | Preview the exact locally validated plan and PDF digest. `confirm` requires APPROVE; CANCEL/decline stops before execution. |
@@ -180,7 +181,7 @@ Every node and edge in the compact diagram has exactly one primary classificatio
 
 | Edge | Classification | Transition condition / call |
 | --- | --- | --- |
-| A → B | Tool call | Valid UI start / CLI invocation dispatches the shared `prepare_application` entry point. No LLM chooses whether to start a job. |
+| A → B | Tool call | Valid UI start / CLI invocation dispatches the shared `prepare_application` entry point, which must create the required LangSmith root before live work. No LLM chooses whether to start a job. |
 | B → C | Tool call | After START, valid profile/cache/configuration, browser launch, manual navigation/sign-in and CONTINUE, invoke snapshot discovery and evidence tools. |
 | C → D | LLM/agent decision | A complete, fresh snapshot and locally resolved permission records are used for managed planning; the orchestrator calls `draft_form_plan` and the model reasons over opaque references only. Unknown/unsupported controls may be skipped. Cancel or invalid discovery does not reach D. |
 | D → E | Stopping criteria | The managed proposal must pass local validation against the current snapshot and permitted mappings before being shown for human approval. |
@@ -390,6 +391,7 @@ flowchart TD
     U <-->|"Actual form review / manual sign-in, navigation and submission"| B
     T -->|"Reviewed answers with SAVE"| P
     W -->|"Attempt outcome and answer review metadata"| D
+    T -.->|"Mandatory trace tree"| LS["LangSmith project (metadata only)"]
     U -->|"Explicitly report actual submission"| A
 ```
 
@@ -444,3 +446,61 @@ Run `make tests-postgres` with `JOB_AGENT_TEST_DATABASE_URL` set to an isolated 
 - Prompt responses use unique IDs tied to the active job; stale or repeated responses are rejected. The profile cannot be changed while the worker runs. Cancellation is cooperative, not retroactive: an in-flight managed/browser operation may finish before stopping and already-authorized network changes may persist.
 - The session activity and exact review context are in-memory only. The API key stays in the backend environment. The optional semantic-search flow still requires per-query consent to send previewed evidence to OpenAI.
 - This is a local development UI and fixture-tested workflow, not a guarantee of compatibility with real hiring sites. Live Agents API and real ATS behavior still need validation.
+
+
+## 10. Required LangSmith telemetry
+
+[LangSmith](https://smith.langchain.com/) is the mandatory observability backend for the live agent. The installed Python SDK is a regular runtime dependency (`langsmith>=0.18,<1`). Use a private workspace/project and an API key authorized to write traces. The same application root is created by the public `tools.prepare_application` call for both the UI background worker and the CLI. The dashboard runs a connectivity check before binding its local server. Other live browser and managed CLI commands create a `cli_agent` root; no raw argument decorators or managed OpenAI session exports are used.
+
+### Configuration and verification
+
+Create a key in your LangSmith workspace settings, export `LANGSMITH_API_KEY`, and optionally set these values:
+
+| Variable | Meaning |
+| --- | --- |
+| `LANGSMITH_API_KEY` | Required secret, backend environment only. |
+| `LANGSMITH_PROJECT` | Tracing project name, default `job-application-agent`. Use a name without personal data. |
+| `LANGSMITH_WORKSPACE_ID` | Workspace UUID when needed (e.g. a key with access to multiple workspaces). |
+| `LANGSMITH_ENDPOINT` | HTTPS hosted US endpoint `https://api.smith.langchain.com` (default) or hosted EU endpoint `https://eu.api.smith.langchain.com`. Other destinations/mirrors are not supported. |
+
+```bash
+export LANGSMITH_API_KEY="your-langsmith-key"
+export LANGSMITH_PROJECT="job-application-agent"
+make telemetry-check
+make ui
+```
+
+Set `OPENAI_API_KEY` separately before launching the agent. `make telemetry-check` performs a real synchronous create/finish of a synthetic empty trace with an independent ID. It succeeds only if both SDK writes return successfully. Find the reported trace ID in the configured project, then start a job and use the new ID in the UI activity log or CLI. The footer links to LangSmith's dashboard. The key is never delivered to frontend code; no API key or real applicant profile is required for tests.
+
+The previous `JOB_AGENT_LANGSMITH` opt-in flag has been removed. This is explicit manual SDK instrumentation, so neither `LANGSMITH_TRACING=false` nor an environment sampling rate disables it. Explicit configuration and 100% sampling apply to this app's manual SDK runs. The optional `JOB_AGENT_TELEMETRY=1` local JSON stderr supplement does not change required remote tracing. Official [LangSmith Python SDK reference](https://reference.langchain.com/python/langsmith) describes the SDK; this implementation intentionally sends no function inputs/results.
+
+### Trace hierarchy and execution coverage
+
+```mermaid
+flowchart TD
+    U["Local UI worker or prepare-offline CLI"] --> A["Required application root"]
+    A --> B["START / answer_load / resume_read / browser_open / sign-in"]
+    A --> P["page (one per observed application page)"]
+    P --> D["discovery / mapping / human_resolution"]
+    P --> L["planning"]
+    L --> M["managed_turn (LLM)"]
+    M --> T["managed_function (opaque mapping tool)"]
+    P --> H["approval"]
+    P --> X["execution: execute_approved_plan"]
+    X --> V["verification"]
+    P --> R["review"]
+    P --> N["navigation"]
+    A --> S["answer_memory"]
+    A --> O["manual_handoff (if configured)"]
+    A -.->|"Synchronous start/end for every span"| LS["LangSmith: metadata-only run tree"]
+```
+
+Managed semantic retrieval also creates a `managed_turn` span under human resolution, only when authorized. The live workflow starts a root before loading the resume or opening an application and finalizes it even for cancellation/errors. Each child has its own generated ID, parent ID, common trace ID and ordered timestamps. A span records a fixed operation name/type, start/end time, elapsed duration, and a generic outcome (`ok`, `cancelled`, `not_completed`, `error`). The root's LangSmith ID is independent of local ledger and OpenAI session IDs. A cancelled page/run is not reported as a completed application. The trace does not represent managed-runtime internals, chat content, token counts or costs.
+
+### Required stopping criteria and data boundary
+
+- The SDK uses a single explicitly configured hosted endpoint, synchronous create/update operations, no batching/sampling overrides and no automatic environment/runtime metadata. Span creation failure prevents entry to the protected operation. A finish failure aborts before the next operation; if an exception is already propagating, preserve that original error and report the telemetry fault without sensitive details. No silent untraced fallback. The additional startup/trace checkpoint is a stopping criterion supplementing the unchanged canonical diagram; it does not grant browser/network permissions.
+- LangSmith sees empty inputs and fixed generic output/error fields, not applicant data. No URLs, company/title, application/managed-session IDs, resume bytes/text/digest, common answers, prompts, tool arguments/results, DOM/control labels, screenshots, cookies, credentials, exception text/traceback or feedback files are captured. Request metadata necessarily includes timestamps, tracing project/workspace and authentication to the trusted endpoint. Backend telemetry networking is independent of deny-all browser networking.
+- Synchronous trace writes add network latency and trace volume. If LangSmith becomes unavailable mid-run, previously applied local changes or human-authorized remote transmissions cannot be undone; the attempt stops at the next trace boundary and may have an incomplete trace. Do not blindly retry a stopped attempt.
+- Help, tool catalog, un-managed synthetic evaluation/fixtures, local-only applicant evidence, feedback review, and session inspection/cleanup are not live agent executions; they do not require a LangSmith account or attempt remote tracing. Explicit managed experiments do require tracing; synthetic test mocks remain credential-free. This keeps regression gates and recovery available during service outages.
+- Automated coverage checks root/child relationships, fixed payloads, cancellation, SDK serialization without real HTTP, missing configuration, transport failure, and the dashboard worker integration. Live ingestion is verified by the operator with `make telemetry-check`; CI uses a synthetic mocked transport, not a personal key.

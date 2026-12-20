@@ -172,6 +172,9 @@ class UIHandler(BaseHTTPRequestHandler):
 def serve_ui(directory, port=8765, database_url=None):
     if type(port) is not int or not 1024 <= port <= 65535:
         raise ValueError("UI port must be between 1024 and 65535.")
+    from job_application_agent.telemetry import check_connection
+    trace_id = check_connection()
+    print(f"Required LangSmith telemetry connected. Check trace ID: {trace_id}")
     service = LocalUI(Path(directory), database_url)
     try:
         with UIHTTPServer(service, port) as server:

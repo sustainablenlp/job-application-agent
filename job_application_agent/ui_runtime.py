@@ -11,6 +11,7 @@ from job_application_agent.approved_executor import validate_navigation_options
 from job_application_agent.managed import AgentsClient, DEFAULT_MODEL, ManagedError
 from job_application_agent.ui_profile import UIProfile
 from job_application_agent.ui_store import UIStore
+from job_application_agent.telemetry import TelemetryError
 
 # UI controls are bound to the canonical CLI prompts, not a second workflow.
 CHOICES = {
@@ -260,6 +261,8 @@ class LocalUI:
                            else "Offline preparation complete. No server upload or submission is verified.")
         except RunCancelled:
             status, message = "cancelled", "Preparation cancelled. Authorized online changes may persist."
+        except TelemetryError as exc:
+            status, message = "failed", str(exc)
         except (ManagedError, ValueError) as exc:
             # ManagedError / our ValueError contracts are normally sanitized, but
             # don't expose arbitrary exception text (e.g. third-party parser paths).

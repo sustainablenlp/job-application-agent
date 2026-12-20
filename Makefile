@@ -125,3 +125,8 @@ install-ui-postgres: resolve-requirements
 tests-postgres: install-ui-postgres
 	@test -n "$$JOB_AGENT_TEST_DATABASE_URL" || { echo "Set JOB_AGENT_TEST_DATABASE_URL to an isolated local test database"; exit 1; }
 	"$(VENV_PYTHON)" -m unittest discover -s tests -p test_ui_store.py
+
+# Required external telemetry smoke check, no OpenAI or browser required.
+.PHONY: telemetry-check
+telemetry-check: resolve-requirements
+	"$(VENV_PYTHON)" -m job_application_agent telemetry-check
