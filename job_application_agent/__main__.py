@@ -53,6 +53,9 @@ def _main() -> int:
                              help="Pause in a temporary headed browser for manual sign-in/navigation.")
         command.add_argument("--settle-ms", type=int, default=1500)
         if name == "draft-local":
+            command.add_argument("--resume", type=Path)
+            command.add_argument("--answers", type=Path)
+            command.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
             command.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
     for name, description in [
         ("cleanup", "Delete a finished or cancelled session."),
@@ -106,8 +109,23 @@ def _main() -> int:
                 print("No visible fields to plan; see discovery blockers.", file=sys.stderr)
                 return 1
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
+            permitted = None
+            if args.resume or args.answers:
+                if not args.resume or not args.answers:
+                    parser.error("Private planning requires both --resume and --answers.")
+                if input("Use private applicant evidence for local review only? [y/N] ").strip().lower() != "y":
+                    return 1
+                from job_application_agent.applicant_tools import cached_resume_candidates, load_answers
+                from job_application_agent.private_planning import private_mappings
+                with span("resume_read"):
+                    candidates = cached_resume_candidates(args.resume, args.resume_cache)
+                with span("answer_load"):
+                    answers = load_answers(args.answers)
+                permitted = private_mappings(schema, candidates, answers)
             with span("planning"):
-                return 0 if review_discovered_plan(client, schema, args.model) else 1
+                if permitted is None:
+                    return 0 if review_discovered_plan(client, schema, args.model) else 1
+                return 0 if review_discovered_plan(client, schema, args.model, permitted=permitted) else 1
         if args.command == "demo-local":
             if input("Confirm local synthetic fixture (type TEST): ") != "TEST":
                 print("Demo cancelled.")
