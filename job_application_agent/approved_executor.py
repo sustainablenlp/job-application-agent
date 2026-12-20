@@ -33,11 +33,18 @@ def execute_offline(page, schema, plan, permitted, pdf):
             raise ManagedError("Unsupported fill control.")
         if action.action == "upload" and field.kind != "file":
             raise ManagedError("Unsupported upload control.")
-        if action.action not in {"fill", "upload"}:
+        if action.action == "select":
+            matches = [o for o in field.options if o.label == action.value]
+            if field.kind != "select" or field.options_truncated or len(matches) != 1 or matches[0].disabled:
+                raise ManagedError("Unsupported or ambiguous select option.")
+        if action.action not in {"fill", "upload", "select"}:
             raise ManagedError("Unsupported action.")
         expected.append((field, action))
 
     def check_snapshot():
+        from job_application_agent.discovery import _redacted_url
+        if _redacted_url(page.url) != _redacted_url(schema.url):
+            raise ManagedError("Page navigated; stopped.")
         current = inspect_page(page, schema.url, human_handoff=schema.human_handoff,
                                notices=schema.notices, http_status=schema.http_status)
         if current.snapshot_id != schema.snapshot_id:
@@ -54,6 +61,8 @@ def execute_offline(page, schema, plan, permitted, pdf):
         loc = locate(field)
         if action.action == "fill":
             loc.fill(action.value, timeout=3000)
+        elif action.action == "select":
+            loc.select_option(label=action.value, timeout=3000)
         else:
             loc.set_input_files({"name": "resume.pdf", "mimeType": "application/pdf",
                                  "buffer": pdf}, timeout=3000)
@@ -63,6 +72,9 @@ def execute_offline(page, schema, plan, permitted, pdf):
         if action.action == "fill":
             if loc.input_value(timeout=3000) != action.value:
                 raise ManagedError("Field verification failed.")
+        elif action.action == "select":
+            if loc.evaluate("(el) => el.selectedOptions.length === 1 ? el.selectedOptions[0].label.replace(/\\s+/g, ' ').trim().slice(0, 200) : null") != action.value:
+                raise ManagedError("Select verification failed.")
         elif not loc.evaluate("(el) => el.files.length === 1 && el.files[0].name === 'resume.pdf' && el.files[0].size === " + str(len(pdf))):
             raise ManagedError("Resume selection verification failed.")
     return len(expected)
