@@ -167,9 +167,22 @@ def draft_discovered_plan(
         ] if previous else [],
         "feedback": [asdict(item) for item in feedback] if permitted is None else [],
     }
-    output = _run_turn(
-        client, payload, json.dumps(data), host=None, show=show, show_output=False,
-    )
+    if permitted is not None:
+        from job_application_agent.planning_loop import run_planning_loop
+        payload["agent"]["instructions"] += (
+            ' Alternatively request one read-only tool using exactly '
+            '{"tool":"inspect_mapping","field":"observed field ID"}. '
+            'Tool observations contain only allowed references, never values. '
+            'Finish with the actions object within four turns.'
+        )
+        def turn(observations):
+            return _run_turn(client, payload, json.dumps({**data, "observations": observations}),
+                             host=None, show=show, show_output=False)
+        output = run_planning_loop(schema, mappings, turn)
+    else:
+        output = _run_turn(
+            client, payload, json.dumps(data), host=None, show=show, show_output=False,
+        )
     return parse_discovered_plan(output, schema, permitted=permitted)
 
 
