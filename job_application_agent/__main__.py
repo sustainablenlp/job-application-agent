@@ -19,7 +19,7 @@ def main() -> int:
     for name, description in [
         ("inspect", "Inspect a public form without entering applicant information."),
         ("draft", "Draft the fixture action plan in a network-disabled sandbox."),
-        ("demo", "Draft, review, then fill an inert test fixture with synthetic data."),
+        ("demo", "Iteratively draft, review, and revise an inert synthetic-data fixture."),
     ]:
         command = commands.add_parser(name, help=description)
         command.add_argument("url", nargs="?", default=os.getenv("JOB_URL"))

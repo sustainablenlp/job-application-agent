@@ -32,3 +32,10 @@
 - Added `make draft` for a network-disabled managed sandbox, validated exact action plans, and required APPROVE before the demo creates a separate hosted browser.
 - Added separate REVIEWED acknowledgment after the browser report; the fixture stays inert and there is no real submission path.
 - Offline tests verify rejection, invalid plans, list fidelity, and approval ordering. Next: validate the managed sandbox and hosted browser live; implement deterministic action enforcement for real application entry and separate final submission approval.
+
+## Iterative human feedback
+
+- Both review gates now support REVISE and collect nonempty feedback, with explicit CANCEL to stop. Accumulated feedback, the prior draft, and the preceding browser report inform the next isolated sandbox revision.
+- A rejected browser result invalidates the prior plan approval for any future execution; the revised draft must pass review #1 again. A fresh inert fixture session is created only after approval, and review #2 repeats.
+- Constrained revisions support optional-field skips, configured website subsets/order, and synthetic experience rewrites; sensitive/fixed identity values and submission remain locked. Distinct screenshot paths preserve attempt history.
+- README diagrams and CLI usage describe both loops and production limitations. Offline validation covers multiple revisions and cancellation.
