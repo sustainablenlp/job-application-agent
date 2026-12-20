@@ -35,10 +35,10 @@ Set `OPENAI_AGENT_MODEL` to override the default managed planner model. Both int
 
 ## Workflow
 
-See the [agent orchestration diagram](docs/architecture.md#agent-orchestration-overview) and [detailed execution flow](docs/architecture.md#detailed-execution-flow) for the complete workflow.
+See the [end-to-end agent orchestration diagram](docs/architecture.md#agent-orchestration-overview), [detailed execution flow](docs/architecture.md#detailed-execution-flow), and [local dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence). Both UI and CLI call `tools.prepare_application`.
 
 - Unknown required and eligible optional questions are asked locally; blank skips. New answers are candidates for reuse only after execution and review, and only saved with explicit `SAVE`.
-- Each page has a fresh snapshot, managed plan, approval, execution and review.
+- Each page has a fresh snapshot and managed plan, **APPROVE** before execution, and **REVIEWED** after verifying the actual form in Chromium.
 - The managed planner receives opaque field/action references, not raw resume/answer values. Only `inspect_mapping` is a native managed function.
 - Optional LLM semantic search runs in a separate no-tools session: preview the exact query and evidence text, authorize with `SEARCH`, then explicitly `USE <candidate ID>` or type an answer. Stored answer values stay local. No SentenceTransformer or embedding model is needed.
 - The browser is isolated before automated actions. The agent never clicks final Submit or automates sign-in, CAPTCHA, or server-backed navigation.
@@ -51,9 +51,12 @@ Use [tools.py](tools.py) from the checkout or `job_application_agent.tools` as t
 | --- | --- | --- |
 | Resume & answer evidence | Read/extract PDF, freshness/cache, load common answers, exact/curated lookup and keyword search; opt-in LLM semantic retrieval | Local + optional managed |
 | Human input & memory | Confirm, detect new questions, ask, merge and explicitly save reviewed answers | Human + local |
-| Browser | Launch Chromium, open/discover form, approved fill/select/check/attach and offline Next click | Local + human approval |
+| Browser | `launch_chromium`, `open_application`, `snapshot_form`: launch and discover | Local + human |
+| Form execution | `execute_approved_plan`: approved Playwright fill/select/check/attach and verification; `click_next_offline` for reviewed navigation | Local + human approval |
 | Planning | Bind native mapping function and draft/validate each page | Managed Agents API + local |
 | Network | HTTPS host/POST allowlists, read-only routing, offline isolation, manual transitions/handoff, diagnostics and upload receipt | Local + human authorization |
+
+Form filling and resume attachment are actions within one public tool, `execute_approved_plan`. Playwright selects the PDF locally via `locator.set_input_files()`; server upload and final submission are separate human-controlled online actions. See the [action-to-Playwright mapping and execution diagram](docs/architecture.md#form-filling-and-file-attachment-tool).
 
 See [architecture and complete tool inventory](docs/architecture.md) for the detailed sequence, function names, trust boundaries, [LLM suitability audit](docs/architecture.md#7-llm-suitability-audit) and limitations. Model instructions, task templates and terminal prompts live in [prompts.py](job_application_agent/prompts.py).
 

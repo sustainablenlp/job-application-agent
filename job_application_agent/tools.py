@@ -171,7 +171,11 @@ def draft_form_plan(client, schema, model, *, permitted, show=print):
 
 
 def execute_approved_plan(page, schema, plan, permitted, pdf, *, approved, observe=None):
-    """Local-only, snapshot-validated execution; reinforce deny-all after approval."""
+    """Fill and attach via Playwright, offline and snapshot-validated after approval.
+
+    Includes fill, select, check, supported ARIA selection and PDF file-input
+    attachment; verifies local controls, not remote upload or submission.
+    """
     from job_application_agent.managed import ManagedError
     from job_application_agent.approved_executor import execute_offline
     if approved is not True:
@@ -279,7 +283,7 @@ TOOL_CATALOG = tuple(ToolSpec(*row) for row in (
     ("bind_managed_tools", "local", "Register only the native opaque mapping function."),
     ("inspect_mapping", "managed", "Return permitted action/reference, never raw values."),
     ("draft_form_plan", "managed+local", "Fresh Agents API plan and local validation."),
-    ("execute_approved_plan", "human+local", "Verified offline fill/select/check/upload and ARIA actions."),
+    ("execute_approved_plan", "human+local", "Verified offline Playwright fill/select/check/ARIA/PDF attachment; no server upload."),
     ("click_next_offline", "human+local", "One reviewed native Next button click while offline."),
     ("validate_application_url", "local", "Validate the authorized HTTPS host."),
     ("validate_post_paths", "local", "Validate exact manual POST endpoint allowlist."),

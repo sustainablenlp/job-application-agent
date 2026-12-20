@@ -4,30 +4,38 @@
 
 ```mermaid
 flowchart LR
-    subgraph Local["Local Python / operator"]
-      R[PDF + local answer bank] --> E[Extract, retrieve, match]
-      H[Human I/O] <--> E
-      E --> P[Permitted actions with private values]
-      P --> T[Opaque mapping adapter]
-      V[Validator] --> A[Approval]
-      H <--> A
-      A --> B[Playwright Chromium]
-      B --> Q[Review / answer memory]
-      H <--> Q
-      Q --> R
+    subgraph Local["Local machine / trusted operator"]
+      U["Local dashboard or CLI"] --> O["tools.prepare_application"]
+      U <-->|"Questions, approvals, review"| O
+      R["Private PDF / evidence cache / answer JSON"] <--> E["Extract, retrieve, map"]
+      O --> E
+      O --> D["Snapshot form"]
+      D --> E
+      E --> P["Permitted actions with private values"]
+      P --> T["Opaque mapping adapter"]
+      V["Local plan validator"] --> A{"Approval 1: APPROVE?"}
+      O <--> A
+      A -->|Yes| X["tools.execute_approved_plan"]
+      X --> B["Playwright / Chromium: fill, select, check, attach"]
+      B --> Q{"Approval 2: REVIEWED?"}
+      Q <-->|"Review actual form"| U
+      Q -->|Reviewed + SAVE| R
+      U -->|"Dashboard: profile metadata and attempt ledger"| DB[("SQLite / optional local PostgreSQL")]
+      O -->|"Dashboard worker: attempt outcome"| DB
+      Q -->|"Finish + explicit TRANSMIT when configured"| H["Restricted manual online handoff"]
     end
-    subgraph Managed["OpenAI Agents API, environment none"]
-      M[Reference-only planner]
-      S[Optional semantic search / no tools]
+    subgraph Managed["OpenAI Agents API / environment none"]
+      M["Reference-only planner"]
+      S["Optional semantic search / no tools"]
     end
-    E -->|Preview + SEARCH consent: query and source text| S
-    S -->|Candidate IDs only| E
-    T <-->|inspect_mapping: action + reference only| M
-    M -->|Plan references| V
-    B <-->|Restricted human-only online phases| W[Authorized application host]
+    E -->|"Preview + SEARCH consent: query and source text"| S
+    S -->|"Candidate IDs only"| E
+    T <-->|"inspect_mapping: action + reference only"| M
+    M -->|"Plan references"| V
+    H -->|"Human-controlled online actions in Chromium"| W["Authorized application host"]
 ```
 
-The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, resume excerpts and question labels after user consent; it has no tools and does not receive stored answer values as fields. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
+Both the localhost dashboard and CLI call the same public orchestration function, `tools.prepare_application`. The dashboard adds profile ingestion, a prompt bridge, one worker and persistent metadata; it does not add a new planner or browser implementation. The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, resume excerpts and question labels after user consent; it has no tools and does not receive stored answer values as fields. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
 
 ## 2. Public tool inventory
 
@@ -54,7 +62,7 @@ The orchestrator owns local evidence, deterministic decisions, native function r
 | | `launch_chromium` | Playwright Chromium launch. |
 | | `open_application` | New context for human sign-in; block service workers/downloads. |
 | | `snapshot_form` | Isolate and discover current page fields and locators. |
-| | `execute_approved_plan` | Require approval and validate exact snapshot/mappings; offline fill, select, check, attach and supported ARIA actions, then verify. |
+| | `execute_approved_plan` | Public local form-filling and PDF-attachment tool. Require approval, isolate networking, validate snapshot/mappings, dispatch allowed Playwright actions, then verify each control. |
 | | `click_next_offline` | After review and CLICK NEXT, click one unique explicit native non-submit Next button and require a fresh form. |
 | Planning | `bind_managed_tools` | Register native schema and same-session local handler. |
 | | `inspect_mapping` | **Only managed native callable**; permitted action/reference, never raw private values. |
@@ -72,7 +80,55 @@ The orchestrator owns local evidence, deterministic decisions, native function r
 | | `load_upload_receipt_contract` | Validate explicit receipt contract and allowed endpoint. |
 | | `upload_expectation` | Bind contract to current PDF digest. |
 | | `upload_receipt_verifier` | Check server-reported attachment metadata against expectation. |
-| Entry point | `prepare_application` | Bounded human/local/managed orchestration invoked by CLI. |
+| Entry point | `prepare_application` | Shared bounded human/local/managed orchestration invoked by CLI and the localhost dashboard worker. |
+
+### Form-filling and file-attachment tool
+
+**The public execution tool is `execute_approved_plan`, not an unrestricted Playwright tool.** The root [tools.py](../tools.py) re-exports it from [the package tool module](../job_application_agent/tools.py). Its implementation delegates to `execute_offline` in [approved_executor.py](../job_application_agent/approved_executor.py). The managed planner proposes action/reference pairs; the local validator resolves them against the observed form and permission records. Only the local orchestrator invokes the executor after APPROVE. There are no separate unrestricted `fill_form`, `upload_file`, arbitrary click or arbitrary selector functions exposed to the managed agent.
+
+```mermaid
+flowchart TD
+    P["Validated plan + private mappings + observed snapshot + approved PDF bytes"] --> A{"Human APPROVE?"}
+    A -->|No| Stop["Stop; no further automated mutations"]
+    A -->|Yes| T["tools.execute_approved_plan"]
+    T --> E["approved_executor.execute_offline"]
+    E --> V{"Check complete plan, live snapshot and unique control"}
+    V -->|Invalid| Stop
+    V -->|Valid| D{"Dispatch approved action"}
+    D --> F["fill: locator.fill"]
+    D --> S["select: locator.select_option"]
+    D --> C["check: locator.set_checked"]
+    D --> L["aria_select: select_listbox"]
+    D --> U["upload: locator.set_input_files"]
+    D --> K["skip: no action"]
+    F --> Q["Verify expected control state locally"]
+    S --> Q
+    C --> Q
+    L --> Q
+    U --> Q
+    K --> Q
+    Q --> R{"Human REVIEWED?"}
+    R -->|No| Stop
+    R -->|Yes| N["Next page, or finish and offer SAVE"]
+```
+
+All automated browser mutations occur in isolated Chromium. The action vocabulary is intentionally narrow:
+
+| Plan action | Local Playwright implementation | What is verified |
+| --- | --- | --- |
+| `fill` | `locator.fill(value)` for supported text-like inputs and textareas | Input value equals approved value. |
+| `select` | `locator.select_option(label=value)` | Exactly one selected native option with the approved label. |
+| `check` | `locator.set_checked(bool)` for native checkbox/radio | Checked state equals approved state; radio must be selected, not cleared. |
+| `aria_select` | Narrow `select_listbox` adapter in [aria_controls.py](../job_application_agent/aria_controls.py); approved trigger/option clicks | Exact supported ARIA option is uniquely selected. |
+| `upload` | `locator.set_input_files({name: "resume.pdf", mimeType: "application/pdf", buffer: pdf})` | One selected file with expected filename and byte length (local file input, not a server receipt). |
+| `skip` | No mutation | No action performed for this field. |
+
+The executor first validates every action against the approved snapshot and local permission mapping, rejects unsupported/ambiguous controls, checks the live snapshot before each mutation, then verifies approved actions. A failure stops preparation rather than opening the network or retrying with guessed selectors; earlier local mutations may already have occurred. The separate `click_next_offline` tool performs one unique reviewed non-submit Next click only with CLICK NEXT consent. The planner cannot call either browser tool directly.
+
+There are two distinct PDF flows:
+
+1. **Dashboard ingestion:** operator chooses a text-based PDF; the loopback API stores it privately, extracts evidence and caches it by SHA-256. No application-host request is made.
+2. **Application attachment:** the approved `upload` plan action selects those PDF bytes in the application form's native file input while offline. Actual file transmission to the employer is a separate human-controlled online action, permitted only by explicit network authorization. The CLI's optional receipt contract can check server-reported attachment metadata; neither local verification nor a receipt proves final submission.
 
 ## 3. Ordered workflow
 
@@ -80,43 +136,63 @@ The orchestrator owns local evidence, deterministic decisions, native function r
 
 ```mermaid
 flowchart TD
-    A[Resume + common answers] --> B[Check resume freshness]
-    B --> C[Discover application form]
-    C --> D[Match local evidence]
-    D --> E{Unanswered questions?}
-    E -->|Yes| F[Ask user interactively]
-    E -->|No| G[OpenAI Agents API planner]
-    F --> G
-    G --> H[Validate and approve plan]
-    H --> I[Playwright execution]
-    I --> J[Human review]
-    J --> K{Next page?}
-    K -->|Yes| C
-    K -->|No| L[Save approved reusable answers]
+    A["Upload resume + import/confirm common answers"] --> B["Local cache and resume freshness review"]
+    B --> C["Enter one job URL / start shared agent"]
+    C --> D["Open Chromium, manual sign-in, discover form offline"]
+    D --> E["Match local evidence"]
+    E --> F{"Unanswered questions?"}
+    F -->|Yes| G["Ask user; optional consent-gated LLM retrieval"]
+    F -->|No| H["OpenAI Agents API planner"]
+    G --> H
+    H --> I{"Approval 1: validate and APPROVE plan?"}
+    I -->|Yes| J["execute_approved_plan: Playwright fill / select / check / attach"]
+    I -->|Cancel| X["Stop attempt"]
+    J --> K{"Approval 2: review actual form / REVIEWED?"}
+    K -->|Cancel| X
+    K -->|Yes| L{"Another page?"}
+    L -->|NEXT| D
+    L -->|FINISH or limit| M["Explicit SAVE of reusable reviewed answers"]
+    M --> N{"Online handoff configured and TRANSMIT authorized?"}
+    N -->|Yes| O["Human-only network handoff / manual submission"]
+    N -->|No| P["Finish offline or cancel handoff"]
+    O --> Q["Record outcome; user may explicitly report submission"]
+    P --> Q
+    X --> Q
+    Q -->|"Dashboard: enter next URL when worker finishes"| C
 ```
 
-This high-level view shows the preparation loop. Sign-in, network isolation, explicit local approvals, cancellation, and restricted manual handoff are shown in the detailed flow below.
+This is the end-to-end local workflow, including repeated applications through the dashboard. The CLI executes a single attempt with preexisting local profile files. Approvals 1 and 2 recur for each page; restricted manual navigation or final transmission is a separate authorization, not an automated submission. The dashboard persists the outcome even for stopped attempts and records an applied time only after explicit user reporting.
 
 ### Detailed execution flow
 
 ```mermaid
 flowchart TD
-    A[Resume PDF + common answers] --> B[Local evidence and resume freshness check]
-    B --> C[Human sign-in: START / CONTINUE]
-    C --> D[Isolate browser and discover form]
-    D --> E[Match private evidence]
-    E --> F[Human resolves new questions; optional LLM search]
-    F --> G[Managed Agents API: opaque mapping references]
-    G --> H[Validate plan locally]
-    H --> I{APPROVE?}
-    I -->|Yes| J[Offline Playwright fill / select / check / attach]
-    I -->|Cancel| X[Stop]
-    J --> K[Verify controls; human REVIEWED]
-    K --> L{More pages?}
-    L -->|NEXT| M[Manual navigation or approved offline Next click]
+    A["Local PDF/cache + confirmed common answers + job URL"] --> B["START / check resume freshness"]
+    B --> C["Open headed Chromium; human sign-in; CONTINUE"]
+    C --> D["Isolate browser / snapshot_form"]
+    D --> E["map_fields: private evidence"]
+    E --> F["ask_questions: resolve new questions / optional LLM search"]
+    F --> G["draft_form_plan: managed opaque mapping refs"]
+    G --> H["Validate proposal and preview exact plan + PDF digest"]
+    H --> I{"Approval 1: APPROVE?"}
+    I -->|Yes| J["execute_approved_plan: isolated Playwright fill / select / check / attach"]
+    I -->|Cancel| X["Stop"]
+    J --> K["Verify applied controls locally"]
+    K --> R{"Approval 2: REVIEWED?"}
+    R -->|Cancel| X
+    R -->|Yes| L{"Next page?"}
+    L -->|NEXT| M["Manual transition or CLICK NEXT via click_next_offline"]
     M --> D
-    L -->|FINISH or limit| N[Offer SAVE for reusable answers]
-    N --> O[Finish offline or separately authorized manual handoff]
+    L -->|"FINISH or page limit"| N["remember_answers: explicit SAVE"]
+    N --> T{"Configured online paths?"}
+    T -->|No| O["Finish offline; close Chromium"]
+    T -->|Yes| U{"TRANSMIT?"}
+    U -->|Cancel| X
+    U -->|Yes| V["manual_online: human reviews and submits, then closes tab"]
+    O --> Z["Dashboard worker records attempt outcome"]
+    V --> Z
+    X --> Z
+    Z --> Y["Optional user-reported submission / next job"]
 ```
 
 | Step | Action | Human input |
@@ -128,11 +204,12 @@ flowchart TD
 | 5 | Match local evidence, offer opt-in LLM semantic retrieval for unresolved required and eligible optional controls; validate selected evidence and ask locally. | RESOLVE or CANCEL; SEARCH or Enter; USE candidate ID, type answer or blank |
 | 6 | Create a fresh Agents API session for this page, environment none. Native tool calls return permitted action/reference only. Validate the final proposal against snapshot and permissions. | — |
 | 7 | Show exact action references and PDF digest, and require approval. | APPROVE or CANCEL |
-| 8 | Execute and verify the permitted actions offline; no server-side success claim. | REVIEWED or CANCEL |
+| 8 | Call `execute_approved_plan`: execute and verify permitted Playwright form actions (including local PDF attachment) offline. Human reviews the actual form; no server-side success claim. | REVIEWED or CANCEL |
 | 9 | Stop at the page limit or navigate. Default is human navigation. With auto-next, require one more explicit confirmation. | NEXT / FINISH / CANCEL; CLICK NEXT or CANCEL when enabled |
 | 10 | Rediscover and repeat steps 4–9. No stale actions, field IDs or newly typed answers carry automatically across pages. | Fresh approval/review |
 | 11 | Offer reusable, executed and reviewed answers for local persistence only upon successful preparation. | SAVE per answer, Enter skips |
 | 12 | Finish offline (temporary browser closes) or, only when POST paths were explicitly configured and separately authorized, perform restricted manual online handoff. | TRANSMIT or CANCEL; human controls any online actions |
+| 13 (dashboard) | Write attempt outcome in the ledger; retain profile/cache and any explicitly saved answers for the next URL. | Mark submitted only after actual submission; start next job |
 
 ## 4. Applicant evidence and reuse
 
@@ -212,7 +289,7 @@ All authored model prompts, task-message templates, model-visible function descr
 | Synthetic fixture draft and revisions | managed fixture planner |
 | Semantic source-reference retrieval | managed semantic search |
 | GEPA reflection instructions, template and experimental aid | paused synthetic research only |
-| Human confirmation and question entry | CLI, browser, offline executor, answer memory, feedback |
+| Human confirmation and question entry | CLI, dashboard prompt bridge, browser, offline executor, answer memory, feedback |
 
 Existing planner strings/fingerprints and fixture task contracts are preserved. Dynamic form/evidence JSON is data assembled at call sites, not an authored instruction. No new prompt variants or evaluation data are introduced.
 
@@ -223,20 +300,23 @@ The local-development dashboard is a thin interface over the existing orchestrat
 
 ```mermaid
 flowchart TD
-    U[Operator in local dashboard] -->|Upload PDF / review answers| A[Loopback HTTP API]
-    A --> P[Private PDF, resume cache and answer JSON]
-    A --> D[(SQLite or local PostgreSQL)]
-    U -->|Enter job URL| A
-    A --> W[Single application worker]
+    U["Operator in browser: localhost dashboard"] -->|"Choose PDF / import and confirm answers"| A["Loopback HTTP API"]
+    A --> P["Private PDF, resume cache and answer JSON"]
+    A --> D[("SQLite / optional local PostgreSQL: common_answers, applications")]
+    U -->|"Enter job URL"| A
+    A --> W["Single application worker / ui_runtime"]
     P --> W
-    W --> T[tools.prepare_application]
-    T --> M[Existing managed planner]
-    T --> B[Separate headed Chromium]
-    T <-->|Exact ask/show prompts| Q[Nonce-bound prompt bridge]
-    Q <--> U
-    T -->|Reviewed answers with SAVE| P
-    W -->|Attempt outcome and answer metadata| D
-    U -->|Explicitly report actual submission| A
+    W --> T["tools.prepare_application"]
+    T --> M["OpenAI Agents API: reference-only planner"]
+    M -->|"Proposal references; validate locally"| T
+    T -->|"Only after APPROVE"| X["tools.execute_approved_plan"]
+    T <-->|"Exact ask/show prompts"| Q["Nonce-bound prompt bridge"]
+    Q <-->|"APPROVE, REVIEWED, answers and other decisions"| U
+    X -->|"Offline form fields and PDF attachment"| B["Separate headed Playwright Chromium"]
+    U <-->|"Actual form review / manual sign-in, navigation and submission"| B
+    T -->|"Reviewed answers with SAVE"| P
+    W -->|"Attempt outcome and answer review metadata"| D
+    U -->|"Explicitly report actual submission"| A
 ```
 
 | Step | Operator / UI | Backend |
@@ -244,8 +324,8 @@ flowchart TD
 | 1. Set up profile | Upload text-based PDF, import or enter answers, save and confirm. | Extract the PDF locally; cache evidence by SHA-256; persist the answer bank and review metadata. |
 | 2. Start one job | Provide HTTPS URL and optional company/job title; select page limit and opt-in settings. | Require fresh profile; create running attempt; start one worker. |
 | 3. Open form | START, confirm resume reuse, sign in or navigate in launched Chromium, CONTINUE. | Isolate browser; take fresh snapshot of observed controls. |
-| 4. Resolve | Answer unknown questions; optionally consent to exact semantic search input and select evidence. | Map evidence, ask for missing answers, use native managed planner with opaque references. |
-| 5. Approval 1 | APPROVE exact proposed page plan or cancel. | Execute and verify only approved offline actions, including local PDF attachment. |
+| 4. Resolve | Answer unknown questions; optionally consent to exact semantic search input and select evidence. | Map evidence, ask for missing answers, use native managed planner with opaque references. The planner cannot issue browser mutations. |
+| 5. Approval 1 | APPROVE exact proposed page plan or cancel. | Call the shared `execute_approved_plan` tool to perform and verify offline Playwright fill/select/check/attach actions. |
 | 6. Approval 2 | Review actual Chromium form and confirm REVIEWED or cancel. | After review, offer next-page handling if applicable; repeat 3–6 on new snapshots, or FINISH. |
 | 7. Reuse | Explicit SAVE for eligible reviewed answers. | Update canonical JSON; mirror changed answers and metadata. |
 | 8. Final handoff | If exact same-host POST paths were configured, approve TRANSMIT, manually complete the reviewed form and close the tab. | Restrict permitted online requests; no automated Submit, sign-in, upload retry or submission verification. |
