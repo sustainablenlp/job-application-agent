@@ -123,7 +123,7 @@ def validate_page_limit(max_pages):
 
 
 def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, semantic_search, ask, show,
-                  capture=None):
+                  capture=None, cancelled=None):
     """One schema, one fresh plan, one approval and one review."""
     confirmed, confirmed_fields = {}, {}
     feedback = capture.pages[-1] if capture is not None else None
@@ -157,9 +157,16 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
         return None
     if capture is not None:
         capture.phase("execution")
+    def observe_execution(field_id, phase):
+        if cancelled is not None and cancelled():
+            raise ManagedError("Application preparation cancelled; stopped at execution checkpoint.")
+        if feedback is not None:
+            feedback.execution(field_id, phase)
+
     with span("execution"):
         count = execute_approved_plan(page, schema, plan, permitted, pdf, approved=True,
-                                      **({"observe": feedback.execution} if feedback is not None else {}))
+                                      **({"observe": observe_execution}
+                                         if feedback is not None or cancelled is not None else {}))
     if capture is not None:
         capture.phase("review")
     show(f"Verified {count} approved controls locally. No server upload or submission verified.")
@@ -183,7 +190,7 @@ def _next_page_decision(ask, show, *, auto_next=False):
 
 def prepare_pages(client, context, page, host, url, model, candidates, configured, pdf, *,
                   max_pages, online_paths, semantic_search, ask, show, upload_expectation=None, capture=None,
-                  auto_next=False):
+                  auto_next=False, cancelled=None):
     """Prepare reviewed page snapshots in one isolated, temporary browser context.
 
     Returns page-local confirmed answers only on successful preparation; None
@@ -214,7 +221,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
             feedback.discovered(schema, "complete")
         show(f"Preparing application page {number} (limit {max_pages}, ATS profile: {schema.ats}).")
         confirmed = _prepare_page(client, page, schema, model, candidates, configured, pdf,
-                                  semantic_search=semantic_search, ask=ask, show=show, capture=capture)
+                                  semantic_search=semantic_search, ask=ask, show=show, capture=capture, cancelled=cancelled)
         if confirmed is None:
             return None
         reviewed.append(confirmed)
@@ -246,18 +253,18 @@ def validate_navigation_options(max_pages, auto_next, online_paths):
 
 def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(),
                     semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
-                    auto_next=False, ask=input, show=print):
+                    auto_next=False, ask=input, show=print, cancelled=None):
     if not capture_feedback:
         return _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                                 semantic_search=semantic_search, max_pages=max_pages,
-                                upload_receipt=upload_receipt, auto_next=auto_next, ask=ask, show=show)
+                                upload_receipt=upload_receipt, auto_next=auto_next, ask=ask, show=show, cancelled=cancelled)
     from job_application_agent.feedback_capture import FeedbackCapture, review_and_save
     capture = FeedbackCapture()
     outcome = "failed"
     try:
         result = _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                                   semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
-                                  ask=ask, show=show, capture=capture, auto_next=auto_next)
+                                  ask=ask, show=show, capture=capture, auto_next=auto_next, cancelled=cancelled)
         outcome = "completed" if result else "cancelled"
         return result
     except (KeyboardInterrupt, EOFError):
@@ -271,7 +278,7 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
 
 
 def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths, semantic_search,
-                     max_pages, upload_receipt, ask, show, capture=None, auto_next=False):
+                     max_pages, upload_receipt, ask, show, capture=None, auto_next=False, cancelled=None):
     from playwright.sync_api import sync_playwright, Error
     from job_application_agent.tools import manual_online
     online_paths = validate_post_paths(online_paths)
@@ -302,7 +309,7 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
             reviewed = prepare_pages(client, context, page, host, url, model, candidates, configured, pdf,
                                      max_pages=max_pages, online_paths=online_paths,
                                      semantic_search=semantic_search, ask=ask, show=show,
-                                     upload_expectation=upload_expectation, capture=capture, auto_next=auto_next)
+                                     upload_expectation=upload_expectation, capture=capture, auto_next=auto_next, cancelled=cancelled)
             if reviewed is None:
                 return False
             if capture is not None:
@@ -316,7 +323,7 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
                 if capture is not None:
                     capture.phase("manual_handoff")
                 return manual_online(context, page, host, online_paths, ask=ask, show=show,
-                                     upload_expectation=upload_expectation)
+                                     upload_expectation=upload_expectation, cancelled=cancelled)
             return True
         except Error:
             raise ManagedError("Browser preparation stopped; any authorized online changes may persist.") from None

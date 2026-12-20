@@ -221,9 +221,9 @@ def manual_transition(context, page, host, paths, *, ask=input, show=print, uplo
     return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation)
 
 
-def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
+def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None, cancelled=None):
     from job_application_agent.online_handoff import manual_online as run
-    return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation)
+    return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation, cancelled=cancelled)
 
 
 def network_diagnostics():
@@ -248,11 +248,11 @@ def upload_receipt_verifier(expectation):
 
 def prepare_application(client, url, model, resume, answers, cache, *, online_paths=(),
                         semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
-                        auto_next=False, ask=input, show=print):
+                        auto_next=False, ask=input, show=print, cancelled=None):
     from job_application_agent.approved_executor import prepare_offline
     return prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                            semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
-                           capture_feedback=capture_feedback, auto_next=auto_next, ask=ask, show=show)
+                           capture_feedback=capture_feedback, auto_next=auto_next, ask=ask, show=show, cancelled=cancelled)
 
 
 TOOL_CATALOG = tuple(ToolSpec(*row) for row in (

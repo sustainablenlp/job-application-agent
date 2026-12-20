@@ -157,13 +157,15 @@ def manual_transition(context, page, host, paths, *, ask=input, show=print, uplo
         return _wait_for_transition(page, ask=ask, show=show)
 
 
-def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
+def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None, cancelled=None):
     with _restricted_online(context, page, host, paths, ask=ask, show=show,
                             upload_expectation=upload_expectation) as authorized:
         if not authorized:
             return False
         show("Manual control only. Re-select the PDF if needed. Close the application tab when finished. Only an explicitly configured matching upload receipt can be reported; submission is not verified.")
         while not page.is_closed():
+            if cancelled is not None and cancelled():
+                return False
             try:
                 page.wait_for_timeout(250)
             except Exception:

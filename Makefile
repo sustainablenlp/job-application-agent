@@ -24,7 +24,7 @@ export JOB_URL SESSION_ID OPENAI_AGENT_MODEL
 
 # Match the dedicated target's prerequisites for generic CLI dispatch.
 RUN_DEPENDENCY := resolve-requirements
-ifneq ($(filter demo-local inspect-local draft-local prepare-offline,$(firstword $(ARGS))),)
+ifneq ($(filter demo-local inspect-local draft-local prepare-offline ui,$(firstword $(ARGS))),)
 RUN_DEPENDENCY := install-browser
 endif
 ifeq ($(firstword $(ARGS)),evaluate)
@@ -113,3 +113,15 @@ install-optimizer: resolve-requirements
 tests-gepa: install-optimizer
 	"$(VENV_PYTHON)" -c 'import gepa'
 	"$(VENV_PYTHON)" -m unittest discover -s tests -p test_gepa_optimizer.py
+
+# Local single-user dashboard and optional PostgreSQL storage.
+.PHONY: ui install-ui-postgres tests-postgres
+ui: install-browser
+	"$(VENV_PYTHON)" -m job_application_agent ui $(ARGS)
+
+install-ui-postgres: resolve-requirements
+	"$(VENV_PYTHON)" -m pip install --disable-pip-version-check '.[postgres]'
+
+tests-postgres: install-ui-postgres
+	@test -n "$$JOB_AGENT_TEST_DATABASE_URL" || { echo "Set JOB_AGENT_TEST_DATABASE_URL to an isolated local test database"; exit 1; }
+	"$(VENV_PYTHON)" -m unittest discover -s tests -p test_ui_store.py

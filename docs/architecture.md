@@ -215,3 +215,78 @@ All authored model prompts, task-message templates, model-visible function descr
 | Human confirmation and question entry | CLI, browser, offline executor, answer memory, feedback |
 
 Existing planner strings/fingerprints and fixture task contracts are preserved. Dynamic form/evidence JSON is data assembled at call sites, not an authored instruction. No new prompt variants or evaluation data are introduced.
+
+
+## 9. Local dashboard and persistence
+
+The local-development dashboard is a thin interface over the existing orchestrator, not a new agent harness. The backend invokes the same public `tools.prepare_application` once per job; the managed Agents API, reference-only planning, deterministic local mapping and offline executor are unchanged. Only one active application is supported. A job can be started after the previous worker finishes, fails or is cancelled.
+
+```mermaid
+flowchart TD
+    U[Operator in local dashboard] -->|Upload PDF / review answers| A[Loopback HTTP API]
+    A --> P[Private PDF, resume cache and answer JSON]
+    A --> D[(SQLite or local PostgreSQL)]
+    U -->|Enter job URL| A
+    A --> W[Single application worker]
+    P --> W
+    W --> T[tools.prepare_application]
+    T --> M[Existing managed planner]
+    T --> B[Separate headed Chromium]
+    T <-->|Exact ask/show prompts| Q[Nonce-bound prompt bridge]
+    Q <--> U
+    T -->|Reviewed answers with SAVE| P
+    W -->|Attempt outcome and answer metadata| D
+    U -->|Explicitly report actual submission| A
+```
+
+| Step | Operator / UI | Backend |
+| --- | --- | --- |
+| 1. Set up profile | Upload text-based PDF, import or enter answers, save and confirm. | Extract the PDF locally; cache evidence by SHA-256; persist the answer bank and review metadata. |
+| 2. Start one job | Provide HTTPS URL and optional company/job title; select page limit and opt-in settings. | Require fresh profile; create running attempt; start one worker. |
+| 3. Open form | START, confirm resume reuse, sign in or navigate in launched Chromium, CONTINUE. | Isolate browser; take fresh snapshot of observed controls. |
+| 4. Resolve | Answer unknown questions; optionally consent to exact semantic search input and select evidence. | Map evidence, ask for missing answers, use native managed planner with opaque references. |
+| 5. Approval 1 | APPROVE exact proposed page plan or cancel. | Execute and verify only approved offline actions, including local PDF attachment. |
+| 6. Approval 2 | Review actual Chromium form and confirm REVIEWED or cancel. | After review, offer next-page handling if applicable; repeat 3–6 on new snapshots, or FINISH. |
+| 7. Reuse | Explicit SAVE for eligible reviewed answers. | Update canonical JSON; mirror changed answers and metadata. |
+| 8. Final handoff | If exact same-host POST paths were configured, approve TRANSMIT, manually complete the reviewed form and close the tab. | Restrict permitted online requests; no automated Submit, sign-in, upload retry or submission verification. |
+| 9. Track and repeat | Mark submitted only after personally submitting; enter next job URL. | Write finished attempt status; stamp `applied_time` only on explicit human report. |
+
+The dashboard defaults to three pages (1–10 configurable). Offline Next is opt-in, after review and explicit CLICK NEXT, and cannot be combined with allowed online POST paths. Without online handoff, preparation closes the isolated browser; a local PDF attachment is not a verified server upload. Server-backed navigation and final submission require manual actions within the existing restricted online workflow. Optional upload receipt contracts and structural feedback capture remain CLI-only.
+
+### Data and refresh policy
+
+The default profile directory is `data/local-ui/` (ignored by Git). `resume.pdf`, `resume-cache.json` and `answers.json` are private local files; the existing JSON answer bank remains the canonical workflow input. SQLite (`ui.sqlite3`) is the default metadata/ledger store. PostgreSQL uses the same two tables, with UTC timestamps and no ORM:
+
+| Table | Column(s) | Meaning |
+| --- | --- | --- |
+| `common_answers` | `question` (primary key), `answer` (nullable) | Current reusable question/answer pair; null or blank represents unknown. |
+| | `created_at`, `updated_at` | First saved and last changed. |
+| | `confirmed_at`, `resume_sha256` | Last explicit answer review and the resume version it was reviewed against. |
+| `applications` | `id` (primary key), `url`, `company`, `job_title` | One row per attempt; metadata is operator entered, not inferred. |
+| | `resume_sha256`, `created_at`, `updated_at` | Resume version used, attempt start and last state change. |
+| | `status`, `applied_time` | running, prepared, handoff_complete, cancelled, failed, interrupted, or submitted_reported; applied time is the human-report timestamp, otherwise null. |
+
+A byte-identical PDF with valid extraction cache retains its freshness timestamp. A new PDF re-extracts evidence and makes nonempty answers reviewed against the old digest stale; confirm the revised bank before starting another job. There is no fixed TTL, automatic answer inference, or immutable revision history. Explicit answer-bank Save confirms current nonempty answers against the current PDF; newly learned answers are mirrored only after the existing reviewed SAVE flow. The UI shows the latest 200 attempts. Closing/restarting the server preserves the files/tables; orphan running attempts are marked interrupted, not automatically resumed.
+
+### Optional local PostgreSQL
+
+With Docker Compose installed, choose a strong URL-safe local password and export it as `JOB_AGENT_DB_PASSWORD`. Then:
+
+```bash
+docker compose up -d postgres
+make install-ui-postgres
+export JOB_AGENT_DATABASE_URL="postgresql://job_agent:${JOB_AGENT_DB_PASSWORD}@127.0.0.1:55432/job_agent"
+make ui
+```
+
+Configure `OPENAI_API_KEY` as usual. Percent-encode any special characters in the password used in the DSN. Compose binds PostgreSQL to loopback and persists data in a named volume; `docker compose down` stops it without removing the volume. Unset `JOB_AGENT_DATABASE_URL` for SQLite. Use a dedicated database per profile; switching databases does not migrate the old ledger, and the JSON answers are mirrored into the selected store. For a separate local profile use `make ui ARGS='--port 8766 --data-dir data/another-profile'` (separate database if using PostgreSQL).
+
+Run `make tests-postgres` with `JOB_AGENT_TEST_DATABASE_URL` set to an isolated local test database. The integration test creates and drops its own schema. CI also has a disposable PostgreSQL integration job.
+
+### Local security and limitations
+
+- The server binds to 127.0.0.1 only, with exact Host/Origin checks, per-server API token, no browser cross-origin access, no external frontend dependencies, no request logging, restrictive CSP, and no public deployment. It is designed for a trusted single operator on macOS/Linux, not a multi-tenant or remotely exposed server.
+- Profile directory permissions must be owner-only; one server locks each directory. Do not edit these private files directly during a run or point multiple profiles at the same PostgreSQL database. File and database updates are separate operations; interrupted or failed updates may require review. Data is not encrypted by the application; use local disk encryption and private backups. URLs (including query parameters) and supplied job metadata are stored locally. Never commit applicant files or credentials.
+- Prompt responses use unique IDs tied to the active job; stale or repeated responses are rejected. The profile cannot be changed while the worker runs. Cancellation is cooperative, not retroactive: an in-flight managed/browser operation may finish before stopping and already-authorized network changes may persist.
+- The session activity and exact review context are in-memory only. The API key stays in the backend environment. The optional semantic-search flow still requires per-query consent to send previewed evidence to OpenAI.
+- This is a local development UI and fixture-tested workflow, not a guarantee of compatibility with real hiring sites. Live Agents API and real ATS behavior still need validation.

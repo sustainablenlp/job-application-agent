@@ -582,7 +582,6 @@ def _run_turn(
 ) -> str:
     """Stream a single managed turn and return its last completed text output."""
     session_id = client.create(payload)
-    show(f"Session ID: {session_id}")
     handled: set[str] = set()
     function_calls = set()
     screenshot = None
@@ -590,6 +589,7 @@ def _run_turn(
     completed = False
     output = ""
     try:
+        show(f"Session ID: {session_id}")
         with client.stream(session_id) as stream:
             client.send(session_id, {
                 "type": "agent.session.input.message",

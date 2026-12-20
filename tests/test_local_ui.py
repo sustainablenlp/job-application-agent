@@ -1,0 +1,206 @@
+"""Actual loopback HTTP tests with synthetic PDF and the existing runner I/O contract."""
+from http.client import HTTPConnection
+from io import BytesIO
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+
+from pypdf import PdfWriter
+from pypdf.generic import DictionaryObject, DecodedStreamObject, NameObject
+from job_application_agent import prompts
+from job_application_agent.local_ui import UIHTTPServer
+from job_application_agent.ui_runtime import LocalUI
+
+
+def synthetic_pdf(skill="Python"):
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=612, height=792)
+    name = NameObject
+    font = DictionaryObject({name("/Type"): name("/Font"), name("/Subtype"): name("/Type1"),
+                             name("/BaseFont"): name("/Helvetica")})
+    page[name("/Resources")] = DictionaryObject({name("/Font"): DictionaryObject({
+        name("/F1"): writer._add_object(font)})})
+    stream = DecodedStreamObject()
+    stream.set_data(f"BT /F1 12 Tf 10 700 Td (Skills) Tj 0 -20 Td ({skill}) Tj ET".encode())
+    page[name("/Contents")] = writer._add_object(stream)
+    output = BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
+def synthetic_runner(client, url, model, resume, answers, cache, *, ask, show, cancelled, **options):
+    if ask(prompts.PREPARE_START_PROMPT) != "START":
+        return False
+    if ask(prompts.RESUME_REUSE_PROMPT) not in {"y", "n"}:
+        return False
+    show("Sign in manually and navigate.")
+    if ask(prompts.PREPARE_CONTINUE_PROMPT) != "CONTINUE":
+        return False
+    if ask(prompts.RESOLVE_QUESTIONS_PROMPT) != "RESOLVE":
+        return False
+    show("Required unresolved question: 'Languages'")
+    reply = ask(prompts.ANSWER_ENTRY)
+    show(json.dumps({"actions": [{"field": "f001", "value": reply}]}))
+    if ask(prompts.OFFLINE_APPROVAL_PROMPT) != "APPROVE":
+        return False
+    show("Verified 1 approved control locally.")
+    if ask(prompts.OFFLINE_REVIEW_PROMPT) != "REVIEWED":
+        return False
+    if ask(prompts.SAVE_ANSWER_PROMPT) == "SAVE":
+        value = json.loads(answers.read_text())
+        value["Languages"] = reply
+        answers.write_text(json.dumps(value))
+    return True
+
+
+class UIHTTPTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.service = LocalUI(Path(self.temp.name), runner=synthetic_runner, client_factory=lambda: object())
+        self.addCleanup(self.service.close)
+        self.server = UIHTTPServer(self.service, 0)
+        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker.start()
+        self.addCleanup(self.stop_server)
+        self.origin = f"http://127.0.0.1:{self.server.server_port}"
+
+    def stop_server(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.worker.join(2)
+
+    def request(self, path, body=None, *, token=True, origin=True, host=None, content_type="application/json"):
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=4)
+        headers = {}
+        if host is not None:
+            headers["Host"] = host
+        if token:
+            headers["X-Job-Agent-Token"] = self.server.token
+        if body is not None:
+            headers["Content-Type"] = content_type
+            if origin:
+                headers["Origin"] = self.origin if origin is True else origin
+            if isinstance(body, dict):
+                body = json.dumps(body).encode()
+        conn.request("GET" if body is None else "POST", path, body, headers)
+        response = conn.getresponse()
+        payload = response.read()
+        result = json.loads(payload) if response.getheader("Content-Type").startswith("application/json") else payload
+        conn.close()
+        return response.status, result, dict(response.getheaders())
+
+    def state(self):
+        status, response, _ = self.request("/api/state")
+        self.assertEqual(status, 200, response)
+        return response
+
+    def post(self, path, body, **kwargs):
+        status, response, _ = self.request(path, body, **kwargs)
+        self.assertEqual(status, 200, response)
+        return response
+
+    def wait(self, predicate):
+        for _ in range(200):
+            state = self.state()
+            if predicate(state):
+                return state
+            time.sleep(.01)
+        self.fail("Timed out waiting for UI state")
+
+    def profile(self):
+        self.post("/api/resume", synthetic_pdf(), content_type="application/pdf")
+        return self.post("/api/answers", {"First name": "Alex", "Unknown": None})
+
+    def answer(self, value):
+        state = self.wait(lambda s: s["run"] and s["run"]["prompt"])
+        run = state["run"]
+        prompt = run["prompt"]
+        self.post("/api/respond", {"run_id": run["id"], "prompt_id": prompt["id"], "value": value})
+        return prompt
+
+    def test_assets_and_host_origin_token_guards(self):
+        status, html, headers = self.request("/", token=False)
+        self.assertEqual(status, 200)
+        self.assertIn(self.server.token.encode(), html)
+        self.assertIn(b"id=\"job-form\"", html)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        for path in ("/app.js", "/styles.css"):
+            self.assertEqual(self.request(path, token=False)[0], 200)
+        self.assertEqual(self.request("/api/state", token=False)[0], 403)
+        self.assertEqual(self.request("/", host="evil.example.com")[0], 403)
+        self.assertEqual(self.request("/api/answers", {}, origin="https://evil.example.com")[0], 403)
+        self.assertEqual(self.request("/api/answers", {}, origin=False)[0], 403)
+        self.assertEqual(self.request("/api/answers", {}, token=False)[0], 403)
+        self.assertEqual(self.request("/../ui.sqlite3")[0], 404)
+
+    def test_resume_cache_and_answer_refresh(self):
+        profile = self.profile()
+        self.assertTrue(profile["ready"])
+        self.assertEqual(profile["resume"]["status"], "unchanged")
+        self.assertIn("Python", self.service.profile.cache.read_text())
+        self.assertEqual(self.service.profile.resume.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.request("/api/answers/preview", b'{"x":"a","x":"b"}')[0], 400)
+        self.assertEqual(self.request("/api/resume", b"bad", content_type="application/pdf")[0], 400)
+        self.assertTrue(self.state()["profile"]["ready"])
+        current = self.service.profile.digest()
+        self.post("/api/resume", synthetic_pdf("SQL"), content_type="application/pdf")
+        self.assertNotEqual(self.service.profile.digest(), current)
+        self.assertEqual(self.state()["profile"]["needs_review"], 1)
+        self.assertEqual(self.request("/api/applications", {"url": "https://jobs.example.com/app"})[0], 400)
+        self.assertTrue(self.post("/api/answers", {"First name": "Alex", "Unknown": None})["ready"])
+        self.assertEqual(self.request("/api/applications", {"url": "https://jobs.example.com/app",
+            "max_pages": 2, "auto_next": True, "post_paths": ["/api/submit"]})[0], 400)
+
+    def test_interactive_workflow_and_reported_submission(self):
+        self.profile()
+        run = self.post("/api/applications", {"url": "https://jobs.example.com/app", "company": "Example", "job_title": "Engineer"})["id"]
+        pending = self.wait(lambda s: s["run"]["prompt"])["run"]["prompt"]
+        self.assertEqual(pending["text"], prompts.PREPARE_START_PROMPT)
+        self.assertEqual(self.request("/api/applications", {"url": "https://other.example.com/app"})[0], 400)
+        self.assertEqual(self.request("/api/answers", {})[0], 400)
+        self.assertEqual(self.request("/api/respond", {"run_id": run, "prompt_id": "stale", "value": "START"})[0], 400)
+        self.assertEqual(self.request("/api/respond", {"run_id": run, "prompt_id": pending["id"], "value": "APPROVE"})[0], 400)
+        self.answer("START")
+        self.assertEqual(self.request("/api/respond", {"run_id": run, "prompt_id": pending["id"], "value": "START"})[0], 400)
+        self.answer("y")
+        self.answer("CONTINUE")
+        self.answer("RESOLVE")
+        self.answer("English")
+        approval = self.answer("APPROVE")
+        self.assertIn("English", " ".join(approval["context"]))
+        self.answer("REVIEWED")
+        self.answer("SAVE")
+        final = self.wait(lambda s: not s["busy"])
+        record = final["applications"][0]
+        self.assertEqual(record["status"], "prepared")
+        self.assertIsNone(record["applied_time"])
+        self.assertIn("Languages", [r["question"] for r in final["profile"]["answers"]])
+        self.assertEqual(final["profile"]["needs_review"], 0)
+        self.assertEqual(self.request("/api/submitted", {"run_id": run})[0], 400)
+        self.post("/api/submitted", {"run_id": run, "confirmation": "I_SUBMITTED"})
+        self.assertEqual(self.state()["applications"][0]["status"], "submitted_reported")
+        self.assertTrue(self.state()["applications"][0]["applied_time"])
+        next_run = self.post("/api/applications", {"url": "https://jobs.example.com/another"})["id"]
+        self.assertNotEqual(next_run, run)
+        self.answer("CANCEL")
+        self.wait(lambda s: not s["busy"])
+        self.assertEqual(len(self.state()["applications"]), 2)
+
+    def test_global_cancel_releases_waiting_worker(self):
+        self.profile()
+        run = self.post("/api/applications", {"url": "https://jobs.example.com/app"})["id"]
+        self.wait(lambda s: s["run"]["prompt"])
+        self.post("/api/cancel", {"run_id": run})
+        state = self.wait(lambda s: not s["busy"])
+        self.assertEqual(state["run"]["status"], "cancelled")
+        self.assertEqual(state["applications"][0]["status"], "cancelled")
+        self.assertIsNone(state["run"]["prompt"])
+
+    def test_private_profile_lock(self):
+        with self.assertRaisesRegex(ValueError, "Another UI process"):
+            LocalUI(Path(self.temp.name))

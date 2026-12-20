@@ -361,3 +361,62 @@ class ATSAdapterIntegrationTests(unittest.TestCase):
                 self.assertEqual(page.locator("#cover").evaluate("el => el.files.length"), 0)
             finally:
                 browser.close()
+
+
+class LocalUIBrowserIntegrationTests(unittest.TestCase):
+    def test_dashboard_profile_and_review_with_real_chromium_mocked_runner(self):
+        """Actual UI clicks and fetches on loopback; no managed call or real ATS."""
+        import os
+        import threading
+        from playwright.sync_api import sync_playwright, expect
+        from job_application_agent.local_ui import UIHTTPServer
+        from job_application_agent.ui_runtime import LocalUI
+        from test_local_ui import synthetic_pdf, synthetic_runner
+        with TemporaryDirectory() as directory:
+            service = LocalUI(Path(directory), runner=synthetic_runner, client_factory=lambda: object())
+            server = UIHTTPServer(service, 0)
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with sync_playwright() as pw:
+                    opts = {"headless": True}
+                    if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+                        opts["executable_path"] = executable
+                    browser = pw.chromium.launch(**opts)
+                    try:
+                        page = browser.new_page(viewport={"width": 1280, "height": 900})
+                        errors = []
+                        page.on("pageerror", lambda error: errors.append(str(error)))
+                        page.goto(f"http://127.0.0.1:{server.server_port}")
+                        page.locator("#resume-file").set_input_files(
+                            {"name": "resume.pdf", "mimeType": "application/pdf", "buffer": synthetic_pdf()})
+                        expect(page.locator("#resume-name")).to_have_text("Resume.pdf")
+                        page.locator("#answer-file").set_input_files(
+                            {"name": "answers.json", "mimeType": "application/json",
+                             "buffer": b'{"First name":"Alex"}'})
+                        expect(page.locator("#answer-count")).to_contain_text("Imported draft")
+                        page.get_by_role("button", name="Save & confirm answers").click()
+                        expect(page.locator("#profile-status")).to_have_text("Ready")
+                        page.locator("#job-url").fill("https://jobs.example.com/app")
+                        page.locator("#company").fill("Example")
+                        page.locator("#job-title").fill("Engineer")
+                        page.get_by_role("button", name="Start application").click()
+                        for label in ("Open Chromium", "Reuse cache", "Continue", "Answer questions"):
+                            page.get_by_role("button", name=label, exact=True).click(timeout=15000)
+                        page.get_by_role("textbox", name="Your answer").fill("English")
+                        page.get_by_role("button", name="Send answer", exact=True).click()
+                        expect(page.locator("#prompt-context")).to_contain_text("English")
+                        for label in ("Approve offline actions", "Reviewed in Chromium", "Save this answer"):
+                            page.get_by_role("button", name=label, exact=True).click(timeout=15000)
+                        expect(page.locator("#history")).to_contain_text("Prepared offline")
+                        page.once("dialog", lambda dialog: dialog.accept())
+                        page.get_by_role("button", name="Mark submitted").click()
+                        expect(page.locator("#history")).to_contain_text("Submitted (self-reported)")
+                        self.assertEqual(errors, [])
+                    finally:
+                        browser.close()
+            finally:
+                server.shutdown()
+                server.server_close()
+                worker.join(3)
+                service.close()

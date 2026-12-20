@@ -94,6 +94,10 @@ def _main() -> int:
                       help="Opt into validation of a local JSON receipt contract for an explicitly allowed POST path.")
     prep.add_argument("--capture-feedback", action="store_true",
                       help="Opt into a local structural feedback preview and optional save after browser closure.")
+    ui = commands.add_parser("ui", help="Start the private loopback web workspace.")
+    ui.add_argument("--port", type=int, default=8765)
+    ui.add_argument("--data-dir", type=Path, default=Path("data/local-ui"),
+                    help="Dedicated private profile directory (default data/local-ui).")
     commands.add_parser("tools", help="List the public application tools and their execution boundaries.")
     feedback = commands.add_parser("review-feedback", help="Validate and review a saved structural feedback report locally.")
     feedback.add_argument("path", type=Path)
@@ -126,6 +130,10 @@ def _main() -> int:
         parser.print_help()
         return 0
     try:
+        if args.command == "ui":
+            from job_application_agent.local_ui import serve_ui
+            serve_ui(args.data_dir, args.port, os.getenv("JOB_AGENT_DATABASE_URL") or None)
+            return 0
         if args.command == "optimize-prompts":
             from job_application_agent.gepa_optimizer import run_gepa_experiment
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))

@@ -114,3 +114,7 @@ GEPA and evaluation data curation paused. Canonical package tools API and checko
 ## LLM semantic discovery and prompt consolidation (next PR)
 
 Removed SentenceTransformer and cosine ranking. Optional managed semantic search uses a separate no-tools session with an exact input preview and per-query SEARCH authorization, validates source IDs, and requires local human USE/typed answer and normal plan approval. The reference-only execution planner and browser/network safety rules are unchanged. Central prompts.py owns all model and human-input prompts; docs/architecture.md includes the LLM suitability audit.
+
+## Local dashboard and application ledger
+
+Local-only HTTP dashboard wraps the existing `tools.prepare_application` with exact nonce-bound prompts and one background Chromium worker. Private PDF/cache and answer JSON persist under `data/local-ui/`; resume changes make nonempty saved answers stale until explicitly reviewed. SQLite default and optional loopback PostgreSQL (Compose) share current-answer metadata and application-attempt tables. Final transmission and actual submission stay human-controlled; the ledger only records `applied_time` after the operator reports submission. Added actual loopback HTTP tests, synthetic Playwright browser integration and optional real PostgreSQL store integration; no new managed capabilities or GEPA/evaluation curation.

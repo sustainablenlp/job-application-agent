@@ -169,3 +169,7 @@ Consolidated public tools and native schemas in job_application_agent/tools.py, 
 ## Semantic search and central prompts
 
 Replaced optional local embeddings with consent-gated Agents API semantic evidence retrieval and explicit source selection. Preserved existing prompt text/fingerprints while consolidating model, fixture, GEPA and human-input prompts in prompts.py. Kept exact lookup, digest, browser and network policies deterministic. GEPA and evaluation curation remain paused.
+
+## Local dashboard and application ledger
+
+Local-only HTTP dashboard wraps the existing `tools.prepare_application` with exact nonce-bound prompts and one background Chromium worker. Private PDF/cache and answer JSON persist under `data/local-ui/`; resume changes make nonempty saved answers stale until explicitly reviewed. SQLite default and optional loopback PostgreSQL (Compose) share current-answer metadata and application-attempt tables. Final transmission and actual submission stay human-controlled; the ledger only records `applied_time` after the operator reports submission. Added actual loopback HTTP tests, synthetic Playwright browser integration and optional real PostgreSQL store integration; no new managed capabilities or GEPA/evaluation curation.

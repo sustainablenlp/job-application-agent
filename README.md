@@ -4,19 +4,34 @@ A one-click agent intended to simplify & streamline job applications by automati
 
 **Current scope:** No automated application submission.
 
-## Quick start
+## Quick start — local dashboard
 
-Requires Python 3.12+, an OpenAI API key with Agents API access, and a local graphical browser environment.
+Requires macOS or Linux, Python 3.12+, an OpenAI API key with Agents API access, and a graphical browser environment.
 
-1. Place your text-based PDF resume in `data/resume.pdf`.
-2. Copy [examples/common_answers.json](examples/common_answers.json) to `data/answers.json` if you do not already have an answer bank. Replace the relevant nulls with strings, leave unknown answers null, and add exact question/answer pairs. Keep these files private.
-3. Export `OPENAI_API_KEY` in your terminal and run:
+```bash
+# Set OPENAI_API_KEY in your terminal first.
+make ui
+```
+
+Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromium.
+
+1. Upload your text-based PDF resume. Import [common answers JSON](examples/common_answers.json) or enter your own answers; save and confirm the bank.
+2. Enter a job application URL (optionally company and job title). Start the agent, answer unfamiliar questions, approve each proposed page plan and review the actual filled form in Chromium.
+3. For a permitted online handoff, explicitly authorize exact POST paths, review the application and submit it yourself. Mark it submitted in the tracker only after you have actually submitted. Repeat with the next job URL.
+
+Your profile persists under ignored `data/local-ui/`. A changed PDF invalidates saved-answer review stamps; reviewed new answers are reusable only after explicit SAVE. The tracker distinguishes prepared and handoff attempts from user-reported submissions.
+
+SQLite works out of the box. [Optional local PostgreSQL setup, data model and dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence) describe the two-table store and refresh policy.
+
+### CLI alternative
+
+Place your PDF and JSON answer bank in the ignored `data/` directory.
 
 ```bash
 make prepare-offline ARGS='https://jobs.example.com/application --resume data/resume.pdf --answers data/answers.json'
 ```
 
-The Make target installs dependencies and Chromium. Set `OPENAI_AGENT_MODEL` to override the default managed planner model. Resume extraction is cached locally by PDF SHA-256; confirm reuse when the file is unchanged. An updated PDF or invalid cache triggers re-extraction.
+Set `OPENAI_AGENT_MODEL` to override the default managed planner model. Both interfaces use the same agent, tools and resume cache logic.
 
 ## Workflow
 
@@ -72,8 +87,9 @@ Previewed resume excerpts and question labels may contain private information. S
 ## Development
 
 ```bash
-make tests                 # unit tests
+make tests                 # unit + loopback HTTP tests
 make ci                    # unit, evaluation, and Chromium fixture regression checks
+make tests-postgres        # optional; requires JOB_AGENT_TEST_DATABASE_URL
 make run ARGS='tools'       # public catalog, no browser/API required
 ```
 
