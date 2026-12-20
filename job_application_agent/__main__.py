@@ -41,6 +41,8 @@ def main() -> int:
         command = commands.add_parser(name, help=description)
         command.add_argument("url", nargs="?", default=os.getenv("JOB_URL"))
         command.add_argument("--headed", action="store_true")
+        command.add_argument("--human-login", action="store_true",
+                             help="Pause in a temporary headed browser for manual sign-in/navigation.")
         command.add_argument("--settle-ms", type=int, default=1500)
         if name == "draft-local":
             command.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
@@ -74,7 +76,8 @@ def main() -> int:
         if args.command in {"inspect-local", "draft-local"}:
             if not args.url:
                 parser.error("Set JOB_URL or provide a public application form URL.")
-            schema = inspect_local(args.url, headed=args.headed, settle_ms=args.settle_ms)
+            schema = inspect_local(args.url, headed=args.headed, settle_ms=args.settle_ms,
+                                   human_login=args.human_login, ask=input, show=print)
             print(schema.as_json())
             if args.command == "inspect-local":
                 return 0 if schema.fields else 1

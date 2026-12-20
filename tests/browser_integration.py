@@ -123,3 +123,38 @@ class PublicFormDiscoveryIntegrationTests(unittest.TestCase):
                 self.assertTrue(any(f.kind == "radio" for f in result.fields))
             finally:
                 browser.close()
+
+
+class HumanHandoffIntegrationTests(unittest.TestCase):
+    def test_snapshot_already_rendered_form_offline_without_reload(self):
+        import os
+        from playwright.sync_api import sync_playwright
+        from job_application_agent.discovery import snapshot_after_handoff
+        fixture = Path(__file__).resolve().parent.parent / "fixtures" / "discovery.html"
+        url = "https://jobs.example.com/application?session=not-for-output"
+        with sync_playwright() as pw:
+            options = {"headless": True}
+            if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+                options["executable_path"] = executable
+            browser = pw.chromium.launch(**options)
+            try:
+                context = browser.new_context(service_workers="block")
+                context.route("**/*", lambda route: route.fulfill(
+                    body=fixture.read_text(), content_type="text/html",
+                ))
+                page = context.new_page()
+                page.goto(url)
+                page.locator("textarea").wait_for()
+                other = context.new_page()
+                result = snapshot_after_handoff(
+                    context, page, "jobs.example.com", url,
+                )
+                self.assertTrue(result.human_handoff)
+                self.assertTrue(other.is_closed())
+                self.assertTrue(result.fields)
+                self.assertFalse(page.evaluate("navigator.onLine"))
+                self.assertEqual(page.url, url)
+                self.assertNotIn("not-for-output", result.as_json())
+                self.assertNotIn("DO-NOT-READ", result.as_json())
+            finally:
+                browser.close()

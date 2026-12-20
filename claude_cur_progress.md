@@ -59,3 +59,9 @@
 - Added offline tests for the guard, plan validation, feedback and automatic browser prerequisites plus a dynamic Chromium fixture test. Real Workday form access remains to be validated on the laptop; full real applicant profile and execution are later milestones.
 
 - Added main-document HTTP status and bounded browser/network diagnostics after a public form returned an unspecified HTTP error. The same URL opens manually for the operator; the actual automated-session status still needs to be captured before attributing or fixing the site-specific failure. Read-only restrictions remain unchanged.
+
+## Human-assisted authentication
+
+- User confirmed the direct Workday application URL reaches Sign In / Create Account in a private browser. Added `make inspect-authenticated` and `make draft-authenticated` (also `--human-login` on existing local inspection/draft targets). Human explicitly types START, handles all sign-in/MFA/navigation in a temporary headed browser, then returns control with CONTINUE or cancels.
+- Human phase allows normal website requests for authentication; afterward the context goes offline, page routes/new WebSockets are blocked, other tabs closed and the original tab origin verified. Extract the rendered form without reloading. No credentials, cookies, storage exports or session persistence; close the browser before planning. Authenticated model input uses opaque field IDs and canonical permitted references only; redact query/fragment tokens from local snapshot URLs.
+- Unit tests exercise consent, cancel, offline-before-snapshot ordering, origin/closed-tab restrictions, state non-export and authenticated planner redaction. Added a real-browser test for offline snapshot without reload; live Workday/manual login remains pending.

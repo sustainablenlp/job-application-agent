@@ -34,7 +34,7 @@ endif
 run: $(RUN_DEPENDENCY)
 	"$(VENV_PYTHON)" -m job_application_agent $(ARGS)
 
-.PHONY: inspect draft demo demo-local cleanup session-status session-turns serve-fixture install-browser tests-browser inspect-local draft-local
+.PHONY: inspect draft demo demo-local cleanup session-status session-turns serve-fixture install-browser tests-browser inspect-local draft-local inspect-authenticated draft-authenticated
 
 inspect: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent inspect $(ARGS)
@@ -53,6 +53,12 @@ inspect-local: install-browser
 
 draft-local: install-browser
 	"$(VENV_PYTHON)" -m job_application_agent draft-local $(ARGS)
+
+inspect-authenticated: install-browser
+	"$(VENV_PYTHON)" -m job_application_agent inspect-local --human-login $(ARGS)
+
+draft-authenticated: install-browser
+	"$(VENV_PYTHON)" -m job_application_agent draft-local --human-login $(ARGS)
 
 session-status: venv
 	"$(VENV_PYTHON)" -m job_application_agent session-status
