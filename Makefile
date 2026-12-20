@@ -32,6 +32,9 @@ ifneq ($(filter --execute,$(ARGS)),)
 RUN_DEPENDENCY := install-browser
 endif
 endif
+ifeq ($(firstword $(ARGS)),optimize-prompts)
+RUN_DEPENDENCY := install-optimizer
+endif
 ifneq ($(filter session-status session-turns cleanup,$(firstword $(ARGS))),)
 RUN_DEPENDENCY := venv
 endif
@@ -101,3 +104,12 @@ evaluate: resolve-requirements
 
 evaluate-browser: install-browser
 	$(VENV_PYTHON) -m job_application_agent evaluate --check --execute $(ARGS)
+
+# GEPA is an optional research dependency; the default runtime and CI suite stay lean.
+.PHONY: install-optimizer tests-gepa
+install-optimizer: resolve-requirements
+	"$(VENV_PYTHON)" -m pip install --disable-pip-version-check '.[optimization]'
+
+tests-gepa: install-optimizer
+	"$(VENV_PYTHON)" -c 'import gepa'
+	"$(VENV_PYTHON)" -m unittest discover -s tests -p test_gepa_optimizer.py

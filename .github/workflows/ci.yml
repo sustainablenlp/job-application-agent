@@ -29,3 +29,18 @@ jobs:
 
       - name: Run full CI suite
         run: make ci BROWSER_INSTALL_ARGS=--with-deps
+
+  optimizer:
+    name: Optional GEPA integration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test real GEPA engine with mocked managed calls
+        run: make tests-gepa

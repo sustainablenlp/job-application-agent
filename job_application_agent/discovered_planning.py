@@ -131,15 +131,28 @@ def draft_discovered_plan(
     show: Callable[[str], Any] = print,
     prompt_variant: str = BASELINE,
 ) -> DiscoveryPlan:
+    return _draft_with_instructions(
+        client, schema, model, instructions=planner_instructions(
+            prompt_variant, private=permitted is not None,
+        ), permitted=permitted, previous=previous, feedback=feedback, show=show,
+    )
+
+
+def _draft_with_instructions(
+    client: AgentsClient, schema: FormSchema, model: str, *,
+    instructions: str,
+    permitted: dict[str, Mapping] | None = None,
+    previous: DiscoveryPlan | None = None, feedback: tuple[ReviewFeedback, ...] = (),
+    show: Callable[[str], Any] = print,
+) -> DiscoveryPlan:
+    """Internal transport/validator shared by reviewed and synthetic research drafts."""
     if not schema.fields:
         raise ManagedError("No visible fields to plan; inspect a public application form first.")
     if previous and previous.snapshot_id != schema.snapshot_id:
         raise ManagedError("Prior proposal belongs to a different form snapshot.")
     mappings = allowed_mappings(schema) if permitted is None else permitted
     payload = create_draft_payload(model)
-    payload["agent"]["instructions"] = planner_instructions(
-        prompt_variant, private=permitted is not None,
-    )
+    payload["agent"]["instructions"] = instructions
     # No destination URL, selectors, option text, current values, cookies, HTML or
     # applicant data are needed by the model. Allowed profile references are local.
     data = {

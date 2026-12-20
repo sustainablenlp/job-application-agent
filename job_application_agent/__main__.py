@@ -17,6 +17,9 @@ from job_application_agent.managed import (
 from job_application_agent.telemetry import span
 from job_application_agent.planner_prompts import BASELINE, CANDIDATE_VARIANTS, PROMPT_VARIANTS
 from job_application_agent.prompt_experiment import DEFAULT_REPEATS, MAX_REPEATS
+from job_application_agent.gepa_optimizer import (
+    DEFAULT_METRIC_CALLS, MIN_METRIC_CALLS, MAX_METRIC_CALLS, DEFAULT_REFLECTION_CALLS, MAX_REFLECTION_CALLS,
+)
 
 
 def main() -> int:
@@ -100,11 +103,28 @@ def _main() -> int:
     experiment.add_argument("--candidate", choices=CANDIDATE_VARIANTS, action="append",
                             help="Candidate variant; repeat for multiple (default: all reviewed candidates).")
     experiment.add_argument("--repeats", type=int, choices=range(1, MAX_REPEATS + 1), default=DEFAULT_REPEATS)
+    optimize = commands.add_parser("optimize-prompts", help="Run optional GEPA prompt search on synthetic cases.")
+    optimize.add_argument("--managed", action="store_true", required=True, help="Explicitly authorize managed API usage.")
+    optimize.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
+    optimize.add_argument("--reflection-model", required=True, help="Managed model for separate reflection turns.")
+    optimize.add_argument("--max-metric-calls", type=int, choices=range(MIN_METRIC_CALLS, MAX_METRIC_CALLS + 1),
+                          default=DEFAULT_METRIC_CALLS, metavar="N")
+    optimize.add_argument("--max-reflection-calls", type=int, choices=range(1, MAX_REFLECTION_CALLS + 1),
+                          default=DEFAULT_REFLECTION_CALLS, metavar="N")
+    optimize.add_argument("--repeats", type=int, choices=range(1, MAX_REPEATS + 1), default=DEFAULT_REPEATS)
     args = parser.parse_args()
     if args.command is None:
         parser.print_help()
         return 0
     try:
+        if args.command == "optimize-prompts":
+            from job_application_agent.gepa_optimizer import run_gepa_experiment
+            client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
+            report = run_gepa_experiment(client=client, model=args.model, reflection_model=args.reflection_model,
+                                         max_metric_calls=args.max_metric_calls,
+                                         max_reflection_calls=args.max_reflection_calls, repeats=args.repeats)
+            print(json.dumps(report, indent=2, sort_keys=True))
+            return 0
         if args.command == "experiment-prompts":
             from job_application_agent.prompt_experiment import run_prompt_experiment
             client = AgentsClient(os.getenv("OPENAI_API_KEY", ""))
