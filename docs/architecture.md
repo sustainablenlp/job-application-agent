@@ -8,7 +8,7 @@ flowchart LR
       U["Local dashboard or CLI"] --> O["tools.prepare_application"]
       U <-->|"Questions, approvals, review"| O
       U --> PI["User Profile Indexing (cached)"]
-      PI <--> R["Private PDF / evidence cache / answer JSON"]
+      PI <--> R["Seed User Profile: private PDF / evidence cache / answer JSON"]
       O --> PI
       R --> E["Retrieve and map fresh form fields"]
       O --> E
@@ -188,7 +188,7 @@ Every node and edge in the compact diagram has exactly one primary classificatio
 | --- | --- | --- | --- |
 | A | Local UI / CLI | Tool call | Human initiates a run; dashboard `POST /api/applications` → `LocalUI.start` / worker, or CLI `prepare-offline`. This is entry-point dispatch, not LLM reasoning. |
 | B | prepare_application | Tool call | Public `tools.prepare_application` invokes `approved_executor.prepare_offline` and the shared bounded workflow. Requires an acknowledged LangSmith root trace (see section 10), validates configuration and obtains initial START, runs cached **User Profile Indexing** (load/refresh the PDF cache and load confirmed common answers), opens Chromium, then obtains CONTINUE from the operator. |
-| C | Discover form and resolve evidence | Tool call | `snapshot_form`, `map_fields`, `needs_human_input`, `ask_questions`; optionally `evidence_session` / consent-gated semantic search. Match fresh form controls against the cached User Profile Index and resolve private values locally; incomplete/repeated snapshots stop. |
+| C | Discover form and resolve evidence | Tool call | `snapshot_form`, `map_fields`, `needs_human_input`, `ask_questions`; optionally `evidence_session` / consent-gated semantic search. Match fresh form controls against the Seed User Profile and resolve private values locally; incomplete/repeated snapshots stop. |
 | D | Managed Agent: generate plan | LLM/agent decision | `draft_form_plan` invokes a fresh OpenAI Agents API session; its only native function is `inspect_mapping`. The model selects permitted opaque action/reference pairs; the local validator rejects malformed/unpermitted proposals. |
 | E | Human approval 1 | Stopping criteria | Preview the exact locally validated plan and PDF digest. `confirm` requires APPROVE; CANCEL/decline stops before execution. |
 | F | execute_approved_plan | Tool call | Public `tools.execute_approved_plan(..., approved=True)` reinforces offline isolation, validates actions/mappings/snapshot and delegates to `execute_offline`. |
@@ -233,7 +233,8 @@ The detailed flow documents the omitted branches and the loop. These classificat
 ```mermaid
 flowchart TD
     A["Upload resume + import/confirm common answers"] --> B["User Profile Indexing (cached)"]
-    B --> C["Enter one job URL / start shared agent"]
+    B --> S["Seed User Profile"]
+    S --> C["Enter one job URL / start shared agent"]
     C --> D["Open Chromium, manual sign-in, discover form offline"]
     D --> E["Match local evidence"]
     E --> F{"Unanswered questions?"}
@@ -311,7 +312,7 @@ flowchart TD
 
 ### User Profile Indexing
 
-**User Profile Indexing** is the cached, job-independent stage that prepares the reusable applicant evidence: the locally extracted resume candidates and the user-confirmed application question/answer bank. It is a grouped local **tool call** stage, not LLM reasoning or a separate embedding/vector index.
+**User Profile Indexing** is the cached, job-independent stage that prepares the **Seed User Profile**: the locally extracted resume candidates and the user-confirmed application question/answer bank. It is a grouped local **tool call** stage, not LLM reasoning or a separate embedding/vector index.
 
 ```mermaid
 flowchart TD
@@ -319,7 +320,7 @@ flowchart TD
     I --> H{"Resume digest unchanged and cache valid?"}
     H -->|Yes| R["Reuse cached resume candidates after confirmation"]
     H -->|No| E["Extract resume and refresh digest cache"]
-    R --> P["Private User Profile Index: resume candidates + confirmed Q&A"]
+    R --> P["Seed User Profile: resume candidates + confirmed Q&A"]
     E --> P
     U --> Q["Save and confirm common answers"]
     Q --> P
@@ -332,11 +333,11 @@ flowchart TD
 | --- | --- |
 | Resume evidence | Private extracted candidates in `resume-cache.json`, keyed by PDF SHA-256 and cache schema version. Re-extract only when changed, invalid or reuse is declined. |
 | Common questions and answers | Private canonical `answers.json`, mirrored to the dashboard's `common_answers` table (SQLite or PostgreSQL), with answer confirmation timestamp and resume digest. |
-| Load / reuse | Once before page preparation in `prepare_application`; each page reads the in-memory evidence from that run. The `user_profile_indexing` LangSmith span groups `answer_load` and `resume_read` without recording the index contents. |
+| Load / reuse | Once before page preparation in `prepare_application`; each page reads the in-memory evidence from that run. The `user_profile_indexing` LangSmith span groups `answer_load` and `resume_read` without recording the profile contents. |
 | Freshness gate | A changed resume requires review of cached nonempty answers in the UI; saved edits or explicitly reviewed new answers refresh the question bank. No fixed TTL. |
-| Per-job discovery | Employer-specific DOM, form controls and mappings are **not** cached across jobs/pages. Discovery and local mapping run fresh; only eligible, reviewed answers can join the index with explicit SAVE. |
+| Per-job discovery | Employer-specific DOM, form controls and mappings are **not** cached across jobs/pages. Discovery and local mapping run fresh; only eligible, reviewed answers can join the profile with explicit SAVE. |
 
-`User Profile Index` names the existing reusable local evidence and answer bank; it does not introduce a new database, vector index or LLM extraction requirement. The compact canonical one-page diagram above stays verbatim: the indexing stage occurs inside node B, while C is fresh per-page discovery/evidence resolution.
+**Seed User Profile** names the existing reusable local evidence and answer bank. It is a living seed, refreshed when the resume or confirmed answers change, not a frozen initial snapshot. The name does not introduce a new database, vector index or LLM extraction requirement. The compact canonical one-page diagram above stays verbatim: the indexing stage occurs inside node B, while C is fresh per-page discovery/evidence resolution.
 
 - Keep the resume, answer bank and cache in ignored local `data/`. The example JSON contains only null placeholders; fill in your own exact answers, including work authorization and current/future sponsorship separately. Never commit real applicant information.
 - PDF support: text-extractable, unencrypted, up to 10 MB and 30 pages. No OCR or inferred identity/employment facts. Resume candidates remain evidence; ambiguous values do not automatically map. LinkedIn auto-mapping requires a unique recognized profile URL. Cache version 3 refreshes older extractions; digest and confirmation guard reuse, not the truthfulness of the resume contents.
@@ -427,7 +428,7 @@ The local-development dashboard is a thin interface over the existing orchestrat
 flowchart TD
     U["Operator in browser: localhost dashboard"] -->|"Choose PDF / import and confirm answers"| A["Loopback HTTP API"]
     A --> I["User Profile Indexing (cached)"]
-    I --> P["Private PDF, resume cache and answer JSON"]
+    I --> P["Seed User Profile: private PDF, resume cache and answer JSON"]
     A --> D[("SQLite / optional local PostgreSQL: common_answers, applications")]
     U -->|"Enter job URL"| A
     A --> W["Single application worker / ui_runtime"]
@@ -448,7 +449,7 @@ flowchart TD
 
 | Step | Operator / UI | Backend |
 | --- | --- | --- |
-| 1. User Profile Indexing | Upload text-based PDF, import or enter answers, save and confirm. | Extract the PDF locally; cache evidence by SHA-256 and persist the answer bank/review metadata for reuse across jobs. |
+| 1. User Profile Indexing | Upload text-based PDF, import or enter answers, save and confirm. | Extract the PDF locally; cache evidence by SHA-256 and persist the answer bank/review metadata as the Seed User Profile for reuse across jobs. |
 | 2. Start one job | Provide HTTPS URL and optional company/job title; select page limit and opt-in settings. | Require fresh profile; create running attempt; start one worker. |
 | 3. Open form | START, confirm resume reuse, sign in or navigate in launched Chromium, CONTINUE. | Isolate browser; take fresh snapshot of observed controls. |
 | 4. Resolve | Answer unknown questions; optionally consent to exact semantic search input and select evidence. | Map evidence, ask for missing answers, use native managed planner with opaque references. The planner cannot issue browser mutations. |
