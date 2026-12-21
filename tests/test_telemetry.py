@@ -7,7 +7,7 @@ from pathlib import Path
 import unittest
 import tempfile
 import time
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from job_application_agent import telemetry, tools
 from job_application_agent.__main__ import main
@@ -132,6 +132,37 @@ class RequiredTelemetryTests(unittest.TestCase):
         self.assertNotIn("private.pdf", payload)
         self.assertIn("LangSmith trace ID:", show.call_args.args[0])
         self.assertEqual(self.client.update_run.call_args.kwargs["outputs"]["outcome"], "cancelled")
+
+    def test_user_profile_indexing_groups_inputs_before_browser_open(self):
+        with tempfile.TemporaryDirectory() as directory:
+            resume = Path(directory) / "resume.pdf"
+            resume.write_bytes(b"%PDF synthetic fixture")
+            answers = Path(directory) / "answers.json"
+            cache = Path(directory) / "cache.json"
+            with (
+                self.fake_client(),
+                patch("playwright.sync_api.sync_playwright", return_value=MagicMock()),
+                patch("job_application_agent.approved_executor.load_answers", return_value={}) as load_answers,
+                patch("job_application_agent.approved_executor.cached_resume_candidates", return_value={}) as load_resume,
+                patch("job_application_agent.approved_executor.launch_chromium") as browser,
+                patch("job_application_agent.approved_executor.open_application", return_value=(Mock(), Mock())),
+            ):
+                self.assertFalse(tools.prepare_application(
+                    Mock(), "https://example.invalid", "model", resume, answers, cache,
+                    ask=Mock(side_effect=["START", "CANCEL"]), show=Mock(),
+                ))
+            load_answers.assert_called_once_with(answers)
+            load_resume.assert_called_once()
+            browser.return_value.close.assert_called_once()
+
+        calls = [call.kwargs for call in self.client.create_run.call_args_list]
+        stages = {call["name"]: call for call in calls}
+        index = stages["user_profile_indexing"]
+        self.assertEqual(index["parent_run_id"], stages["application"]["id"])
+        self.assertEqual(stages["answer_load"]["parent_run_id"], index["id"])
+        self.assertEqual(stages["resume_read"]["parent_run_id"], index["id"])
+        self.assertEqual(stages["browser_open"]["parent_run_id"], stages["application"]["id"])
+        self.assertLess(calls.index(index), calls.index(stages["browser_open"]))
 
     def test_dashboard_worker_produces_required_application_trace(self):
         from job_application_agent.ui_runtime import LocalUI

@@ -307,15 +307,18 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
         if not _manual_decision(prompts.PREPARE_START_PROMPT, "START", ask, show):
             start.finish("cancelled")
             return False
-    with span("answer_load"):
-        configured = load_answers(answers)
-    with span("resume_read"):
-        if resume.suffix.lower() != ".pdf" or resume.stat().st_size > 10_000_000:
-            raise ManagedError("Expected PDF no larger than 10 MB.")
-        pdf = resume.read_bytes()
-        candidates = cached_resume_candidates(resume, cache, ask=ask)
-        if resume.read_bytes() != pdf:
-            raise ManagedError("Resume changed during extraction.")
+    # User Profile Indexing: load confirmed answers and reuse/refresh the
+    # digest-bound resume cache once per application, not once per page.
+    with span("user_profile_indexing"):
+        with span("answer_load"):
+            configured = load_answers(answers)
+        with span("resume_read"):
+            if resume.suffix.lower() != ".pdf" or resume.stat().st_size > 10_000_000:
+                raise ManagedError("Expected PDF no larger than 10 MB.")
+            pdf = resume.read_bytes()
+            candidates = cached_resume_candidates(resume, cache, ask=ask)
+            if resume.read_bytes() != pdf:
+                raise ManagedError("Resume changed during extraction.")
     upload_expectation = make_upload_expectation(contract, hashlib.sha256(pdf).hexdigest()) if contract is not None else None
     with sync_playwright() as p:
         browser = launch_chromium(p, headless=False)

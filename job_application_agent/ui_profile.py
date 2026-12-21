@@ -1,4 +1,4 @@
-"""Private local profile ingestion; atomic PDF, cache and answer updates."""
+"""User Profile Indexing: private, cached resume evidence and common answers."""
 from datetime import datetime, timezone
 import hashlib
 import json

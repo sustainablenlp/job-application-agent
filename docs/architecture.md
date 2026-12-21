@@ -7,7 +7,10 @@ flowchart LR
     subgraph Local["Local machine / trusted operator"]
       U["Local dashboard or CLI"] --> O["tools.prepare_application"]
       U <-->|"Questions, approvals, review"| O
-      R["Private PDF / evidence cache / answer JSON"] <--> E["Extract, retrieve, map"]
+      U --> PI["User Profile Indexing (cached)"]
+      PI <--> R["Private PDF / evidence cache / answer JSON"]
+      O --> PI
+      R --> E["Retrieve and map fresh form fields"]
       O --> E
       O --> D["Snapshot form"]
       D --> E
@@ -36,7 +39,25 @@ flowchart LR
     O -.->|"Required structural traces"| LS["LangSmith project (metadata only)"]
 ```
 
-Both the localhost dashboard and CLI call the same public orchestration function, `tools.prepare_application`. The dashboard adds profile ingestion, a prompt bridge, one worker and persistent metadata; it does not add a new planner or browser implementation. Live preparation requires a separate, metadata-only LangSmith trace, without relaxing application-browser isolation. The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, resume excerpts and question labels after user consent; it has no tools and does not receive stored answer values as fields. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
+Both the localhost dashboard and CLI call the same public orchestration function, `tools.prepare_application`. The dashboard adds cached User Profile Indexing, a prompt bridge, one worker and persistent metadata; it does not add a new planner or browser implementation. Live preparation requires a separate, metadata-only LangSmith trace, without relaxing application-browser isolation. The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, resume excerpts and question labels after user consent; it has no tools and does not receive stored answer values as fields. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
+
+### Managed OpenAI Agents API entry point
+
+The production planner in [discovered_planning.py](../job_application_agent/discovered_planning.py) builds the managed-session payload and binds the single permitted native function. The following is its private-planning path (excerpt; `instructions`, `schema`, `mappings` and `data` are produced locally):
+
+```python
+payload = create_draft_payload(model)
+payload["agent"]["instructions"] = instructions
+payload["agent"]["tools"], handler = bind_managed_tools(schema, mappings)
+payload["environment"] = {"type": "none"}
+output = _run_turn(
+    client, payload, json.dumps(data), host=None,
+    show=show, show_output=False, function_handler=handler,
+)
+return parse_discovered_plan(output, schema, permitted=permitted)
+```
+
+[managed.py](../job_application_agent/managed.py) implements `AgentsClient` directly against `https://api.openai.com/v1/agents/sessions` with the repository's beta REST protocol. `_run_turn` creates a session, sends the input event, streams events, responds to native function calls and returns completed text to the local validator. It is a protocol/event adapter, not a separate LLM planning loop. The actual form executor is never exposed as a native managed tool.
 
 ## 2. Public tool inventory
 
@@ -166,8 +187,8 @@ Every node and edge in the compact diagram has exactly one primary classificatio
 | Node | Diagram label | Classification | Concrete implementation / responsibility |
 | --- | --- | --- | --- |
 | A | Local UI / CLI | Tool call | Human initiates a run; dashboard `POST /api/applications` → `LocalUI.start` / worker, or CLI `prepare-offline`. This is entry-point dispatch, not LLM reasoning. |
-| B | prepare_application | Tool call | Public `tools.prepare_application` invokes `approved_executor.prepare_offline` and the shared bounded workflow. Requires an acknowledged LangSmith root trace (see section 10), validates configuration and obtains initial START, loads the PDF/cache and answers, opens Chromium, then obtains CONTINUE from the operator. |
-| C | Discover form and resolve evidence | Tool call | `snapshot_form`, `map_fields`, `needs_human_input`, `ask_questions`; optionally `evidence_session` / consent-gated semantic search. Resolve private values locally; incomplete/repeated snapshots stop. |
+| B | prepare_application | Tool call | Public `tools.prepare_application` invokes `approved_executor.prepare_offline` and the shared bounded workflow. Requires an acknowledged LangSmith root trace (see section 10), validates configuration and obtains initial START, runs cached **User Profile Indexing** (load/refresh the PDF cache and load confirmed common answers), opens Chromium, then obtains CONTINUE from the operator. |
+| C | Discover form and resolve evidence | Tool call | `snapshot_form`, `map_fields`, `needs_human_input`, `ask_questions`; optionally `evidence_session` / consent-gated semantic search. Match fresh form controls against the cached User Profile Index and resolve private values locally; incomplete/repeated snapshots stop. |
 | D | Managed Agent: generate plan | LLM/agent decision | `draft_form_plan` invokes a fresh OpenAI Agents API session; its only native function is `inspect_mapping`. The model selects permitted opaque action/reference pairs; the local validator rejects malformed/unpermitted proposals. |
 | E | Human approval 1 | Stopping criteria | Preview the exact locally validated plan and PDF digest. `confirm` requires APPROVE; CANCEL/decline stops before execution. |
 | F | execute_approved_plan | Tool call | Public `tools.execute_approved_plan(..., approved=True)` reinforces offline isolation, validates actions/mappings/snapshot and delegates to `execute_offline`. |
@@ -211,7 +232,7 @@ The detailed flow documents the omitted branches and the loop. These classificat
 
 ```mermaid
 flowchart TD
-    A["Upload resume + import/confirm common answers"] --> B["Local cache and resume freshness review"]
+    A["Upload resume + import/confirm common answers"] --> B["User Profile Indexing (cached)"]
     B --> C["Enter one job URL / start shared agent"]
     C --> D["Open Chromium, manual sign-in, discover form offline"]
     D --> E["Match local evidence"]
@@ -242,7 +263,7 @@ This is the end-to-end local workflow, including repeated applications through t
 
 ```mermaid
 flowchart TD
-    A["Local PDF/cache + confirmed common answers + job URL"] --> B["START / check resume freshness"]
+    A["Local PDF/cache + confirmed common answers + job URL"] --> B["START / User Profile Indexing (reuse or refresh)"]
     B --> C["Open headed Chromium; human sign-in; CONTINUE"]
     C --> D["Isolate browser / snapshot_form"]
     D --> E["map_fields: private evidence"]
@@ -273,7 +294,7 @@ flowchart TD
 | Step | Action | Human input |
 | --- | --- | --- |
 | 1 | Validate URL, page limit, distinct private file paths, and optional network/receipt configuration. | START or CANCEL |
-| 2 | Load common answers; load PDF and cache. A matching current cache is reused only on confirmation. | y/yes to reuse; otherwise re-extract |
+| 2 | **User Profile Indexing**: load common answers; load PDF and cache. A matching current cache is reused only on confirmation. | y/yes to reuse; otherwise re-extract |
 | 3 | Open fresh headed Chromium. Human handles authentication and finds the intended form. | CONTINUE or CANCEL |
 | 4 | Disable networking, discover supported visible controls, block incomplete/repeated snapshots. | — |
 | 5 | Match local evidence, offer opt-in LLM semantic retrieval for unresolved required and eligible optional controls; validate selected evidence and ask locally. | RESOLVE or CANCEL; SEARCH or Enter; USE candidate ID, type answer or blank |
@@ -287,6 +308,35 @@ flowchart TD
 | 13 (dashboard) | Write attempt outcome in the ledger; retain profile/cache and any explicitly saved answers for the next URL. | Mark submitted only after actual submission; start next job |
 
 ## 4. Applicant evidence and reuse
+
+### User Profile Indexing
+
+**User Profile Indexing** is the cached, job-independent stage that prepares the reusable applicant evidence: the locally extracted resume candidates and the user-confirmed application question/answer bank. It is a grouped local **tool call** stage, not LLM reasoning or a separate embedding/vector index.
+
+```mermaid
+flowchart TD
+    U["Upload PDF / enter or import common Q&A"] --> I["User Profile Indexing"]
+    I --> H{"Resume digest unchanged and cache valid?"}
+    H -->|Yes| R["Reuse cached resume candidates after confirmation"]
+    H -->|No| E["Extract resume and refresh digest cache"]
+    R --> P["Private User Profile Index: resume candidates + confirmed Q&A"]
+    E --> P
+    U --> Q["Save and confirm common answers"]
+    Q --> P
+    P -->|"Reuse across jobs"| M["Fresh per-page form discovery and mapping"]
+    M --> F["Ask only for unresolved controls"]
+    F -->|"Executed, reviewed and explicit SAVE"| Q
+```
+
+| Component | Persistence / freshness |
+| --- | --- |
+| Resume evidence | Private extracted candidates in `resume-cache.json`, keyed by PDF SHA-256 and cache schema version. Re-extract only when changed, invalid or reuse is declined. |
+| Common questions and answers | Private canonical `answers.json`, mirrored to the dashboard's `common_answers` table (SQLite or PostgreSQL), with answer confirmation timestamp and resume digest. |
+| Load / reuse | Once before page preparation in `prepare_application`; each page reads the in-memory evidence from that run. The `user_profile_indexing` LangSmith span groups `answer_load` and `resume_read` without recording the index contents. |
+| Freshness gate | A changed resume requires review of cached nonempty answers in the UI; saved edits or explicitly reviewed new answers refresh the question bank. No fixed TTL. |
+| Per-job discovery | Employer-specific DOM, form controls and mappings are **not** cached across jobs/pages. Discovery and local mapping run fresh; only eligible, reviewed answers can join the index with explicit SAVE. |
+
+`User Profile Index` names the existing reusable local evidence and answer bank; it does not introduce a new database, vector index or LLM extraction requirement. The compact canonical one-page diagram above stays verbatim: the indexing stage occurs inside node B, while C is fresh per-page discovery/evidence resolution.
 
 - Keep the resume, answer bank and cache in ignored local `data/`. The example JSON contains only null placeholders; fill in your own exact answers, including work authorization and current/future sponsorship separately. Never commit real applicant information.
 - PDF support: text-extractable, unencrypted, up to 10 MB and 30 pages. No OCR or inferred identity/employment facts. Resume candidates remain evidence; ambiguous values do not automatically map. LinkedIn auto-mapping requires a unique recognized profile URL. Cache version 3 refreshes older extractions; digest and confirmation guard reuse, not the truthfulness of the resume contents.
@@ -376,7 +426,8 @@ The local-development dashboard is a thin interface over the existing orchestrat
 ```mermaid
 flowchart TD
     U["Operator in browser: localhost dashboard"] -->|"Choose PDF / import and confirm answers"| A["Loopback HTTP API"]
-    A --> P["Private PDF, resume cache and answer JSON"]
+    A --> I["User Profile Indexing (cached)"]
+    I --> P["Private PDF, resume cache and answer JSON"]
     A --> D[("SQLite / optional local PostgreSQL: common_answers, applications")]
     U -->|"Enter job URL"| A
     A --> W["Single application worker / ui_runtime"]
@@ -397,7 +448,7 @@ flowchart TD
 
 | Step | Operator / UI | Backend |
 | --- | --- | --- |
-| 1. Set up profile | Upload text-based PDF, import or enter answers, save and confirm. | Extract the PDF locally; cache evidence by SHA-256; persist the answer bank and review metadata. |
+| 1. User Profile Indexing | Upload text-based PDF, import or enter answers, save and confirm. | Extract the PDF locally; cache evidence by SHA-256 and persist the answer bank/review metadata for reuse across jobs. |
 | 2. Start one job | Provide HTTPS URL and optional company/job title; select page limit and opt-in settings. | Require fresh profile; create running attempt; start one worker. |
 | 3. Open form | START, confirm resume reuse, sign in or navigate in launched Chromium, CONTINUE. | Isolate browser; take fresh snapshot of observed controls. |
 | 4. Resolve | Answer unknown questions; optionally consent to exact semantic search input and select evidence. | Map evidence, ask for missing answers, use native managed planner with opaque references. The planner cannot issue browser mutations. |
@@ -479,7 +530,9 @@ The previous `JOB_AGENT_LANGSMITH` opt-in flag has been removed. This is explici
 ```mermaid
 flowchart TD
     U["Local UI worker or prepare-offline CLI"] --> A["Required application root"]
-    A --> B["START / answer_load / resume_read / browser_open / sign-in"]
+    A --> B["START / browser_open / sign-in"]
+    A --> I["user_profile_indexing (cached)"]
+    I --> J["answer_load / resume_read"]
     A --> P["page (one per observed application page)"]
     P --> D["discovery / mapping / human_resolution"]
     P --> L["planning"]

@@ -222,10 +222,11 @@ def _dispatch(args, parser):
         from job_application_agent.tools import load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers
         if len({args.resume.resolve(), args.answers.resolve(), args.resume_cache.resolve()}) != 3:
             raise ValueError("Resume, common answers and resume cache must be separate files.")
-        with span("answer_load"):
-            answers = load_answers(args.answers)
-        with span("resume_read"):
-            candidates = cached_resume_candidates(args.resume, args.resume_cache)
+        with span("user_profile_indexing"):
+            with span("answer_load"):
+                answers = load_answers(args.answers)
+            with span("resume_read"):
+                candidates = cached_resume_candidates(args.resume, args.resume_cache)
         if args.query is not None:
             from job_application_agent.tools import search_semantic_evidence
             output = search_semantic_evidence(candidates, answers, args.query,
@@ -271,10 +272,11 @@ def _dispatch(args, parser):
                 return 1
             from job_application_agent.tools import load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers
             from job_application_agent.tools import map_fields as private_mappings
-            with span("resume_read"):
-                candidates = cached_resume_candidates(args.resume, args.resume_cache)
-            with span("answer_load"):
-                answers = load_answers(args.answers)
+            with span("user_profile_indexing"):
+                with span("resume_read"):
+                    candidates = cached_resume_candidates(args.resume, args.resume_cache)
+                with span("answer_load"):
+                    answers = load_answers(args.answers)
             permitted = private_mappings(schema, candidates, answers)
         with span("planning"):
             if permitted is None:

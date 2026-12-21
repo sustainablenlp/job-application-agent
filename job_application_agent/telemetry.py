@@ -19,7 +19,8 @@ DEFAULT_ENDPOINT = "https://api.smith.langchain.com"
 ENDPOINTS = frozenset({DEFAULT_ENDPOINT, "https://eu.api.smith.langchain.com"})
 OPERATIONS = {
     "application": "chain", "cli": "chain", "cli_agent": "chain", "telemetry_check": "chain",
-    "start_confirmation": "chain", "resume_read": "tool", "answer_load": "tool",
+    "start_confirmation": "chain", "user_profile_indexing": "chain",
+    "resume_read": "tool", "answer_load": "tool",
     "browser_open": "tool", "sign_in_confirmation": "chain", "page": "chain",
     "discovery": "tool", "mapping": "tool", "human_resolution": "chain",
     "planning": "chain", "managed_turn": "llm", "managed_function": "tool",

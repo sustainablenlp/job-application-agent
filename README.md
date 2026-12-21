@@ -22,11 +22,11 @@ Use `LANGSMITH_WORKSPACE_ID` if the key needs a specific workspace; `LANGSMITH_E
 
 Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromium.
 
-1. Upload your text-based PDF resume. Import [common answers JSON](examples/common_answers.json) or enter your own answers; save and confirm the bank.
+1. **User Profile Indexing:** Upload your text-based PDF resume. Import [common answers JSON](examples/common_answers.json) or enter your own answers; save and confirm the bank.
 2. Enter a job application URL (optionally company and job title). Start the agent, answer unfamiliar questions, approve each proposed page plan and review the actual filled form in Chromium.
 3. For a permitted online handoff, explicitly authorize exact POST paths, review the application and submit it yourself. Mark it submitted in the tracker only after you have actually submitted. Repeat with the next job URL.
 
-Your profile persists under ignored `data/local-ui/`. A changed PDF invalidates saved-answer review stamps; reviewed new answers are reusable only after explicit SAVE. The tracker distinguishes prepared and handoff attempts from user-reported submissions.
+User Profile Indexing is a cached local process, persisted under ignored `data/local-ui/` and reused across jobs. The resume extraction cache is keyed by PDF SHA-256; the confirmed common-answer bank is persisted separately. A changed PDF invalidates saved-answer review stamps; reviewed new answers are reusable only after explicit SAVE. The tracker distinguishes prepared and handoff attempts from user-reported submissions.
 
 SQLite works out of the box. [Optional local PostgreSQL setup, data model and dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence) describe the two-table store and refresh policy.
 
@@ -50,7 +50,7 @@ Missing credentials or an ingestion failure stops the live workflow at the next 
 
 See the [canonical agent orchestration diagram](docs/architecture.md#agent-orchestration-overview) and its [node](docs/architecture.md#node-accounting-a-k) / [edge](docs/architecture.md#edge-accounting-all-10-directed-edges) classifications (LLM/agent decision, tool call, stopping criteria), [detailed execution flow](docs/architecture.md#detailed-execution-flow), and [local dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence). Both UI and CLI call `tools.prepare_application`.
 
-- Unknown required and eligible optional questions are asked locally; blank skips. New answers are candidates for reuse only after execution and review, and only saved with explicit `SAVE`.
+- Form discovery and mapping are fresh for every application page; they use the cached User Profile Index, not a cached employer form. Unknown required and eligible optional questions are asked locally; blank skips. New answers are candidates for reuse only after execution and review, and only saved with explicit `SAVE`.
 - Each page has a fresh snapshot and managed plan, **APPROVE** before execution, and **REVIEWED** after verifying the actual form in Chromium.
 - The managed planner receives opaque field/action references, not raw resume/answer values. Only `inspect_mapping` is a native managed function.
 - Optional LLM semantic search runs in a separate no-tools session: preview the exact query and evidence text, authorize with `SEARCH`, then explicitly `USE <candidate ID>` or type an answer. Stored answer values stay local. No SentenceTransformer or embedding model is needed.
