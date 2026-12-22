@@ -36,6 +36,67 @@ class TelemetryError(ValueError):
     """Sanitized user-facing telemetry failure; never include SDK response text."""
 
 
+def _failure_detail(exc):
+    """Classify known transport failures without exposing payloads or credentials."""
+    # The SDK wraps HTTP errors; their response status remains in the exception
+    # chain. Do not stringify exceptions, response bodies, headers or requests.
+    chain = []
+    seen = set()
+    current = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+
+    try:
+        from requests.exceptions import HTTPError
+    except ImportError:
+        HTTPError = ()
+    for error in chain:
+        if isinstance(error, HTTPError) and error.response is not None:
+            status = error.response.status_code
+            if type(status) is not int or not 400 <= status <= 599:
+                continue
+            if status == 401:
+                return "HTTP 401: check LANGSMITH_API_KEY and account region."
+            if status == 403:
+                return ("HTTP 403: verify that the key can write traces in the workspace; "
+                        "set LANGSMITH_WORKSPACE_ID explicitly.")
+            if status == 404:
+                return "HTTP 404: check LANGSMITH_ENDPOINT, workspace and project."
+            if status in (400, 422):
+                return "HTTP %d: check workspace/project configuration or SDK compatibility." % status
+            if status == 408:
+                return "HTTP 408: LangSmith request timed out."
+            if status == 429:
+                return "HTTP 429: LangSmith rate limit or quota; retry later."
+            if status >= 500:
+                return "HTTP %d: LangSmith service or gateway error; retry later." % status
+            return "HTTP %d: LangSmith rejected the request." % status
+
+    # Use an allowlist of known SDK/transport exception categories for versions
+    # that do not retain an HTTP response. Never include arbitrary class names.
+    categories = {type(error).__name__ for error in chain}
+    if "LangSmithAuthError" in categories:
+        return "Authentication failed: check LANGSMITH_API_KEY and account region."
+    if "LangSmithRateLimitError" in categories:
+        return "LangSmith rate limit or quota; retry later."
+    if categories & {"SSLError", "SSLCertVerificationError"}:
+        return "TLS verification failed: check your certificate trust and proxy settings."
+    if categories & {"ReadTimeout", "ConnectTimeout", "Timeout", "LangSmithRequestTimeout"}:
+        return "LangSmith request timed out; check connectivity."
+    if categories & {"ConnectionError", "LangSmithConnectionError", "ProxyError"}:
+        return "Connection failed: check internet, DNS, VPN/proxy and LANGSMITH_ENDPOINT."
+    if "LangSmithNotFoundError" in categories:
+        return "Resource not found: check LANGSMITH_ENDPOINT, workspace and project."
+    if "LangSmithAPIError" in categories:
+        return "LangSmith service error; retry later."
+    if categories & {"ImportError", "ModuleNotFoundError", "TypeError"}:
+        return "Local SDK integration error; run make tests and check the installed LangSmith version."
+    return ("Check credentials, workspace (LANGSMITH_WORKSPACE_ID), project and connectivity. "
+            "No safe additional error detail is available.")
+
+
 @dataclass
 class Span:
     id: UUID
@@ -75,8 +136,8 @@ def _new_client():
                         timeout_ms=5000, auto_batch_tracing=False, tracing_mode="langsmith",
                         tracing_sampling_rate=1.0, omit_traced_runtime_info=True,
                         hide_inputs=True, hide_outputs=False, hide_metadata=True)
-    except Exception:
-        raise TelemetryError("Unable to initialize required LangSmith telemetry. Check configuration.") from None
+    except Exception as exc:
+        raise TelemetryError("Unable to initialize required LangSmith telemetry. " + _failure_detail(exc)) from None
     return client, project
 
 
@@ -86,8 +147,8 @@ def _post(run, parent, operation, started):
                               project_name=run.project, id=run.id, trace_id=run.trace_id,
                               parent_run_id=parent.id if parent else None,
                               dotted_order=run.dotted_order, start_time=started)
-    except Exception:
-        raise TelemetryError("Required LangSmith trace could not start. Check credentials, project and connectivity.") from None
+    except Exception as exc:
+        raise TelemetryError("Required LangSmith trace could not start. " + _failure_detail(exc)) from None
 
 
 def _patch(run, duration_ms):
@@ -97,8 +158,8 @@ def _patch(run, duration_ms):
                               outputs={"outcome": run.outcome, "duration_ms": duration_ms},
                               error="operation failed" if run.outcome == "error" else None,
                               status="cancelled" if run.outcome == "cancelled" else None)
-    except Exception:
-        raise TelemetryError("Required LangSmith trace could not finish. Application stopped; prior actions may persist.") from None
+    except Exception as exc:
+        raise TelemetryError("Required LangSmith trace could not finish. Application stopped; prior actions may persist. " + _failure_detail(exc)) from None
 
 
 @contextmanager

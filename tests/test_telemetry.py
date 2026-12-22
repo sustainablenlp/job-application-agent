@@ -88,6 +88,43 @@ class RequiredTelemetryTests(unittest.TestCase):
         self.assertNotIn(self.secret, str(ctx.exception))
         self.client.close.assert_called_once()
 
+    def test_sdk_http_failure_reports_status_without_response_text(self):
+        # Exercise the SDK's actual exception wrapping and workspace selection.
+        from requests import Response
+        workspace = "e0a3d4eb-557b-43c7-93f0-9f8b268068ac"
+        for status, hint in ((401, "LANGSMITH_API_KEY"), (403, "LANGSMITH_WORKSPACE_ID"),
+                             (400, "workspace/project"), (404, "LANGSMITH_ENDPOINT")):
+            with self.subTest(status=status):
+                response = Response()
+                response.status_code = status
+                response._content = b'{"error":"org_scoped_key_requires_workspace","secret":"private-value"}'
+                response.url = "https://api.smith.langchain.com/runs?private-value"
+                with (
+                    patch.dict(os.environ, {"LANGSMITH_API_KEY": "synthetic-key",
+                                            "LANGSMITH_PROJECT": "synthetic-test",
+                                            "LANGSMITH_WORKSPACE_ID": workspace}, clear=True),
+                    patch("requests.Session.request", return_value=response) as request,
+                ):
+                    with self.assertRaises(telemetry.TelemetryError) as ctx:
+                        telemetry.check_connection()
+                message = str(ctx.exception)
+                self.assertIn(f"HTTP {status}", message)
+                self.assertIn(hint, message)
+                self.assertNotIn("private-value", message)
+                self.assertNotIn("synthetic-key", message)
+                self.assertEqual(request.call_args.kwargs["headers"].get("X-Tenant-Id"), workspace)
+
+    def test_network_failure_categories_are_sanitized_and_fail_closed(self):
+        from requests.exceptions import ConnectionError, ReadTimeout, SSLError
+        for exception, hint in ((ConnectionError, "Connection failed"),
+                                (ReadTimeout, "timed out"), (SSLError, "TLS verification")):
+            with self.subTest(exception=exception):
+                self.client.create_run.side_effect = exception(self.secret)
+                with self.fake_client(), self.assertRaises(telemetry.TelemetryError) as ctx:
+                    telemetry.check_connection()
+                self.assertIn(hint, str(ctx.exception))
+                self.assertNotIn(self.secret, str(ctx.exception))
+
     def test_remote_finish_failure_fails_closed_without_masking_primary_error(self):
         self.client.update_run.side_effect = RuntimeError(self.secret)
         with self.fake_client():

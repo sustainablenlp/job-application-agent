@@ -131,3 +131,5 @@ Replaced optional best-effort export with synchronous mandatory metadata-only La
 Renamed the job-independent cached applicant evidence stage to **User Profile Indexing** in the dashboard, architecture, README and LangSmith trace tree. The digest-bound resume cache and confirmed common-answer bank are reused across jobs; live form discovery remains fresh. Added the managed Agents API planning code excerpt without changing the canonical compact diagram or runtime approval policy.
 
 Named the reusable output of User Profile Indexing the **Seed User Profile** across the UI, README and architecture diagrams. The seed remains refreshable and locally cached; no storage or orchestration behavior changed.
+
+Added sanitized LangSmith startup/finalization error classification for HTTP and transport failures, workspace configuration guidance and mocked SDK error tests. Required tracing and metadata-only payloads remain unchanged.
