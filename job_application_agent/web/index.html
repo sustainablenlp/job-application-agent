@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="job-agent-token" content="__UI_TOKEN__">
+  <title>Job Application Agent</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">✓</span><div><h1>Job Application Agent</h1><p>Local workspace</p></div></div>
+    <div class="header-status"><span class="dot"></span><span id="database">Connecting…</span></div>
+  </header>
+  <main class="workspace">
+    <div id="error" role="alert" class="alert error" hidden></div>
+    <section class="section profile" aria-labelledby="profile-title">
+      <div class="section-head"><div><h2 id="profile-title">User Profile Indexing</h2><p class="sub">Build your Seed User Profile from your resume and common answers. Cached locally; review when your profile changes.</p></div><span id="profile-status" class="status">Loading</span></div>
+      <div class="profile-grid">
+        <div class="resume-box">
+          <h3>Resume</h3>
+          <div class="file-row"><span class="file-icon" aria-hidden="true">PDF</span><div><strong id="resume-name">No resume uploaded</strong><p class="muted" id="resume-date">Text-based PDF, up to 10 MB</p></div></div>
+          <p id="resume-cache" class="muted wrap"></p>
+          <label for="resume-file" class="button secondary">Choose PDF</label>
+          <input type="file" id="resume-file" accept=".pdf,application/pdf" class="sr-only">
+          <span class="muted" id="resume-upload-status" role="status"></span>
+        </div>
+        <div class="answer-box">
+          <div class="answer-header"><div><h3>Common application questions</h3><p class="muted" id="answer-count">No answers saved</p></div><label for="answer-file" class="button secondary">Import JSON</label><input id="answer-file" type="file" accept=".json,application/json" class="sr-only"></div>
+          <div id="stale-warning" class="alert warning" hidden>Resume changed or answers are unconfirmed. Review the answers below, then save to confirm them against your current resume.</div>
+          <div class="answer-scroll"><table class="answer-table"><thead><tr><th>Question</th><th>Answer</th><th>Review</th><th></th></tr></thead><tbody id="answers"></tbody></table><p id="answer-empty" class="empty">Import your question bank or add a question below.</p></div>
+          <div class="actions"><button id="add-answer" class="button secondary" type="button">+ Add question</button><button id="save-answers" class="button primary" type="button">Save &amp; confirm answers</button></div>
+        </div>
+      </div>
+    </section>
+    <div class="main-grid">
+      <section class="section launch" aria-labelledby="launch-title">
+        <div class="section-head"><div><h2 id="launch-title">New application</h2><p class="sub">One application at a time.</p></div></div>
+        <form id="job-form">
+          <label for="job-url">Job application URL <span class="required">*</span></label><input id="job-url" type="url" placeholder="https://company.com/jobs/…" required maxlength="4000">
+          <label for="company">Company <span class="muted">(optional)</span></label><input id="company" maxlength="200" placeholder="Company name">
+          <label for="job-title">Job title <span class="muted">(optional)</span></label><input id="job-title" maxlength="200" placeholder="Role title">
+          <details class="options"><summary>Workflow settings</summary><div class="fields">
+            <label for="pages">Maximum pages</label><input id="pages" type="number" min="1" max="10" value="3" required>
+            <label class="check"><input id="auto-next" type="checkbox"> Offer offline Next-button automation</label>
+            <label class="check"><input id="semantic" type="checkbox"> Offer LLM semantic search (per-search consent)</label>
+            <label for="post-paths">Explicit manual online POST paths</label><textarea id="post-paths" rows="3" placeholder="/api/application/upload&#10;/api/application/submit"></textarea>
+            <p class="muted">One exact path per line. Only authorize known endpoints. Offline Next cannot be combined with online POST paths.</p>
+          </div></details>
+          <button class="button primary block" id="start-job" type="submit" disabled>Start application</button>
+          <p class="muted small">A separate Chromium window handles sign-in and review. The agent will not click final Submit.</p>
+        </form>
+      </section>
+      <section class="section activity" aria-labelledby="activity-title">
+        <div class="section-head"><div><h2 id="activity-title">Application workspace</h2><p class="sub" id="run-subtitle">Review and respond to the agent here.</p></div><span id="run-status" class="status">Idle</span></div>
+        <div id="run-empty" class="empty-state"><div class="empty-symbol" aria-hidden="true">↗</div><h3>Ready for your next application</h3><p>Upload a resume and save your answers, then enter a job URL to begin.</p></div>
+        <div id="run-panel" hidden>
+          <div id="prompt-box" class="prompt" hidden>
+            <p class="eyebrow">Your input is needed</p><h3 id="prompt-text"></h3>
+            <div id="prompt-context" class="prompt-context"></div>
+            <div id="prompt-controls" class="actions"></div>
+          </div>
+          <div id="waiting" class="waiting" hidden><span class="spinner"></span><p>Agent is working. Watch the Chromium window and wait for the next prompt.</p></div>
+          <details id="activity-details" open><summary>Activity log</summary><div id="events" class="events" aria-live="polite"></div></details>
+          <div class="actions"><button id="cancel-job" type="button" class="button danger" hidden>Cancel application</button></div>
+        </div>
+      </section>
+    </div>
+    <section class="section history" aria-labelledby="history-title">
+      <div class="section-head"><div><h2 id="history-title">Application tracker</h2><p class="sub">Prepared jobs and confirmed submissions are recorded separately.</p></div><span id="history-count" class="muted"></span></div>
+      <div class="history-scroll"><table><thead><tr><th>Company / job title</th><th>Application link</th><th>Status</th><th>Attempted</th><th>Applied time (reported)</th><th></th></tr></thead><tbody id="history"></tbody></table></div>
+      <p class="empty" id="history-empty">No application attempts yet.</p>
+    </section>
+  </main>
+  <footer>Private local workspace · No automatic final submission · <span id="model-label"></span> · <a href="https://smith.langchain.com/" target="_blank" rel="noopener noreferrer">LangSmith traces (required)</a></footer>
+</body>
+</html>

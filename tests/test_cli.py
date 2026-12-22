@@ -4,12 +4,21 @@ import os
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from job_application_agent.__main__ import main
 
 
 class CommandLineTests(unittest.TestCase):
+    def setUp(self):
+        # Live CLI dispatch tests use a fake synchronous LangSmith transport.
+        # Required-credential/failure behavior is tested separately.
+        self.telemetry_client = Mock()
+        patcher = patch("job_application_agent.telemetry._new_client",
+                        return_value=(self.telemetry_client, "synthetic-test"))
+        self.telemetry_factory = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_module_launches_and_prints_help(self) -> None:
         result = subprocess.run(
             [sys.executable, "-m", "job_application_agent"],
@@ -21,13 +30,16 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn("usage: job-application-agent", result.stdout)
 
     def test_demo_requires_confirmation_before_api(self) -> None:
-        result = subprocess.run(
-            [sys.executable, "-m", "job_application_agent", "demo",
-             "https://test.example.com/application.html"],
-            input="no\n", capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Demo cancelled", result.stdout)
+        with (
+            patch("sys.argv", ["agent", "demo", "https://test.example.com/application.html"]),
+            patch("builtins.input", return_value="no"),
+            patch("builtins.print") as show,
+            patch("job_application_agent.__main__.AgentsClient") as client,
+        ):
+            self.assertEqual(main(), 1)
+            client.assert_not_called()
+            show.assert_any_call("Demo cancelled.")
+            self.telemetry_client.create_run.assert_called_once()
 
     def test_model_default_and_override_precedence(self) -> None:
         url = "https://test.example.com/application.html"
@@ -138,6 +150,7 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(main(), 0)
             client.assert_not_called()
             self.assertIn('"gate_passed": true', show.call_args.args[0])
+            self.telemetry_factory.assert_not_called()
 
     def test_evaluation_gate_failure_has_nonzero_exit(self):
         with (

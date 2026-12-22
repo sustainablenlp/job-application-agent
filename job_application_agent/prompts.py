@@ -224,3 +224,9 @@ INSPECT_MAPPING_DESCRIPTION = "Inspect the permitted action reference for an obs
 LOOKUP_ANSWER_DESCRIPTION = "Resolve a configured answer with provenance."
 SEARCH_RESUME_DESCRIPTION = "Find verbatim resume evidence by keyword."
 SEMANTIC_EVIDENCE_DESCRIPTION = "Find semantic resume evidence and equivalent question candidates for human review only."
+
+# Local UI confirmation: the operator, not the agent, reports final submission.
+UI_SUBMISSION_CONFIRM_PROMPT = (
+    "Confirm only if you personally completed the application submission. "
+    "This is self-reported, not verified by the agent."
+)

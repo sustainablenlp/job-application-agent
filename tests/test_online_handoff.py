@@ -121,3 +121,12 @@ class OnlineHandoffTests(unittest.TestCase):
         page.wait_for_timeout.side_effect = wait
         self.assertTrue(_wait_for_transition(page, ask=ask, show=Mock()))
         page.wait_for_timeout.assert_called()
+
+    def test_manual_online_cooperative_cancel_reisolates_without_clicks(self):
+        context, page = Mock(), Mock()
+        page.is_closed.return_value = False
+        page.url = "https://example.com/form"
+        self.assertFalse(manual_online(context, page, "example.com", ["/api/submit"],
+                                      ask=lambda _: "TRANSMIT", show=Mock(), cancelled=lambda: True))
+        self.assertEqual(context.set_offline.call_args_list, [call(False), call(True)])
+        page.click.assert_not_called()

@@ -4,30 +4,60 @@
 
 ```mermaid
 flowchart LR
-    subgraph Local["Local Python / operator"]
-      R[PDF + local answer bank] --> E[Extract, retrieve, match]
-      H[Human I/O] <--> E
-      E --> P[Permitted actions with private values]
-      P --> T[Opaque mapping adapter]
-      V[Validator] --> A[Approval]
-      H <--> A
-      A --> B[Playwright Chromium]
-      B --> Q[Review / answer memory]
-      H <--> Q
-      Q --> R
+    subgraph Local["Local machine / trusted operator"]
+      U["Local dashboard or CLI"] --> O["tools.prepare_application"]
+      U <-->|"Questions, approvals, review"| O
+      U --> PI["User Profile Indexing (cached)"]
+      PI <--> R["Seed User Profile: private PDF / evidence cache / answer JSON"]
+      O --> PI
+      R --> E["Retrieve and map fresh form fields"]
+      O --> E
+      O --> D["Snapshot form"]
+      D --> E
+      E --> P["Permitted actions with private values"]
+      P --> T["Opaque mapping adapter"]
+      V["Local plan validator"] --> A{"Approval 1: APPROVE?"}
+      O <--> A
+      A -->|Yes| X["tools.execute_approved_plan"]
+      X --> B["Playwright / Chromium: fill, select, check, attach"]
+      B --> Q{"Approval 2: REVIEWED?"}
+      Q <-->|"Review actual form"| U
+      Q -->|Reviewed + SAVE| R
+      U -->|"Dashboard: profile metadata and attempt ledger"| DB[("SQLite / optional local PostgreSQL")]
+      O -->|"Dashboard worker: attempt outcome"| DB
+      Q -->|"Finish + explicit TRANSMIT when configured"| H["Restricted manual online handoff"]
     end
-    subgraph Managed["OpenAI Agents API, environment none"]
-      M[Reference-only planner]
-      S[Optional semantic search / no tools]
+    subgraph Managed["OpenAI Agents API / environment none"]
+      M["Reference-only planner"]
+      S["Optional semantic search / no tools"]
     end
-    E -->|Preview + SEARCH consent: query and source text| S
-    S -->|Candidate IDs only| E
-    T <-->|inspect_mapping: action + reference only| M
-    M -->|Plan references| V
-    B <-->|Restricted human-only online phases| W[Authorized application host]
+    E -->|"Preview + SEARCH consent: query and source text"| S
+    S -->|"Candidate IDs only"| E
+    T <-->|"inspect_mapping: action + reference only"| M
+    M -->|"Plan references"| V
+    H -->|"Human-controlled online actions in Chromium"| W["Authorized application host"]
+    O -.->|"Required structural traces"| LS["LangSmith project (metadata only)"]
 ```
 
-The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, resume excerpts and question labels after user consent; it has no tools and does not receive stored answer values as fields. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
+Both the localhost dashboard and CLI call the same public orchestration function, `tools.prepare_application`. The dashboard adds cached User Profile Indexing, a prompt bridge, one worker and persistent metadata; it does not add a new planner or browser implementation. Live preparation requires a separate, metadata-only LangSmith trace, without relaxing application-browser isolation. The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, resume excerpts and question labels after user consent; it has no tools and does not receive stored answer values as fields. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
+
+### Managed OpenAI Agents API entry point
+
+The production planner in [discovered_planning.py](../job_application_agent/discovered_planning.py) builds the managed-session payload and binds the single permitted native function. The following is its private-planning path (excerpt; `instructions`, `schema`, `mappings` and `data` are produced locally):
+
+```python
+payload = create_draft_payload(model)
+payload["agent"]["instructions"] = instructions
+payload["agent"]["tools"], handler = bind_managed_tools(schema, mappings)
+payload["environment"] = {"type": "none"}
+output = _run_turn(
+    client, payload, json.dumps(data), host=None,
+    show=show, show_output=False, function_handler=handler,
+)
+return parse_discovered_plan(output, schema, permitted=permitted)
+```
+
+[managed.py](../job_application_agent/managed.py) implements `AgentsClient` directly against `https://api.openai.com/v1/agents/sessions` with the repository's beta REST protocol. `_run_turn` creates a session, sends the input event, streams events, responds to native function calls and returns completed text to the local validator. It is a protocol/event adapter, not a separate LLM planning loop. The actual form executor is never exposed as a native managed tool.
 
 ## 2. Public tool inventory
 
@@ -54,7 +84,7 @@ The orchestrator owns local evidence, deterministic decisions, native function r
 | | `launch_chromium` | Playwright Chromium launch. |
 | | `open_application` | New context for human sign-in; block service workers/downloads. |
 | | `snapshot_form` | Isolate and discover current page fields and locators. |
-| | `execute_approved_plan` | Require approval and validate exact snapshot/mappings; offline fill, select, check, attach and supported ARIA actions, then verify. |
+| | `execute_approved_plan` | Public local form-filling and PDF-attachment tool. Require approval, isolate networking, validate snapshot/mappings, dispatch allowed Playwright actions, then verify each control. |
 | | `click_next_offline` | After review and CLICK NEXT, click one unique explicit native non-submit Next button and require a fresh form. |
 | Planning | `bind_managed_tools` | Register native schema and same-session local handler. |
 | | `inspect_mapping` | **Only managed native callable**; permitted action/reference, never raw private values. |
@@ -72,7 +102,55 @@ The orchestrator owns local evidence, deterministic decisions, native function r
 | | `load_upload_receipt_contract` | Validate explicit receipt contract and allowed endpoint. |
 | | `upload_expectation` | Bind contract to current PDF digest. |
 | | `upload_receipt_verifier` | Check server-reported attachment metadata against expectation. |
-| Entry point | `prepare_application` | Bounded human/local/managed orchestration invoked by CLI. |
+| Entry point | `prepare_application` | Shared bounded human/local/managed orchestration invoked by CLI and the localhost dashboard worker. |
+
+### Form-filling and file-attachment tool
+
+**The public execution tool is `execute_approved_plan`, not an unrestricted Playwright tool.** The root [tools.py](../tools.py) re-exports it from [the package tool module](../job_application_agent/tools.py). Its implementation delegates to `execute_offline` in [approved_executor.py](../job_application_agent/approved_executor.py). The managed planner proposes action/reference pairs; the local validator resolves them against the observed form and permission records. Only the local orchestrator invokes the executor after APPROVE. There are no separate unrestricted `fill_form`, `upload_file`, arbitrary click or arbitrary selector functions exposed to the managed agent.
+
+```mermaid
+flowchart TD
+    P["Validated plan + private mappings + observed snapshot + approved PDF bytes"] --> A{"Human APPROVE?"}
+    A -->|No| Stop["Stop; no further automated mutations"]
+    A -->|Yes| T["tools.execute_approved_plan"]
+    T --> E["approved_executor.execute_offline"]
+    E --> V{"Check complete plan, live snapshot and unique control"}
+    V -->|Invalid| Stop
+    V -->|Valid| D{"Dispatch approved action"}
+    D --> F["fill: locator.fill"]
+    D --> S["select: locator.select_option"]
+    D --> C["check: locator.set_checked"]
+    D --> L["aria_select: select_listbox"]
+    D --> U["upload: locator.set_input_files"]
+    D --> K["skip: no action"]
+    F --> Q["Verify expected control state locally"]
+    S --> Q
+    C --> Q
+    L --> Q
+    U --> Q
+    K --> Q
+    Q --> R{"Human REVIEWED?"}
+    R -->|No| Stop
+    R -->|Yes| N["Next page, or finish and offer SAVE"]
+```
+
+All automated browser mutations occur in isolated Chromium. The action vocabulary is intentionally narrow:
+
+| Plan action | Local Playwright implementation | What is verified |
+| --- | --- | --- |
+| `fill` | `locator.fill(value)` for supported text-like inputs and textareas | Input value equals approved value. |
+| `select` | `locator.select_option(label=value)` | Exactly one selected native option with the approved label. |
+| `check` | `locator.set_checked(bool)` for native checkbox/radio | Checked state equals approved state; radio must be selected, not cleared. |
+| `aria_select` | Narrow `select_listbox` adapter in [aria_controls.py](../job_application_agent/aria_controls.py); approved trigger/option clicks | Exact supported ARIA option is uniquely selected. |
+| `upload` | `locator.set_input_files({name: "resume.pdf", mimeType: "application/pdf", buffer: pdf})` | One selected file with expected filename and byte length (local file input, not a server receipt). |
+| `skip` | No mutation | No action performed for this field. |
+
+The executor first validates every action against the approved snapshot and local permission mapping, rejects unsupported/ambiguous controls, checks the live snapshot before each mutation, then verifies approved actions. A failure stops preparation rather than opening the network or retrying with guessed selectors; earlier local mutations may already have occurred. The separate `click_next_offline` tool performs one unique reviewed non-submit Next click only with CLICK NEXT consent. The planner cannot call either browser tool directly.
+
+There are two distinct PDF flows:
+
+1. **Dashboard ingestion:** operator chooses a text-based PDF; the loopback API stores it privately, extracts evidence and caches it by SHA-256. No application-host request is made.
+2. **Application attachment:** the approved `upload` plan action selects those PDF bytes in the application form's native file input while offline. Actual file transmission to the employer is a separate human-controlled online action, permitted only by explicit network authorization. The CLI's optional receipt contract can check server-reported attachment metadata; neither local verification nor a receipt proves final submission.
 
 ## 3. Ordered workflow
 
@@ -80,61 +158,186 @@ The orchestrator owns local evidence, deterministic decisions, native function r
 
 ```mermaid
 flowchart TD
-    A[Resume + common answers] --> B[Check resume freshness]
-    B --> C[Discover application form]
-    C --> D[Match local evidence]
-    D --> E{Unanswered questions?}
-    E -->|Yes| F[Ask user interactively]
-    E -->|No| G[OpenAI Agents API planner]
-    F --> G
-    G --> H[Validate and approve plan]
-    H --> I[Playwright execution]
-    I --> J[Human review]
-    J --> K{Next page?}
-    K -->|Yes| C
-    K -->|No| L[Save approved reusable answers]
+    A[Local UI / CLI] --> B[prepare_application]
+    B --> C[Discover form and resolve evidence]
+    C --> D[Managed Agent: generate plan]
+    D --> E{Human approval 1}
+    E -->|Approved| F[execute_approved_plan]
+    F --> G[Playwright Chromium]
+    G --> H[Fill / select / check / attach PDF]
+    H --> I[Verify execution]
+    I --> J{Human approval 2}
+    J -->|Reviewed| K[Next page or final manual handoff]
 ```
 
-This high-level view shows the preparation loop. Sign-in, network isolation, explicit local approvals, cancellation, and restricted manual handoff are shown in the detailed flow below.
+This is the canonical compact orchestration diagram, reproduced verbatim from the design discussion. It describes one successful page iteration; the expanded diagrams below include setup, failure/cancellation branches, repeated pages and the application ledger.
+
+#### Classification legend
+
+Every node and edge in the compact diagram has exactly one primary classification. The category describes its role in the workflow, not necessarily a separate callable LLM tool:
+
+| Classification | Meaning |
+| --- | --- |
+| **LLM/agent decision** | Managed model reasoning or a deterministic local orchestrator routing decision. The row identifies which; a local routing decision is not an additional LLM call. |
+| **Tool call** | Invocation or execution of a local/public tool, internal implementation operation, or application entry-point dispatch. A grouped stage can contain multiple calls; Playwright itself is a runtime, not a native managed function. |
+| **Stopping criteria** | A human-controlled approval, deterministic validation/verification, or transition guard that must pass for the current workflow to continue. A failing gate blocks the next stage; the model cannot waive it. |
+
+#### Node accounting (A-K)
+
+| Node | Diagram label | Classification | Concrete implementation / responsibility |
+| --- | --- | --- | --- |
+| A | Local UI / CLI | Tool call | Human initiates a run; dashboard `POST /api/applications` → `LocalUI.start` / worker, or CLI `prepare-offline`. This is entry-point dispatch, not LLM reasoning. |
+| B | prepare_application | Tool call | Public `tools.prepare_application` invokes `approved_executor.prepare_offline` and the shared bounded workflow. Requires an acknowledged LangSmith root trace (see section 10), validates configuration and obtains initial START, runs cached **User Profile Indexing** (load/refresh the PDF cache and load confirmed common answers), opens Chromium, then obtains CONTINUE from the operator. |
+| C | Discover form and resolve evidence | Tool call | `snapshot_form`, `map_fields`, `needs_human_input`, `ask_questions`; optionally `evidence_session` / consent-gated semantic search. Match fresh form controls against the Seed User Profile and resolve private values locally; incomplete/repeated snapshots stop. |
+| D | Managed Agent: generate plan | LLM/agent decision | `draft_form_plan` invokes a fresh OpenAI Agents API session; its only native function is `inspect_mapping`. The model selects permitted opaque action/reference pairs; the local validator rejects malformed/unpermitted proposals. |
+| E | Human approval 1 | Stopping criteria | Preview the exact locally validated plan and PDF digest. `confirm` requires APPROVE; CANCEL/decline stops before execution. |
+| F | execute_approved_plan | Tool call | Public `tools.execute_approved_plan(..., approved=True)` reinforces offline isolation, validates actions/mappings/snapshot and delegates to `execute_offline`. |
+| G | Playwright Chromium | Tool call | The existing local Chromium page/locator runtime used by `execute_offline`. This is the tool's execution context, not a separate managed API tool call or a second browser launch. |
+| H | Fill / select / check / attach PDF | Tool call | Dispatch each approved `fill`, `select`, `check`, `aria_select`, or `upload` action via the constrained Playwright implementation; `skip` makes no mutation. |
+| I | Verify execution | Stopping criteria | Internal deterministic verification in `execute_offline`: compare observed values, selected options, checked states and selected PDF filename/length against approved state. Any mismatch, changed snapshot or invalid control stops; no server upload is verified. |
+| J | Human approval 2 | Stopping criteria | Review actual form in Chromium; `confirm` requires REVIEWED before accepting page-local confirmed answers or offering navigation. CANCEL/decline stops. |
+| K | Next page or final manual handoff | LLM/agent decision | **Local orchestrator routing**, not LLM reasoning: apply page limit and human NEXT/FINISH/CANCEL. If next page, use `manual_transition` or separately approved `click_next_offline`, rediscover at C, and repeat D–J. If finished, offer `remember_answers` with SAVE, then close offline or call `manual_online` only with configured paths and explicit TRANSMIT. |
+
+#### Edge accounting (all 10 directed edges)
+
+| Edge | Classification | Transition condition / call |
+| --- | --- | --- |
+| A → B | Tool call | Valid UI start / CLI invocation dispatches the shared `prepare_application` entry point, which must create the required LangSmith root before live work. No LLM chooses whether to start a job. |
+| B → C | Tool call | After START, valid profile/cache/configuration, browser launch, manual navigation/sign-in and CONTINUE, invoke snapshot discovery and evidence tools. |
+| C → D | LLM/agent decision | A complete, fresh snapshot and locally resolved permission records are used for managed planning; the orchestrator calls `draft_form_plan` and the model reasons over opaque references only. Unknown/unsupported controls may be skipped. Cancel or invalid discovery does not reach D. |
+| D → E | Stopping criteria | The managed proposal must pass local validation against the current snapshot and permitted mappings before being shown for human approval. |
+| E → F (Approved) | Stopping criteria | Explicit APPROVE on this exact page plan unlocks execution; otherwise stop without automated mutation. This edge grants the local call, not managed browser access. |
+| F → G | Tool call | `execute_approved_plan` enforces network isolation and delegates to `execute_offline` on the existing page; reject invalid plans instead of dispatching. |
+| G → H | Tool call | Resolve the approved unique control for each permitted action, check the live snapshot and invoke the matching Playwright locator operation. |
+| H → I | Stopping criteria | All non-skip actions must return successfully; recheck the snapshot and verify each observed control against expected state. Failure stops rather than attempting another mutation or online retry. |
+| I → J | Stopping criteria | All deterministic verification checks must succeed before reporting local verification and requesting REVIEWED; a selected PDF is not proof of server receipt. |
+| J → K (Reviewed) | Stopping criteria | Explicit REVIEWED is required to advance to the local routing decision; cancellation does not authorize navigation or answer reuse. |
+
+The two human approvals are **stopping criteria**, never model decisions or autonomous tool authorization. In the compact diagram, K represents the completion/continuation decision; the expanded flow resolves it as follows:
+
+| Outcome after K / implicit guard | Classification | Result |
+| --- | --- | --- |
+| NEXT within page limit | LLM/agent decision | Local routing follows the operator's NEXT choice; not an autonomous LLM decision. |
+| Manual transition / CLICK NEXT | Tool call | Execute human-controlled navigation or separately approved offline Next tool; successful transition returns to C with a fresh snapshot. |
+| FINISH or page limit reached | Stopping criteria | End the page-preparation loop; expose eligible reviewed answers for separate SAVE consent. |
+| SAVE / skip | Stopping criteria | Only explicitly saved reviewed reusable answers persist. Declining SAVE skips persistence, not the entire attempt. |
+| TRANSMIT / no configured paths / decline | Stopping criteria | Online handoff requires configured exact POST allowlist and explicit TRANSMIT. No configured paths finishes offline; declining an offered handoff cancels. |
+| Authorized manual online handoff | Tool call | `manual_online` permits only restricted, human-controlled online actions. The agent never automates final submission. |
+| Cancellation, timeout, invalid state or verification failure | Stopping criteria | Stop at the relevant gate/checkpoint, close Chromium and record attempt outcome in the dashboard. Never infer successful submission. |
+
+The detailed flow documents the omitted branches and the loop. These classifications do not change the runtime or add any tools.
+
+
+#### Expanded end-to-end dashboard lifecycle
+
+```mermaid
+flowchart TD
+    A["Upload resume + import/confirm common answers"] --> B["User Profile Indexing (cached)"]
+    B --> S["Seed User Profile"]
+    S --> C["Enter one job URL / start shared agent"]
+    C --> D["Open Chromium, manual sign-in, discover form offline"]
+    D --> E["Match local evidence"]
+    E --> F{"Unanswered questions?"}
+    F -->|Yes| G["Ask user; optional consent-gated LLM retrieval"]
+    F -->|No| H["OpenAI Agents API planner"]
+    G --> H
+    H --> I{"Approval 1: validate and APPROVE plan?"}
+    I -->|Yes| J["execute_approved_plan: Playwright fill / select / check / attach"]
+    I -->|Cancel| X["Stop attempt"]
+    J --> K{"Approval 2: review actual form / REVIEWED?"}
+    K -->|Cancel| X
+    K -->|Yes| L{"Another page?"}
+    L -->|NEXT| D
+    L -->|FINISH or limit| M["Explicit SAVE of reusable reviewed answers"]
+    M --> N{"Online handoff configured and TRANSMIT authorized?"}
+    N -->|Yes| O["Human-only network handoff / manual submission"]
+    N -->|No| P["Finish offline or cancel handoff"]
+    O --> Q["Record outcome; user may explicitly report submission"]
+    P --> Q
+    X --> Q
+    Q -->|"Dashboard: enter next URL when worker finishes"| C
+```
+
+This is the end-to-end local workflow, including repeated applications through the dashboard. The CLI executes a single attempt with preexisting local profile files. Approvals 1 and 2 recur for each page; restricted manual navigation or final transmission is a separate authorization, not an automated submission. The dashboard persists the outcome even for stopped attempts and records an applied time only after explicit user reporting.
 
 ### Detailed execution flow
 
 ```mermaid
 flowchart TD
-    A[Resume PDF + common answers] --> B[Local evidence and resume freshness check]
-    B --> C[Human sign-in: START / CONTINUE]
-    C --> D[Isolate browser and discover form]
-    D --> E[Match private evidence]
-    E --> F[Human resolves new questions; optional LLM search]
-    F --> G[Managed Agents API: opaque mapping references]
-    G --> H[Validate plan locally]
-    H --> I{APPROVE?}
-    I -->|Yes| J[Offline Playwright fill / select / check / attach]
-    I -->|Cancel| X[Stop]
-    J --> K[Verify controls; human REVIEWED]
-    K --> L{More pages?}
-    L -->|NEXT| M[Manual navigation or approved offline Next click]
+    A["Local PDF/cache + confirmed common answers + job URL"] --> B["START / User Profile Indexing (reuse or refresh)"]
+    B --> C["Open headed Chromium; human sign-in; CONTINUE"]
+    C --> D["Isolate browser / snapshot_form"]
+    D --> E["map_fields: private evidence"]
+    E --> F["ask_questions: resolve new questions / optional LLM search"]
+    F --> G["draft_form_plan: managed opaque mapping refs"]
+    G --> H["Validate proposal and preview exact plan + PDF digest"]
+    H --> I{"Approval 1: APPROVE?"}
+    I -->|Yes| J["execute_approved_plan: isolated Playwright fill / select / check / attach"]
+    I -->|Cancel| X["Stop"]
+    J --> K["Verify applied controls locally"]
+    K --> R{"Approval 2: REVIEWED?"}
+    R -->|Cancel| X
+    R -->|Yes| L{"Next page?"}
+    L -->|NEXT| M["Manual transition or CLICK NEXT via click_next_offline"]
     M --> D
-    L -->|FINISH or limit| N[Offer SAVE for reusable answers]
-    N --> O[Finish offline or separately authorized manual handoff]
+    L -->|"FINISH or page limit"| N["remember_answers: explicit SAVE"]
+    N --> T{"Configured online paths?"}
+    T -->|No| O["Finish offline; close Chromium"]
+    T -->|Yes| U{"TRANSMIT?"}
+    U -->|Cancel| X
+    U -->|Yes| V["manual_online: human reviews and submits, then closes tab"]
+    O --> Z["Dashboard worker records attempt outcome"]
+    V --> Z
+    X --> Z
+    Z --> Y["Optional user-reported submission / next job"]
 ```
 
 | Step | Action | Human input |
 | --- | --- | --- |
 | 1 | Validate URL, page limit, distinct private file paths, and optional network/receipt configuration. | START or CANCEL |
-| 2 | Load common answers; load PDF and cache. A matching current cache is reused only on confirmation. | y/yes to reuse; otherwise re-extract |
+| 2 | **User Profile Indexing**: load common answers; load PDF and cache. A matching current cache is reused only on confirmation. | y/yes to reuse; otherwise re-extract |
 | 3 | Open fresh headed Chromium. Human handles authentication and finds the intended form. | CONTINUE or CANCEL |
 | 4 | Disable networking, discover supported visible controls, block incomplete/repeated snapshots. | — |
 | 5 | Match local evidence, offer opt-in LLM semantic retrieval for unresolved required and eligible optional controls; validate selected evidence and ask locally. | RESOLVE or CANCEL; SEARCH or Enter; USE candidate ID, type answer or blank |
 | 6 | Create a fresh Agents API session for this page, environment none. Native tool calls return permitted action/reference only. Validate the final proposal against snapshot and permissions. | — |
 | 7 | Show exact action references and PDF digest, and require approval. | APPROVE or CANCEL |
-| 8 | Execute and verify the permitted actions offline; no server-side success claim. | REVIEWED or CANCEL |
+| 8 | Call `execute_approved_plan`: execute and verify permitted Playwright form actions (including local PDF attachment) offline. Human reviews the actual form; no server-side success claim. | REVIEWED or CANCEL |
 | 9 | Stop at the page limit or navigate. Default is human navigation. With auto-next, require one more explicit confirmation. | NEXT / FINISH / CANCEL; CLICK NEXT or CANCEL when enabled |
 | 10 | Rediscover and repeat steps 4–9. No stale actions, field IDs or newly typed answers carry automatically across pages. | Fresh approval/review |
 | 11 | Offer reusable, executed and reviewed answers for local persistence only upon successful preparation. | SAVE per answer, Enter skips |
 | 12 | Finish offline (temporary browser closes) or, only when POST paths were explicitly configured and separately authorized, perform restricted manual online handoff. | TRANSMIT or CANCEL; human controls any online actions |
+| 13 (dashboard) | Write attempt outcome in the ledger; retain profile/cache and any explicitly saved answers for the next URL. | Mark submitted only after actual submission; start next job |
 
 ## 4. Applicant evidence and reuse
+
+### User Profile Indexing
+
+**User Profile Indexing** is the cached, job-independent stage that prepares the **Seed User Profile**: the locally extracted resume candidates and the user-confirmed application question/answer bank. It is a grouped local **tool call** stage, not LLM reasoning or a separate embedding/vector index.
+
+```mermaid
+flowchart TD
+    U["Upload PDF / enter or import common Q&A"] --> I["User Profile Indexing"]
+    I --> H{"Resume digest unchanged and cache valid?"}
+    H -->|Yes| R["Reuse cached resume candidates after confirmation"]
+    H -->|No| E["Extract resume and refresh digest cache"]
+    R --> P["Seed User Profile: resume candidates + confirmed Q&A"]
+    E --> P
+    U --> Q["Save and confirm common answers"]
+    Q --> P
+    P -->|"Reuse across jobs"| M["Fresh per-page form discovery and mapping"]
+    M --> F["Ask only for unresolved controls"]
+    F -->|"Executed, reviewed and explicit SAVE"| Q
+```
+
+| Component | Persistence / freshness |
+| --- | --- |
+| Resume evidence | Private extracted candidates in `resume-cache.json`, keyed by PDF SHA-256 and cache schema version. Re-extract only when changed, invalid or reuse is declined. |
+| Common questions and answers | Private canonical `answers.json`, mirrored to the dashboard's `common_answers` table (SQLite or PostgreSQL), with answer confirmation timestamp and resume digest. |
+| Load / reuse | Once before page preparation in `prepare_application`; each page reads the in-memory evidence from that run. The `user_profile_indexing` LangSmith span groups `answer_load` and `resume_read` without recording the profile contents. |
+| Freshness gate | A changed resume requires review of cached nonempty answers in the UI; saved edits or explicitly reviewed new answers refresh the question bank. No fixed TTL. |
+| Per-job discovery | Employer-specific DOM, form controls and mappings are **not** cached across jobs/pages. Discovery and local mapping run fresh; only eligible, reviewed answers can join the profile with explicit SAVE. |
+
+**Seed User Profile** names the existing reusable local evidence and answer bank. It is a living seed, refreshed when the resume or confirmed answers change, not a frozen initial snapshot. The name does not introduce a new database, vector index or LLM extraction requirement. The compact canonical one-page diagram above stays verbatim: the indexing stage occurs inside node B, while C is fresh per-page discovery/evidence resolution.
 
 - Keep the resume, answer bank and cache in ignored local `data/`. The example JSON contains only null placeholders; fill in your own exact answers, including work authorization and current/future sponsorship separately. Never commit real applicant information.
 - PDF support: text-extractable, unencrypted, up to 10 MB and 30 pages. No OCR or inferred identity/employment facts. Resume candidates remain evidence; ambiguous values do not automatically map. LinkedIn auto-mapping requires a unique recognized profile URL. Cache version 3 refreshes older extractions; digest and confirmation guard reuse, not the truthfulness of the resume contents.
@@ -212,6 +415,147 @@ All authored model prompts, task-message templates, model-visible function descr
 | Synthetic fixture draft and revisions | managed fixture planner |
 | Semantic source-reference retrieval | managed semantic search |
 | GEPA reflection instructions, template and experimental aid | paused synthetic research only |
-| Human confirmation and question entry | CLI, browser, offline executor, answer memory, feedback |
+| Human confirmation and question entry | CLI, dashboard prompt bridge, browser, offline executor, answer memory, feedback |
 
 Existing planner strings/fingerprints and fixture task contracts are preserved. Dynamic form/evidence JSON is data assembled at call sites, not an authored instruction. No new prompt variants or evaluation data are introduced.
+
+
+## 9. Local dashboard and persistence
+
+The local-development dashboard is a thin interface over the existing orchestrator, not a new agent harness. The backend invokes the same public `tools.prepare_application` once per job; the managed Agents API, reference-only planning, deterministic local mapping and offline executor are unchanged. Only one active application is supported. A job can be started after the previous worker finishes, fails or is cancelled.
+
+```mermaid
+flowchart TD
+    U["Operator in browser: localhost dashboard"] -->|"Choose PDF / import and confirm answers"| A["Loopback HTTP API"]
+    A --> I["User Profile Indexing (cached)"]
+    I --> P["Seed User Profile: private PDF, resume cache and answer JSON"]
+    A --> D[("SQLite / optional local PostgreSQL: common_answers, applications")]
+    U -->|"Enter job URL"| A
+    A --> W["Single application worker / ui_runtime"]
+    P --> W
+    W --> T["tools.prepare_application"]
+    T --> M["OpenAI Agents API: reference-only planner"]
+    M -->|"Proposal references; validate locally"| T
+    T -->|"Only after APPROVE"| X["tools.execute_approved_plan"]
+    T <-->|"Exact ask/show prompts"| Q["Nonce-bound prompt bridge"]
+    Q <-->|"APPROVE, REVIEWED, answers and other decisions"| U
+    X -->|"Offline form fields and PDF attachment"| B["Separate headed Playwright Chromium"]
+    U <-->|"Actual form review / manual sign-in, navigation and submission"| B
+    T -->|"Reviewed answers with SAVE"| P
+    W -->|"Attempt outcome and answer review metadata"| D
+    T -.->|"Mandatory trace tree"| LS["LangSmith project (metadata only)"]
+    U -->|"Explicitly report actual submission"| A
+```
+
+| Step | Operator / UI | Backend |
+| --- | --- | --- |
+| 1. User Profile Indexing | Upload text-based PDF, import or enter answers, save and confirm. | Extract the PDF locally; cache evidence by SHA-256 and persist the answer bank/review metadata as the Seed User Profile for reuse across jobs. |
+| 2. Start one job | Provide HTTPS URL and optional company/job title; select page limit and opt-in settings. | Require fresh profile; create running attempt; start one worker. |
+| 3. Open form | START, confirm resume reuse, sign in or navigate in launched Chromium, CONTINUE. | Isolate browser; take fresh snapshot of observed controls. |
+| 4. Resolve | Answer unknown questions; optionally consent to exact semantic search input and select evidence. | Map evidence, ask for missing answers, use native managed planner with opaque references. The planner cannot issue browser mutations. |
+| 5. Approval 1 | APPROVE exact proposed page plan or cancel. | Call the shared `execute_approved_plan` tool to perform and verify offline Playwright fill/select/check/attach actions. |
+| 6. Approval 2 | Review actual Chromium form and confirm REVIEWED or cancel. | After review, offer next-page handling if applicable; repeat 3–6 on new snapshots, or FINISH. |
+| 7. Reuse | Explicit SAVE for eligible reviewed answers. | Update canonical JSON; mirror changed answers and metadata. |
+| 8. Final handoff | If exact same-host POST paths were configured, approve TRANSMIT, manually complete the reviewed form and close the tab. | Restrict permitted online requests; no automated Submit, sign-in, upload retry or submission verification. |
+| 9. Track and repeat | Mark submitted only after personally submitting; enter next job URL. | Write finished attempt status; stamp `applied_time` only on explicit human report. |
+
+The dashboard defaults to three pages (1–10 configurable). Offline Next is opt-in, after review and explicit CLICK NEXT, and cannot be combined with allowed online POST paths. Without online handoff, preparation closes the isolated browser; a local PDF attachment is not a verified server upload. Server-backed navigation and final submission require manual actions within the existing restricted online workflow. Optional upload receipt contracts and structural feedback capture remain CLI-only.
+
+### Data and refresh policy
+
+The default profile directory is `data/local-ui/` (ignored by Git). `resume.pdf`, `resume-cache.json` and `answers.json` are private local files; the existing JSON answer bank remains the canonical workflow input. SQLite (`ui.sqlite3`) is the default metadata/ledger store. PostgreSQL uses the same two tables, with UTC timestamps and no ORM:
+
+| Table | Column(s) | Meaning |
+| --- | --- | --- |
+| `common_answers` | `question` (primary key), `answer` (nullable) | Current reusable question/answer pair; null or blank represents unknown. |
+| | `created_at`, `updated_at` | First saved and last changed. |
+| | `confirmed_at`, `resume_sha256` | Last explicit answer review and the resume version it was reviewed against. |
+| `applications` | `id` (primary key), `url`, `company`, `job_title` | One row per attempt; metadata is operator entered, not inferred. |
+| | `resume_sha256`, `created_at`, `updated_at` | Resume version used, attempt start and last state change. |
+| | `status`, `applied_time` | running, prepared, handoff_complete, cancelled, failed, interrupted, or submitted_reported; applied time is the human-report timestamp, otherwise null. |
+
+A byte-identical PDF with valid extraction cache retains its freshness timestamp. A new PDF re-extracts evidence and makes nonempty answers reviewed against the old digest stale; confirm the revised bank before starting another job. There is no fixed TTL, automatic answer inference, or immutable revision history. Explicit answer-bank Save confirms current nonempty answers against the current PDF; newly learned answers are mirrored only after the existing reviewed SAVE flow. The UI shows the latest 200 attempts. Closing/restarting the server preserves the files/tables; orphan running attempts are marked interrupted, not automatically resumed.
+
+### Optional local PostgreSQL
+
+With Docker Compose installed, choose a strong URL-safe local password and export it as `JOB_AGENT_DB_PASSWORD`. Then:
+
+```bash
+docker compose up -d postgres
+make install-ui-postgres
+export JOB_AGENT_DATABASE_URL="postgresql://job_agent:${JOB_AGENT_DB_PASSWORD}@127.0.0.1:55432/job_agent"
+make ui
+```
+
+Configure `OPENAI_API_KEY` as usual. Percent-encode any special characters in the password used in the DSN. Compose binds PostgreSQL to loopback and persists data in a named volume; `docker compose down` stops it without removing the volume. Unset `JOB_AGENT_DATABASE_URL` for SQLite. Use a dedicated database per profile; switching databases does not migrate the old ledger, and the JSON answers are mirrored into the selected store. For a separate local profile use `make ui ARGS='--port 8766 --data-dir data/another-profile'` (separate database if using PostgreSQL).
+
+Run `make tests-postgres` with `JOB_AGENT_TEST_DATABASE_URL` set to an isolated local test database. The integration test creates and drops its own schema. CI also has a disposable PostgreSQL integration job.
+
+### Local security and limitations
+
+- The server binds to 127.0.0.1 only, with exact Host/Origin checks, per-server API token, no browser cross-origin access, no external frontend dependencies, no request logging, restrictive CSP, and no public deployment. It is designed for a trusted single operator on macOS/Linux, not a multi-tenant or remotely exposed server.
+- Profile directory permissions must be owner-only; one server locks each directory. Do not edit these private files directly during a run or point multiple profiles at the same PostgreSQL database. File and database updates are separate operations; interrupted or failed updates may require review. Data is not encrypted by the application; use local disk encryption and private backups. URLs (including query parameters) and supplied job metadata are stored locally. Never commit applicant files or credentials.
+- Prompt responses use unique IDs tied to the active job; stale or repeated responses are rejected. The profile cannot be changed while the worker runs. Cancellation is cooperative, not retroactive: an in-flight managed/browser operation may finish before stopping and already-authorized network changes may persist.
+- The session activity and exact review context are in-memory only. The API key stays in the backend environment. The optional semantic-search flow still requires per-query consent to send previewed evidence to OpenAI.
+- This is a local development UI and fixture-tested workflow, not a guarantee of compatibility with real hiring sites. Live Agents API and real ATS behavior still need validation.
+
+
+## 10. Required LangSmith telemetry
+
+[LangSmith](https://smith.langchain.com/) is the mandatory observability backend for the live agent. The installed Python SDK is a regular runtime dependency (`langsmith>=0.18,<1`). Use a private workspace/project and an API key authorized to write traces. The same application root is created by the public `tools.prepare_application` call for both the UI background worker and the CLI. The dashboard runs a connectivity check before binding its local server. Other live browser and managed CLI commands create a `cli_agent` root; no raw argument decorators or managed OpenAI session exports are used.
+
+### Configuration and verification
+
+Create a key in your LangSmith workspace settings, export `LANGSMITH_API_KEY`, and optionally set these values:
+
+| Variable | Meaning |
+| --- | --- |
+| `LANGSMITH_API_KEY` | Required secret, backend environment only. |
+| `LANGSMITH_PROJECT` | Tracing project name, default `job-application-agent`. Use a name without personal data. |
+| `LANGSMITH_WORKSPACE_ID` | Workspace UUID when needed (e.g. a key with access to multiple workspaces). |
+| `LANGSMITH_ENDPOINT` | HTTPS hosted US endpoint `https://api.smith.langchain.com` (default) or hosted EU endpoint `https://eu.api.smith.langchain.com`. Other destinations/mirrors are not supported. |
+
+```bash
+export LANGSMITH_API_KEY="your-langsmith-key"
+export LANGSMITH_PROJECT="job-application-agent"
+make telemetry-check
+make ui
+```
+
+Set `OPENAI_API_KEY` separately before launching the agent. `make telemetry-check` performs a real synchronous create/finish of a synthetic empty trace with an independent ID. It succeeds only if both SDK writes return successfully. Find the reported trace ID in the configured project, then start a job and use the new ID in the UI activity log or CLI. The footer links to LangSmith's dashboard. The key is never delivered to frontend code; no API key or real applicant profile is required for tests.
+
+The previous `JOB_AGENT_LANGSMITH` opt-in flag has been removed. This is explicit manual SDK instrumentation, so neither `LANGSMITH_TRACING=false` nor an environment sampling rate disables it. Explicit configuration and 100% sampling apply to this app's manual SDK runs. The optional `JOB_AGENT_TELEMETRY=1` local JSON stderr supplement does not change required remote tracing. Official [LangSmith Python SDK reference](https://reference.langchain.com/python/langsmith) describes the SDK; this implementation intentionally sends no function inputs/results.
+
+### Trace hierarchy and execution coverage
+
+```mermaid
+flowchart TD
+    U["Local UI worker or prepare-offline CLI"] --> A["Required application root"]
+    A --> B["START / browser_open / sign-in"]
+    A --> I["user_profile_indexing (cached)"]
+    I --> J["answer_load / resume_read"]
+    A --> P["page (one per observed application page)"]
+    P --> D["discovery / mapping / human_resolution"]
+    P --> L["planning"]
+    L --> M["managed_turn (LLM)"]
+    M --> T["managed_function (opaque mapping tool)"]
+    P --> H["approval"]
+    P --> X["execution: execute_approved_plan"]
+    X --> V["verification"]
+    P --> R["review"]
+    P --> N["navigation"]
+    A --> S["answer_memory"]
+    A --> O["manual_handoff (if configured)"]
+    A -.->|"Synchronous start/end for every span"| LS["LangSmith: metadata-only run tree"]
+```
+
+Managed semantic retrieval also creates a `managed_turn` span under human resolution, only when authorized. The live workflow starts a root before loading the resume or opening an application and finalizes it even for cancellation/errors. Each child has its own generated ID, parent ID, common trace ID and ordered timestamps. A span records a fixed operation name/type, start/end time, elapsed duration, and a generic outcome (`ok`, `cancelled`, `not_completed`, `error`). The root's LangSmith ID is independent of local ledger and OpenAI session IDs. A cancelled page/run is not reported as a completed application. The trace does not represent managed-runtime internals, chat content, token counts or costs.
+
+### Required stopping criteria and data boundary
+
+- The SDK uses a single explicitly configured hosted endpoint, synchronous create/update operations, no batching/sampling overrides and no automatic environment/runtime metadata. Span creation failure prevents entry to the protected operation. A finish failure aborts before the next operation; if an exception is already propagating, preserve that original error and report the telemetry fault without sensitive details. No silent untraced fallback. The additional startup/trace checkpoint is a stopping criterion supplementing the unchanged canonical diagram; it does not grant browser/network permissions.
+- LangSmith sees empty inputs and fixed generic output/error fields, not applicant data. No URLs, company/title, application/managed-session IDs, resume bytes/text/digest, common answers, prompts, tool arguments/results, DOM/control labels, screenshots, cookies, credentials, exception text/traceback or feedback files are captured. Request metadata necessarily includes timestamps, tracing project/workspace and authentication to the trusted endpoint. Backend telemetry networking is independent of deny-all browser networking.
+- Synchronous trace writes add network latency and trace volume. If LangSmith becomes unavailable mid-run, previously applied local changes or human-authorized remote transmissions cannot be undone; the attempt stops at the next trace boundary and may have an incomplete trace. Do not blindly retry a stopped attempt.
+- Help, tool catalog, un-managed synthetic evaluation/fixtures, local-only applicant evidence, feedback review, and session inspection/cleanup are not live agent executions; they do not require a LangSmith account or attempt remote tracing. Explicit managed experiments do require tracing; synthetic test mocks remain credential-free. This keeps regression gates and recovery available during service outages.
+- Trace startup/finalization failures report only fixed diagnostic hints and a numeric HTTP status when available; no raw SDK exceptions, response bodies or credentials are displayed. For HTTP 403, verify write access and specify the workspace UUID with `LANGSMITH_WORKSPACE_ID`; for HTTP 401, verify the key and account region.
+- Automated coverage checks root/child relationships, fixed payloads, cancellation, SDK serialization without real HTTP, missing configuration, transport failure, and the dashboard worker integration. Live ingestion is verified by the operator with `make telemetry-check`; CI uses a synthetic mocked transport, not a personal key.

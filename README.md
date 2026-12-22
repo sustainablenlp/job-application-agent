@@ -4,26 +4,54 @@ A one-click agent intended to simplify & streamline job applications by automati
 
 **Current scope:** No automated application submission.
 
-## Quick start
+## Quick start — local dashboard
 
-Requires Python 3.12+, an OpenAI API key with Agents API access, and a local graphical browser environment.
+Requires macOS or Linux, Python 3.12+, an OpenAI API key with Agents API access, **a LangSmith API key**, and a graphical browser environment.
 
-1. Place your text-based PDF resume in `data/resume.pdf`.
-2. Copy [examples/common_answers.json](examples/common_answers.json) to `data/answers.json` if you do not already have an answer bank. Replace the relevant nulls with strings, leave unknown answers null, and add exact question/answer pairs. Keep these files private.
-3. Export `OPENAI_API_KEY` in your terminal and run:
+Create a [LangSmith](https://smith.langchain.com/) API key in your workspace settings. Export your keys in the terminal (never commit them):
+
+```bash
+export OPENAI_API_KEY="your-openai-key"
+export LANGSMITH_API_KEY="your-langsmith-key"
+export LANGSMITH_PROJECT="job-application-agent"
+make telemetry-check
+make ui
+```
+
+Set `LANGSMITH_WORKSPACE_ID` to the workspace UUID from LangSmith Settings → General if the key is organization-scoped or workspace selection is ambiguous; `LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com` for the EU service. The US endpoint and project above are defaults. `make telemetry-check` creates and closes an empty trace to verify actual ingestion; no OpenAI key or browser is needed for that check. If the check fails, the sanitized error identifies the HTTP status or transport category where available (401: key/region, 403: workspace/write permission, connection/TLS: network). Never share API keys or raw SDK responses.
+
+Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromium.
+
+1. **User Profile Indexing:** Upload your text-based PDF resume. Import [common answers JSON](examples/common_answers.json) or enter your own answers; save and confirm the bank.
+2. Enter a job application URL (optionally company and job title). Start the agent, answer unfamiliar questions, approve each proposed page plan and review the actual filled form in Chromium.
+3. For a permitted online handoff, explicitly authorize exact POST paths, review the application and submit it yourself. Mark it submitted in the tracker only after you have actually submitted. Repeat with the next job URL.
+
+User Profile Indexing builds the **Seed User Profile**: reusable resume evidence and confirmed common answers, cached under ignored `data/local-ui/` and reused across jobs. The resume extraction cache is keyed by PDF SHA-256; the confirmed common-answer bank is persisted separately. A changed PDF invalidates saved-answer review stamps; reviewed new answers are reusable only after explicit SAVE. The tracker distinguishes prepared and handoff attempts from user-reported submissions.
+
+SQLite works out of the box. [Optional local PostgreSQL setup, data model and dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence) describe the two-table store and refresh policy.
+
+### CLI alternative
+
+Place your PDF and JSON answer bank in the ignored `data/` directory.
 
 ```bash
 make prepare-offline ARGS='https://jobs.example.com/application --resume data/resume.pdf --answers data/answers.json'
 ```
 
-The Make target installs dependencies and Chromium. Set `OPENAI_AGENT_MODEL` to override the default managed planner model. Resume extraction is cached locally by PDF SHA-256; confirm reuse when the file is unchanged. An updated PDF or invalid cache triggers re-extraction.
+Set `OPENAI_AGENT_MODEL` to override the default managed planner model. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces.
+
+## Required telemetry and observability
+
+LangSmith is mandatory for live application preparation, dashboard startup, and live managed/browser CLI commands. There is no opt-out switch or silent untraced fallback. Open the configured project in LangSmith and locate the trace ID shown in each application's activity log or CLI; the trace tree includes page-level discovery, evidence resolution, managed turns/tools, approvals, execution, verification, navigation and handoff latency/outcome. Only fixed operation names, random trace/span IDs, timing and generic outcomes are sent—not resumes, answers, URLs, prompts, DOM, screenshots, raw model outputs, API keys or error details.
+
+Missing credentials or an ingestion failure stops the live workflow at the next trace checkpoint. Previously authorized actions may persist. Synthetic CI/evaluation, local-only evidence review, catalog/help and recovery diagnostics need no LangSmith account. See [telemetry architecture and verification](docs/architecture.md#10-required-langsmith-telemetry) for details.
 
 ## Workflow
 
-See the [agent orchestration diagram](docs/architecture.md#agent-orchestration-overview) and [detailed execution flow](docs/architecture.md#detailed-execution-flow) for the complete workflow.
+See the [canonical agent orchestration diagram](docs/architecture.md#agent-orchestration-overview) and its [node](docs/architecture.md#node-accounting-a-k) / [edge](docs/architecture.md#edge-accounting-all-10-directed-edges) classifications (LLM/agent decision, tool call, stopping criteria), [detailed execution flow](docs/architecture.md#detailed-execution-flow), and [local dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence). Both UI and CLI call `tools.prepare_application`.
 
-- Unknown required and eligible optional questions are asked locally; blank skips. New answers are candidates for reuse only after execution and review, and only saved with explicit `SAVE`.
-- Each page has a fresh snapshot, managed plan, approval, execution and review.
+- Form discovery and mapping are fresh for every application page; they use the Seed User Profile, not a cached employer form. Unknown required and eligible optional questions are asked locally; blank skips. New answers are candidates for reuse only after execution and review, and only saved with explicit `SAVE`.
+- Each page has a fresh snapshot and managed plan, **APPROVE** before execution, and **REVIEWED** after verifying the actual form in Chromium.
 - The managed planner receives opaque field/action references, not raw resume/answer values. Only `inspect_mapping` is a native managed function.
 - Optional LLM semantic search runs in a separate no-tools session: preview the exact query and evidence text, authorize with `SEARCH`, then explicitly `USE <candidate ID>` or type an answer. Stored answer values stay local. No SentenceTransformer or embedding model is needed.
 - The browser is isolated before automated actions. The agent never clicks final Submit or automates sign-in, CAPTCHA, or server-backed navigation.
@@ -36,9 +64,12 @@ Use [tools.py](tools.py) from the checkout or `job_application_agent.tools` as t
 | --- | --- | --- |
 | Resume & answer evidence | Read/extract PDF, freshness/cache, load common answers, exact/curated lookup and keyword search; opt-in LLM semantic retrieval | Local + optional managed |
 | Human input & memory | Confirm, detect new questions, ask, merge and explicitly save reviewed answers | Human + local |
-| Browser | Launch Chromium, open/discover form, approved fill/select/check/attach and offline Next click | Local + human approval |
+| Browser | `launch_chromium`, `open_application`, `snapshot_form`: launch and discover | Local + human |
+| Form execution | `execute_approved_plan`: approved Playwright fill/select/check/attach and verification; `click_next_offline` for reviewed navigation | Local + human approval |
 | Planning | Bind native mapping function and draft/validate each page | Managed Agents API + local |
 | Network | HTTPS host/POST allowlists, read-only routing, offline isolation, manual transitions/handoff, diagnostics and upload receipt | Local + human authorization |
+
+Form filling and resume attachment are actions within one public tool, `execute_approved_plan`. Playwright selects the PDF locally via `locator.set_input_files()`; server upload and final submission are separate human-controlled online actions. See the [action-to-Playwright mapping and execution diagram](docs/architecture.md#form-filling-and-file-attachment-tool).
 
 See [architecture and complete tool inventory](docs/architecture.md) for the detailed sequence, function names, trust boundaries, [LLM suitability audit](docs/architecture.md#7-llm-suitability-audit) and limitations. Model instructions, task templates and terminal prompts live in [prompts.py](job_application_agent/prompts.py).
 
@@ -72,8 +103,10 @@ Previewed resume excerpts and question labels may contain private information. S
 ## Development
 
 ```bash
-make tests                 # unit tests
+make telemetry-check       # mandatory LangSmith connectivity check for live runs
+make tests                 # unit + loopback HTTP tests (mocked telemetry)
 make ci                    # unit, evaluation, and Chromium fixture regression checks
+make tests-postgres        # optional; requires JOB_AGENT_TEST_DATABASE_URL
 make run ARGS='tools'       # public catalog, no browser/API required
 ```
 

@@ -19,6 +19,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from job_application_agent.telemetry import traced
 from job_application_agent import prompts
 
 API_URL = "https://api.openai.com/v1/agents/sessions"
@@ -574,6 +575,7 @@ def _failure_message(event: dict, fallback: str) -> str:
     return fallback
 
 
+@traced("managed_turn")
 def _run_turn(
     client: AgentsClient, payload: dict, message: str, *, host: str | None,
     ask: Callable[[str], str] = input, show: Callable[[str], Any] = print,
@@ -582,7 +584,6 @@ def _run_turn(
 ) -> str:
     """Stream a single managed turn and return its last completed text output."""
     session_id = client.create(payload)
-    show(f"Session ID: {session_id}")
     handled: set[str] = set()
     function_calls = set()
     screenshot = None
@@ -590,6 +591,7 @@ def _run_turn(
     completed = False
     output = ""
     try:
+        show(f"Session ID: {session_id}")
         with client.stream(session_id) as stream:
             client.send(session_id, {
                 "type": "agent.session.input.message",

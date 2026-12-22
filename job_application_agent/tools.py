@@ -171,7 +171,11 @@ def draft_form_plan(client, schema, model, *, permitted, show=print):
 
 
 def execute_approved_plan(page, schema, plan, permitted, pdf, *, approved, observe=None):
-    """Local-only, snapshot-validated execution; reinforce deny-all after approval."""
+    """Fill and attach via Playwright, offline and snapshot-validated after approval.
+
+    Includes fill, select, check, supported ARIA selection and PDF file-input
+    attachment; verifies local controls, not remote upload or submission.
+    """
     from job_application_agent.managed import ManagedError
     from job_application_agent.approved_executor import execute_offline
     if approved is not True:
@@ -221,9 +225,9 @@ def manual_transition(context, page, host, paths, *, ask=input, show=print, uplo
     return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation)
 
 
-def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
+def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None, cancelled=None):
     from job_application_agent.online_handoff import manual_online as run
-    return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation)
+    return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation, cancelled=cancelled)
 
 
 def network_diagnostics():
@@ -248,11 +252,23 @@ def upload_receipt_verifier(expectation):
 
 def prepare_application(client, url, model, resume, answers, cache, *, online_paths=(),
                         semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
-                        auto_next=False, ask=input, show=print):
+                        auto_next=False, ask=input, show=print, cancelled=None):
     from job_application_agent.approved_executor import prepare_offline
-    return prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
-                           semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
-                           capture_feedback=capture_feedback, auto_next=auto_next, ask=ask, show=show)
+    from job_application_agent.telemetry import required_trace
+    with required_trace("application") as trace:
+        show(f"LangSmith trace ID: {trace.trace_id}")
+        try:
+            result = prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
+                                     semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
+                                     capture_feedback=capture_feedback, auto_next=auto_next, ask=ask, show=show,
+                                     cancelled=cancelled)
+        except BaseException:
+            if cancelled is not None and cancelled():
+                trace.finish("cancelled")
+            raise
+        if not result:
+            trace.finish("cancelled")
+        return result
 
 
 TOOL_CATALOG = tuple(ToolSpec(*row) for row in (
@@ -279,7 +295,7 @@ TOOL_CATALOG = tuple(ToolSpec(*row) for row in (
     ("bind_managed_tools", "local", "Register only the native opaque mapping function."),
     ("inspect_mapping", "managed", "Return permitted action/reference, never raw values."),
     ("draft_form_plan", "managed+local", "Fresh Agents API plan and local validation."),
-    ("execute_approved_plan", "human+local", "Verified offline fill/select/check/upload and ARIA actions."),
+    ("execute_approved_plan", "human+local", "Verified offline Playwright fill/select/check/ARIA/PDF attachment; no server upload."),
     ("click_next_offline", "human+local", "One reviewed native Next button click while offline."),
     ("validate_application_url", "local", "Validate the authorized HTTPS host."),
     ("validate_post_paths", "local", "Validate exact manual POST endpoint allowlist."),

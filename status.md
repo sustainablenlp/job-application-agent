@@ -114,3 +114,22 @@ GEPA and evaluation data curation paused. Canonical package tools API and checko
 ## LLM semantic discovery and prompt consolidation (next PR)
 
 Removed SentenceTransformer and cosine ranking. Optional managed semantic search uses a separate no-tools session with an exact input preview and per-query SEARCH authorization, validates source IDs, and requires local human USE/typed answer and normal plan approval. The reference-only execution planner and browser/network safety rules are unchanged. Central prompts.py owns all model and human-input prompts; docs/architecture.md includes the LLM suitability audit.
+
+## Local dashboard and application ledger
+
+Local-only HTTP dashboard wraps the existing `tools.prepare_application` with exact nonce-bound prompts and one background Chromium worker. Private PDF/cache and answer JSON persist under `data/local-ui/`; resume changes make nonempty saved answers stale until explicitly reviewed. SQLite default and optional loopback PostgreSQL (Compose) share current-answer metadata and application-attempt tables. Final transmission and actual submission stay human-controlled; the ledger only records `applied_time` after the operator reports submission. Added actual loopback HTTP tests, synthetic Playwright browser integration and optional real PostgreSQL store integration; no new managed capabilities or GEPA/evaluation curation.
+
+Clarified PR33 architecture and public execution-tool contract: `execute_approved_plan` wraps the snapshot-validated offline Playwright dispatcher (`fill`, `select`, `check`, `aria_select`, `upload`, `skip`). Dashboard resume ingestion, browser PDF attachment, and separately authorized human server transmission are distinct; the managed planner has no browser tool. Updated canonical end-to-end, detailed, and local dashboard diagrams plus README references. No runtime behavior changed.
+
+Added the verbatim canonical compact workflow diagram from the design discussion, plus exactly one primary classification and implementation mapping for each of its 11 nodes and 10 edges. Human approval/verification gates are stopping criteria, and local routing is distinguished from managed LLM decisions. Expanded lifecycle and detailed flow remain as references.
+
+
+## Required LangSmith observability
+
+Replaced optional best-effort export with synchronous mandatory metadata-only LangSmith root and child spans for live application preparation (UI and CLI), live managed/browser CLI commands, and dashboard connectivity preflight. `make telemetry-check` checks real ingestion; traces include fixed names, random IDs, timings, generic outcomes and no applicant payload, exception detail or SDK runtime metadata. Trace failure is a stopping criterion; credential-free synthetic tests and local/recovery diagnostics remain independent. Added tests for sanitized SDK calls, failure handling, and dashboard worker traces. No changes to the browser authorization/approval workflow or managed planner permissions.
+
+Renamed the job-independent cached applicant evidence stage to **User Profile Indexing** in the dashboard, architecture, README and LangSmith trace tree. The digest-bound resume cache and confirmed common-answer bank are reused across jobs; live form discovery remains fresh. Added the managed Agents API planning code excerpt without changing the canonical compact diagram or runtime approval policy.
+
+Named the reusable output of User Profile Indexing the **Seed User Profile** across the UI, README and architecture diagrams. The seed remains refreshable and locally cached; no storage or orchestration behavior changed.
+
+Added sanitized LangSmith startup/finalization error classification for HTTP and transport failures, workspace configuration guidance and mocked SDK error tests. Required tracing and metadata-only payloads remain unchanged.
