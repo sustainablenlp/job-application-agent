@@ -1,9 +1,10 @@
 """Collective semantic evidence is consent-gated, bounded and human-reviewed."""
+import io
 import json
 import unittest
 from unittest.mock import Mock, patch
 
-from job_application_agent.managed import ManagedError
+from job_application_agent.managed import AgentsClient, ManagedError
 from job_application_agent.prompts import SEMANTIC_EVIDENCE_INSTRUCTIONS
 from job_application_agent.semantic_evidence import SemanticEvidenceSearch, MAX_CANDIDATES
 from job_application_agent.tools import search_semantic_evidence
@@ -43,6 +44,29 @@ class SemanticEvidenceTests(unittest.TestCase):
         for secret in ("excluded-contact@example.invalid", "Unanswered"):
             self.assertNotIn(secret, message)
         self.assertIn(message, [c.args[0] for c in self.show.call_args_list])
+
+    def test_consented_search_runs_via_create_stream_and_exact_preview(self):
+        client = AgentsClient("synthetic-key")
+        client._opener = Mock()
+        created = {"type": "agent.session.created", "session": {"id": "sess_search"}}
+        output = {"type": "agent.session.turn.output_text.done", "text": '{"resume":["r001"],"answers":["q001"]}'}
+        done = {"type": "agent.session.turn.completed", "turn": {"subagent_id": None}}
+        client._opener.open.side_effect = [
+            io.BytesIO(b"".join(b"data: " + json.dumps(event).encode() + b"\n\n"
+                               for event in (created, output, done))),
+            io.BytesIO(b'{"deleted":true}'),
+        ]
+        search = SemanticEvidenceSearch(self.candidates, self.answers, client=client, model="model",
+                                        ask=lambda _: "SEARCH", show=self.show)
+        result = search.search(self.query)
+        self.assertEqual(result["answers"][0]["value"], "PRIVATE_ANSWER")
+        requests = [call.args[0] for call in client._opener.open.call_args_list]
+        self.assertEqual([req.get_method() for req in requests], ["POST", "DELETE"])
+        body = json.loads(requests[0].data)
+        self.assertEqual(body["environment"], {"type": "none"})
+        self.assertTrue(body["stream"])
+        preview = body["input"][0]["content"][0]["text"]
+        self.assertIn(preview, [call.args[0] for call in self.show.call_args_list])
 
     @patch("job_application_agent.semantic_evidence._run_turn")
     def test_collective_answer_synthesis_and_conflict(self, turn):

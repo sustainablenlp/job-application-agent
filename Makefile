@@ -130,3 +130,8 @@ tests-postgres: install-ui-postgres
 .PHONY: telemetry-check
 telemetry-check: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent telemetry-check
+
+# Explicit synthetic managed API smoke check; requires both API keys, no browser.
+.PHONY: agents-check
+agents-check: resolve-requirements
+	"$(VENV_PYTHON)" -m job_application_agent agents-check $(ARGS)

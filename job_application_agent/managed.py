@@ -120,6 +120,56 @@ def sse_events(lines: Iterable[bytes]) -> Iterator[dict]:
             yield event
 
 
+_SAFE_API_PARAMS = frozenset({
+    "input", "stream", "agent", "agent.model", "agent.instructions", "agent.tools",
+    "environment", "environment.type", "expires_after", "events",
+})
+_SAFE_API_ERROR_CODES = frozenset({
+    "missing_required_parameter", "invalid_parameter", "invalid_value", "invalid_type",
+    "unknown_parameter", "model_not_found", "unsupported_value", "context_length_exceeded",
+    "insufficient_quota", "rate_limit_exceeded", "invalid_api_key",
+})
+
+
+def _http_failure(exc, operation):
+    """Expose only fixed operation names, allowlisted fields/codes and request IDs."""
+    parts = [f"Agents API returned HTTP {exc.code} ({operation})."]
+    request_id = exc.headers.get("x-request-id", "") if exc.headers else ""
+    if isinstance(request_id, str) and re.fullmatch(r"req_[A-Za-z0-9_-]{1,128}", request_id):
+        parts.append(f"Request ID: {request_id}.")
+    try:
+        body = json.loads(exc.read(16384))
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict):
+            param, code = error.get("param"), error.get("code")
+            if isinstance(param, str) and param in _SAFE_API_PARAMS:
+                parts.append(f"Parameter: {param}.")
+            if isinstance(code, str) and code in _SAFE_API_ERROR_CODES:
+                parts.append(f"Code: {code}.")
+    except (ValueError, OSError, TypeError, AttributeError):
+        pass
+    finally:
+        try:
+            exc.close()
+        except OSError:
+            pass
+    return " ".join(parts)
+
+
+def _request_operation(method, path):
+    if method == "POST" and not path:
+        return "create session"
+    if path.endswith("/events?stream=true"):
+        return "open event stream"
+    if method == "POST" and path.endswith("/events"):
+        return "send event"
+    if path.endswith("/turns"):
+        return "retrieve turns"
+    if method == "DELETE":
+        return "delete session"
+    return "retrieve session"
+
+
 class AgentsClient:
     """Unretried requests to the documented beta REST endpoints."""
 
@@ -144,9 +194,9 @@ class AgentsClient:
         try:
             return self._opener.open(request, timeout=120)
         except HTTPError as exc:
-            raise ManagedError(f"Agents API returned HTTP {exc.code}.") from None
+            raise ManagedError(_http_failure(exc, _request_operation(method, path))) from None
         except (URLError, OSError):
-            raise ManagedError("Agents API connection failed or timed out.") from None
+            raise ManagedError("Agents API connection failed or timed out (" + _request_operation(method, path) + ").") from None
 
     def _json(self, method: str, path: str = "", body: dict | None = None) -> dict:
         with self._open(method, path, body) as response:
@@ -161,6 +211,14 @@ class AgentsClient:
 
     def create(self, payload: dict) -> str:
         return self._json("POST", body=payload)["id"]
+
+    def create_stream(self, payload: dict, message: str):
+        """Create a no-environment session with initial input and receive its first turn atomically."""
+        return self._open("POST", body={
+            **payload,
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": message}]}],
+            "stream": True,
+        }, stream=True)
 
     def retrieve(self, session_id: str) -> dict:
         return self._json("GET", self._path(session_id))
@@ -583,7 +641,10 @@ def _run_turn(
     function_handler=None,
 ) -> str:
     """Stream a single managed turn and return its last completed text output."""
-    session_id = client.create(payload)
+    # The beta API requires initial input with environment=none. Opening a
+    # second GET stream after submitting it can miss a fast turn's events.
+    initial_stream = payload.get("environment", {}).get("type") == "none"
+    session_id = None
     handled: set[str] = set()
     function_calls = set()
     screenshot = None
@@ -591,16 +652,38 @@ def _run_turn(
     completed = False
     output = ""
     try:
-        show(f"Session ID: {session_id}")
-        with client.stream(session_id) as stream:
-            client.send(session_id, {
-                "type": "agent.session.input.message",
-                "input": [{"role": "user", "content": [
-                    {"type": "input_text", "text": message}
-                ]}],
-            })
+        if initial_stream:
+            response = client.create_stream(payload, message)
+        else:
+            session_id = client.create(payload)
+            show(f"Session ID: {session_id}")
+            response = client.stream(session_id)
+        with response as stream:
+            if not initial_stream:
+                client.send(session_id, {
+                    "type": "agent.session.input.message",
+                    "input": [{"role": "user", "content": [
+                        {"type": "input_text", "text": message}
+                    ]}],
+                })
             for event in sse_events(stream):
                 kind = event["type"]
+                if kind == "agent.session.created":
+                    if initial_stream:
+                        session = event.get("session")
+                        candidate = session.get("id") if isinstance(session, dict) else None
+                        if not isinstance(candidate, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", candidate):
+                            raise ManagedError("Managed creation stream returned an invalid session ID.")
+                        if session_id is not None and candidate != session_id:
+                            raise ManagedError("Managed creation stream changed session ID; stopped.")
+                        if session_id is None:
+                            session_id = candidate
+                            show(f"Session ID: {session_id}")
+                    continue
+                if initial_stream and session_id is None:
+                    if kind in {"error", "agent.session.failed", "agent.session.environment.failed"}:
+                        raise ManagedError(_failure_message(event, "Managed session creation failed."))
+                    raise ManagedError("Managed creation stream did not identify its session before turn events.")
                 if kind == "agent.session.requires_action":
                     if function_handler is not None:
                         for action in client.retrieve(session_id).get("required_actions", []):
@@ -666,7 +749,11 @@ def _run_turn(
             show("Turn completed. Review the report; this is not proof of successful form filling.")
         return output
     finally:
-        if completed:
+        if session_id is None:
+            # No session identity was acknowledged; never guess, retry, cancel
+            # or delete an unknown session. Any created session expires normally.
+            pass
+        elif completed:
             try:
                 client.delete(session_id)
             except ManagedError:

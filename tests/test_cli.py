@@ -68,6 +68,22 @@ class CommandLineTests(unittest.TestCase):
                     operation.assert_called_once()
                     self.assertEqual(operation.call_args.args[2], expected)
 
+    def test_agents_check_uses_synthetic_evidence_and_required_trace(self):
+        with (
+            patch("sys.argv", ["agent", "agents-check", "--model", "model"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("job_application_agent.tools.search_semantic_evidence",
+                  return_value={"resume": [{"id": "r001"}], "answers": []}) as search,
+            patch("builtins.print") as show,
+        ):
+            self.assertEqual(main(), 0)
+        self.telemetry_client.create_run.assert_called_once()
+        client.assert_called_once()
+        self.assertEqual(search.call_args.args[0], {"section_skills": ["Python"]})
+        self.assertEqual(search.call_args.kwargs["model"], "model")
+        self.assertEqual(search.call_args.kwargs["ask"]("synthetic"), "SEARCH")
+        show.assert_any_call("Agents API semantic search verified.")
+
     def test_semantic_evidence_cli_is_explicitly_managed(self):
         with (
             patch("sys.argv", ["agent", "applicant-evidence", "--resume", "resume.pdf", "--answers", "answers.json",

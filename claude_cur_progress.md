@@ -190,3 +190,5 @@ Named the reusable output of User Profile Indexing the **Seed User Profile** acr
 Added sanitized LangSmith startup/finalization error classification for HTTP and transport failures, workspace configuration guidance and mocked SDK error tests. Required tracing and metadata-only payloads remain unchanged.
 
 Added safe tracker resume/reconciliation with persisted settings, stage and linked local trace history, dashboard defaults (7 pages, semantic offer enabled), consent-gated collective Q&A synthesis, and nested LangSmith parent-ID PATCH correction with expanded preflight. Prior browser state and approvals are not replayed.
+
+Fixed the managed no-environment session protocol: initial input is required in POST /agents/sessions; stream the same POST, capture the session ID, and do not send a duplicate input event. Added sanitized HTTP operation/parameter/code/request-ID diagnostics and synthetic make agents-check.

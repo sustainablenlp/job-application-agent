@@ -15,10 +15,13 @@ export OPENAI_API_KEY="your-openai-key"
 export LANGSMITH_API_KEY="your-langsmith-key"
 export LANGSMITH_PROJECT="job-application-agent"
 make telemetry-check
+make agents-check
 make ui
 ```
 
 Set `LANGSMITH_WORKSPACE_ID` to the workspace UUID from LangSmith Settings → General if the key is organization-scoped or workspace selection is ambiguous; `LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com` for the EU service. The US endpoint and project above are defaults. `make telemetry-check` creates and closes a synthetic root and child spans (including cancellation) to verify actual ingestion; no OpenAI key or browser is needed for that check. If the check fails, the sanitized error identifies the HTTP status or transport category where available (401: key/region, 403: workspace/write permission, connection/TLS: network). Never share API keys or raw SDK responses.
+
+The optional `make agents-check` runs one real managed semantic search with synthetic evidence, using the configured model and required LangSmith telemetry; it incurs API usage but reads no applicant files and opens no browser. If the Agents API rejects a request, the error includes the failing operation and available allowlisted parameter/error code and request ID, not the raw response.
 
 Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromium.
 

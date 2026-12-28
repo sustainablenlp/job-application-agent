@@ -57,7 +57,7 @@ output = _run_turn(
 return parse_discovered_plan(output, schema, permitted=permitted)
 ```
 
-[managed.py](../job_application_agent/managed.py) implements `AgentsClient` directly against `https://api.openai.com/v1/agents/sessions` with the repository's beta REST protocol. `_run_turn` creates a session, sends the input event, streams events, responds to native function calls and returns completed text to the local validator. It is a protocol/event adapter, not a separate LLM planning loop. The actual form executor is never exposed as a native managed tool.
+[managed.py](../job_application_agent/managed.py) implements `AgentsClient` directly against `https://api.openai.com/v1/agents/sessions` with the repository's beta REST protocol. `_run_turn` sends initial input and `stream: true` in the create request for `environment: none` (current API requires initial input); it captures the session ID from `agent.session.created`, responds to native function calls and returns completed text to the local validator. This avoids a missing-input HTTP 400 or missing events when a fast turn finishes before a separate subscription. Hosted sandbox flows still create, subscribe, and send. The synthetic `make agents-check` verifies this no-browser workflow with the configured model and required telemetry. It is a protocol/event adapter, not a separate LLM planning loop. The actual form executor is never exposed as a native managed tool.
 
 ## 2. Public tool inventory
 

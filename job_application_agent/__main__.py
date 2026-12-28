@@ -99,6 +99,8 @@ def _main() -> int:
     ui.add_argument("--data-dir", type=Path, default=Path("data/local-ui"),
                     help="Dedicated private profile directory (default data/local-ui).")
     commands.add_parser("telemetry-check", help="Verify required LangSmith trace ingestion with no applicant data.")
+    agents_check = commands.add_parser("agents-check", help="Verify managed semantic search using synthetic data (API usage; no browser).")
+    agents_check.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
     commands.add_parser("tools", help="List the public application tools and their execution boundaries.")
     feedback = commands.add_parser("review-feedback", help="Validate and review a saved structural feedback report locally.")
     feedback.add_argument("path", type=Path)
@@ -133,7 +135,7 @@ def _main() -> int:
     # Live commands share a required trace. prepare-offline has its own root
     # at the public orchestration boundary, and ui checks before binding.
     live = (args.command in {"inspect", "draft", "demo", "demo-local", "inspect-local", "draft-local",
-                             "experiment-prompts", "optimize-prompts"}
+                             "experiment-prompts", "optimize-prompts", "agents-check"}
             or (args.command == "evaluate" and args.managed)
             or (args.command == "applicant-evidence" and args.semantic_search))
     try:
@@ -158,6 +160,19 @@ def _main() -> int:
 def _dispatch(args, parser):
     if args.command == "telemetry-check":
         print(f"LangSmith trace ingestion verified. Trace ID: {check_connection()}")
+        return 0
+    if args.command == "agents-check":
+        from job_application_agent.tools import search_semantic_evidence
+        print("Checking Agents API with synthetic evidence only; no applicant files or browser.")
+        result = search_semantic_evidence(
+            {"section_skills": ["Python"]}, {"Example project": "Built an example service."},
+            "Describe your example technical experience.",
+            client=AgentsClient(os.getenv("OPENAI_API_KEY", "")), model=args.model,
+            ask=lambda _: "SEARCH", show=print,
+        )
+        if not result["resume"] and not result["answers"]:
+            raise ManagedError("Agents API returned no relevant synthetic evidence; review the model output contract.")
+        print("Agents API semantic search verified.")
         return 0
     if args.command == "ui":
         from job_application_agent.local_ui import serve_ui
