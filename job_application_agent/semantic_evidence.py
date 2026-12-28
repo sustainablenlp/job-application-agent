@@ -1,7 +1,7 @@
-"""Bounded, explicitly authorized LLM search; only local source references return.
+"""Bounded, consent-gated collective evidence search and reviewed answer synthesis.
 
-No configured answer value is included in the search request. The operator sees
-the exact outgoing query and source texts before authorizing the managed turn.
+The operator sees the exact outgoing query and all eligible source texts, including
+saved answers, before authorizing the managed turn.
 """
 import json
 
@@ -12,7 +12,7 @@ from job_application_agent.prompts import SEMANTIC_EVIDENCE_INSTRUCTIONS, SEMANT
 TOP_K = 5
 MAX_CANDIDATES = 300
 MAX_INPUT_BYTES = 64_000
-MAX_OUTPUT_CHARS = 4000
+MAX_OUTPUT_CHARS = 24_000
 
 
 def _sources(candidates, answers):
@@ -33,7 +33,7 @@ def _sources(candidates, answers):
         if evidence is None:
             continue
         ref = f"q{index:03d}"
-        rows.append({"id": ref, "kind": "answer_question", "text": question})
+        rows.append({"id": ref, "kind": "answer", "question": question, "answer": evidence.value})
         by_id[ref] = {"source_question": question, "value": evidence.value}
     return rows, by_id
 
@@ -53,7 +53,7 @@ def parse_semantic_result(output, by_id):
         if not isinstance(output, str) or len(output) > MAX_OUTPUT_CHARS:
             raise ValueError
         parsed = json.loads(output, object_pairs_hook=_unique_object)
-        if type(parsed) is not dict or set(parsed) != {"resume", "answers"}:
+        if type(parsed) is not dict or set(parsed) not in ({"resume", "answers"}, {"resume", "answers", "suggestion", "conflict"}):
             raise ValueError
         result = {}
         seen = set()
@@ -69,9 +69,24 @@ def parse_semantic_result(output, by_id):
                 seen.add(ref)
                 matches.append({"id": ref, **by_id[ref], "match": "semantic_candidate"})
             result[kind] = matches
+        if "suggestion" in parsed:
+            conflict, draft = parsed["conflict"], parsed["suggestion"]
+            if type(conflict) is not bool:
+                raise ValueError
+            if draft is not None:
+                if (type(draft) is not dict or set(draft) != {"value", "sources"}
+                        or not isinstance(draft["value"], str) or not draft["value"].strip()
+                        or len(draft["value"]) > 4000 or type(draft["sources"]) is not list
+                        or not draft["sources"] or any(type(ref) is not str or ref not in seen for ref in draft["sources"])
+                        or len(set(draft["sources"])) != len(draft["sources"])):
+                    raise ValueError
+                if not conflict:
+                    result["suggestion"] = {"id": "draft", **draft}
+            if conflict:
+                result["conflict"] = True
         return result
     except (ValueError, TypeError, KeyError, RecursionError):
-        raise ManagedError("Semantic search did not return valid source references.") from None
+        raise ManagedError("Semantic search did not return valid source references or a bounded draft.") from None
 
 
 class SemanticEvidenceSearch:
@@ -96,8 +111,8 @@ class SemanticEvidenceSearch:
             self._show("Semantic search input exceeds its bounded budget; answer locally instead.")
             return empty
         self._show("Optional managed semantic search. The exact JSON below would be sent to OpenAI; "
-                   "it may contain private resume or question text. Stored answer values are not included "
-                   "as fields. Review before authorizing. Search output is only a suggestion.")
+                   "it contains eligible resume excerpts and saved question/answer values together. "
+                   "Review before authorizing; skip if you do not want to share them. Search output is only a suggestion.")
         self._show(message)
         if self._ask(SEMANTIC_SEARCH_CONFIRM).strip() != "SEARCH":
             return empty
@@ -105,7 +120,7 @@ class SemanticEvidenceSearch:
         payload["agent"]["instructions"] = SEMANTIC_EVIDENCE_INSTRUCTIONS
         payload["agent"]["tools"] = []
         payload["environment"] = {"type": "none"}
-        # Never display model-generated text; only validated, local source values.
+        # Validate source references and bound any draft; the operator must review it.
         output = _run_turn(self._client, payload, message, host=None,
                            show=self._show, show_output=False)
         return parse_semantic_result(output, self._by_id)

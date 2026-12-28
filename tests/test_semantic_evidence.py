@@ -1,4 +1,4 @@
-"""Managed semantic evidence is opt-in, bounded and reference-only."""
+"""Collective semantic evidence is consent-gated, bounded and human-reviewed."""
 import json
 import unittest
 from unittest.mock import Mock, patch
@@ -38,9 +38,36 @@ class SemanticEvidenceTests(unittest.TestCase):
         data = json.loads(message)
         self.assertEqual(data["query"], self.query)
         self.assertEqual(len(data["candidates"]), 4)
-        for secret in ("PRIVATE_ANSWER", "excluded-contact@example.invalid", "Unanswered"):
+        self.assertIn("PRIVATE_ANSWER", message)
+        self.assertIn("Will you require sponsorship in the future?", message)
+        for secret in ("excluded-contact@example.invalid", "Unanswered"):
             self.assertNotIn(secret, message)
         self.assertIn(message, [c.args[0] for c in self.show.call_args_list])
+
+    @patch("job_application_agent.semantic_evidence._run_turn")
+    def test_collective_answer_synthesis_and_conflict(self, turn):
+        answers = {"Project one": "Built an MCP server", "Project two": "Built application automation"}
+        search = SemanticEvidenceSearch({}, answers, client=self.client, model="m",
+                                        ask=lambda _: "SEARCH", show=self.show)
+        turn.return_value = json.dumps({"resume": [], "answers": ["q001", "q002"],
+            "suggestion": {"value": "Built an MCP server and application automation", "sources": ["q001", "q002"]},
+            "conflict": False})
+        result = search.search("Describe side projects")
+        self.assertEqual(result["suggestion"]["sources"], ["q001", "q002"])
+        message = turn.call_args.args[2]
+        self.assertIn("Built an MCP server", message)
+        self.assertIn("Built application automation", message)
+        self.assertIn(message, [call.args[0] for call in self.show.call_args_list])
+        conflict = json.loads(turn.return_value)
+        conflict["conflict"] = True
+        turn.return_value = json.dumps(conflict)
+        self.assertTrue(search.search("Describe side projects")["conflict"])
+        self.assertNotIn("suggestion", search.search("Describe side projects"))
+        conflict["conflict"] = False
+        conflict["suggestion"]["sources"] = ["q999"]
+        turn.return_value = json.dumps(conflict)
+        with self.assertRaises(ManagedError):
+            search.search("Describe side projects")
 
     @patch("job_application_agent.semantic_evidence._run_turn")
     def test_no_consent_no_api_and_empty_search(self, turn):

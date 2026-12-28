@@ -32,6 +32,20 @@ CHOICES = {
 MAX_CONTEXT_BYTES = 2_000_000
 PROMPT_TIMEOUT = 30 * 60
 _UNSET = object()
+DEFAULT_MAX_PAGES = 7
+DEFAULT_SEMANTIC_SEARCH = True
+CHECKPOINTS = {
+    prompts.PREPARE_START_PROMPT: "Start confirmation",
+    prompts.RESUME_REUSE_PROMPT: "User Profile Indexing",
+    prompts.PREPARE_CONTINUE_PROMPT: "Manual sign-in and reconciliation",
+    prompts.RESOLVE_QUESTIONS_PROMPT: "Question resolution",
+    prompts.OFFLINE_APPROVAL_PROMPT: "Offline approval",
+    prompts.OFFLINE_REVIEW_PROMPT: "Offline review",
+    prompts.SEMANTIC_SEARCH_CONFIRM: "Semantic search consent",
+    prompts.TRANSMIT_PROMPT: "Manual online authorization",
+    prompts.TRANSITION_PROMPT: "Manual navigation",
+    prompts.CLICK_NEXT_PROMPT: "Offline navigation approval",
+}
 
 
 class RunCancelled(ManagedError):
@@ -155,8 +169,8 @@ def _job_options(data):
         if not isinstance(value, str) or not len(value.strip()) <= 200:
             raise ValueError("Company and job title must be at most 200 characters.")
         metadata.append(value.strip())
-    max_pages = data.get("max_pages", 1)
-    auto_next, semantic_search = data.get("auto_next", False), data.get("semantic_search", False)
+    max_pages = data.get("max_pages", DEFAULT_MAX_PAGES)
+    auto_next, semantic_search = data.get("auto_next", False), data.get("semantic_search", DEFAULT_SEMANTIC_SEARCH)
     post_paths = data.get("post_paths", [])
     if (type(auto_next) is not bool or type(semantic_search) is not bool or
             not isinstance(post_paths, list) or len(post_paths) > 20 or
@@ -239,20 +253,66 @@ class LocalUI:
             profile = self.profile.status()
             if not profile["ready"]:
                 raise ValueError("Upload your resume, save an answer bank, and review any stale answers first.")
-            run_id = self.store.create_application(url, company, title, profile["resume"]["sha256"])
-            bridge = self._run = RunBridge(run_id)
-            self._worker = threading.Thread(target=self._work, args=(bridge, url, options, profile["resume"]["sha256"]),
-                                            name="application-worker", daemon=True)
-            self._worker.start()
-            return run_id
+            digest = profile["resume"]["sha256"]
+            run_id = self.store.create_application(url, company, title, digest, options)
+            return self._start_worker(run_id, run_id, url, options, digest)
 
-    def _work(self, bridge, url, options, run_digest):
+    def resume(self, application_id):
+        if not isinstance(application_id, str):
+            raise ValueError("Invalid application ID.")
+        with self._lock:
+            self._idle()
+            self.profile.refresh_metadata()
+            profile = self.profile.status()
+            if not profile["ready"]:
+                raise ValueError("Review and save your current profile before resuming.")
+            app = self.store.application(application_id)
+            runs = app["runs"]
+            # Legacy rows do not have saved settings. Fall back to offline-only defaults.
+            saved = runs[0]["settings"] if runs else {}
+            settings = {"url": app["url"], **saved}
+            settings["post_paths"] = settings.pop("online_paths", [])
+            url, _, _, options = _job_options(settings)
+            digest = profile["resume"]["sha256"]
+            run_id = self.store.resume_application(application_id, digest, options)
+            previous = runs[0] if runs else None
+            return self._start_worker(run_id, application_id, url, options, digest, previous=previous, resumed=True)
+
+    def _start_worker(self, run_id, application_id, url, options, digest, *, previous=None, resumed=False):
+        bridge = self._run = RunBridge(run_id)
+        if resumed:
+            bridge.show("Resuming existing application. The previous browser is closed; sign in and navigate to the current saved page. Check for any prior submission or persisted changes before continuing. No previous browser actions or approvals will be replayed.")
+            if previous:
+                bridge.show("Previous checkpoint: " + previous["stage"])
+                if previous["trace_id"]:
+                    bridge.show("Previous LangSmith trace ID: " + previous["trace_id"])
+            else:
+                bridge.show("Older tracker record: prior settings unavailable; using current offline-only defaults.")
+        self._worker = threading.Thread(target=self._work, args=(bridge, application_id, url, options, digest),
+                                        name="application-worker", daemon=True)
+        self._worker.start()
+        return run_id
+
+    def _work(self, bridge, application_id, url, options, run_digest):
+        def ask(message):
+            if stage := CHECKPOINTS.get(message):
+                self.store.checkpoint(bridge.id, stage=stage)
+            return bridge.ask(message)
+
+        def show(message):
+            message = str(message)
+            if message.startswith("Launching Chromium"):
+                self.store.checkpoint(bridge.id, stage="Opening Chromium")
+            elif message.startswith("Preparing application page "):
+                self.store.checkpoint(bridge.id, stage="Page discovery")
+            bridge.show(message)
         status, message = "failed", "Application stopped. No submission is verified."
         try:
             result = self._runner(self._client(), url, self._model, self.profile.resume,
                                   self.profile.answers, self.profile.cache,
-                                  **options, ask=bridge.ask, show=bridge.show,
-                                  cancelled=bridge.cancelled)
+                                  **options, ask=ask, show=show,
+                                  cancelled=bridge.cancelled,
+                                  trace_started=lambda trace_id: self.store.checkpoint(bridge.id, trace_id=trace_id))
             if bridge.cancelled() or not result:
                 status, message = "cancelled", "Preparation cancelled. Authorized online changes may persist."
             else:
@@ -279,7 +339,7 @@ class LocalUI:
             with self._lock:
                 try:
                     self.profile.sync_reviewed_answers(run_digest)
-                    self.store.finish_application(bridge.id, status)
+                    self.store.finish_application(application_id, status, attempt_id=bridge.id)
                 except Exception:
                     status, message = "failed", "Local metadata update failed; review the profile and application ledger."
                 bridge.finish(status, message)

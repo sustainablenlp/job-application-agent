@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
+import json
 from pathlib import Path
 import sqlite3
 from urllib.parse import urlsplit
@@ -23,6 +24,12 @@ SCHEMA = (
                    'cancelled','failed','interrupted','submitted_reported')),
         created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL,
         applied_time TIMESTAMPTZ
+    )""",
+    """CREATE TABLE IF NOT EXISTS application_runs (
+        id TEXT PRIMARY KEY, application_id TEXT NOT NULL REFERENCES applications(id),
+        settings TEXT NOT NULL, stage TEXT NOT NULL, trace_id TEXT,
+        status TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL
     )""",
 )
 
@@ -51,7 +58,7 @@ def validate_database_url(url):
 
 
 class UIStore:
-    """Two-table store; the existing private JSON answer bank remains the runner input."""
+    """Local ledger store; the existing private JSON answer bank remains the runner input."""
 
     def __init__(self, path: Path, database_url=None):
         self.path = path
@@ -124,26 +131,70 @@ class UIStore:
                 not row["confirmed_at"] or not digest or row["resume_sha256"] != digest)
         return rows
 
-    def create_application(self, url, company, title, digest):
+    def create_application(self, url, company, title, digest, settings=None):
         run_id, stamp = uuid4().hex, now()
         with self._connect() as conn:
             self._exec(conn, """INSERT INTO applications
                 (id,url,company,job_title,resume_sha256,status,created_at,updated_at,applied_time)
                 VALUES (?,?,?,?,?,?,?,?,NULL)""",
                 (run_id, url, company, title, digest, "running", stamp, stamp))
+            if settings is not None:
+                self._insert_run(conn, run_id, run_id, settings, stamp)
         return run_id
 
-    def finish_application(self, run_id, status):
+    def _insert_run(self, conn, run_id, application_id, settings, stamp):
+        self._exec(conn, """INSERT INTO application_runs
+            (id,application_id,settings,stage,created_at,status) VALUES (?,?,?,?,?,?)""",
+            (run_id, application_id, json.dumps({**settings, "online_paths": sorted(settings.get("online_paths", []))}), "Starting", stamp, "running"))
+
+    def application(self, application_id):
+        with self._connect() as conn:
+            row = self._exec(conn, "SELECT * FROM applications WHERE id=?", (application_id,)).fetchone()
+            if row is None:
+                raise ValueError("Unknown application.")
+            return self._with_runs(conn, row)
+
+    def _with_runs(self, conn, row):
+        result = _serialize(row)
+        runs = self._exec(conn, """SELECT * FROM application_runs WHERE application_id=?
+            ORDER BY created_at DESC, id DESC""", (row["id"],)).fetchall()
+        result["runs"] = [_serialize(run) for run in runs]
+        for run in result["runs"]:
+            run["settings"] = json.loads(run["settings"])
+        return result
+
+    def resume_application(self, application_id, digest, settings):
+        run_id, stamp = uuid4().hex, now()
+        with self._connect() as conn:
+            changed = self._exec(conn, """UPDATE applications SET status='running',
+                resume_sha256=?,updated_at=? WHERE id=? AND status IN ('failed','interrupted','cancelled')
+                AND applied_time IS NULL""", (digest, stamp, application_id))
+            if changed.rowcount != 1:
+                raise ValueError("Only stopped, interrupted or cancelled unsubmitted applications can resume.")
+            self._insert_run(conn, run_id, application_id, settings, stamp)
+        return run_id
+
+    def checkpoint(self, run_id, *, stage=None, trace_id=None):
+        with self._connect() as conn:
+            if stage is not None:
+                self._exec(conn, "UPDATE application_runs SET stage=? WHERE id=?", (stage, run_id))
+            if trace_id is not None:
+                self._exec(conn, "UPDATE application_runs SET trace_id=? WHERE id=?", (trace_id, run_id))
+
+    def finish_application(self, run_id, status, *, attempt_id=None):
         if status not in {"prepared", "handoff_complete", "cancelled", "failed"}:
             raise ValueError("Invalid application outcome.")
         with self._connect() as conn:
             self._exec(conn, "UPDATE applications SET status=?,updated_at=? WHERE id=? AND status='running'",
                        (status, now(), run_id))
+            self._exec(conn, "UPDATE application_runs SET status=? WHERE id=? AND status='running'",
+                       (status, attempt_id or run_id))
 
     def mark_interrupted(self):
         with self._connect() as conn:
             self._exec(conn, "UPDATE applications SET status='interrupted',updated_at=? WHERE status='running'",
                        (now(),))
+            conn.execute("UPDATE application_runs SET status='interrupted' WHERE status='running'")
 
     def mark_submitted(self, run_id):
         stamp = now()
@@ -156,5 +207,5 @@ class UIStore:
 
     def applications(self):
         with self._connect() as conn:
-            return [_serialize(row) for row in conn.execute(
-                "SELECT * FROM applications ORDER BY created_at DESC LIMIT 200").fetchall()]
+            return [self._with_runs(conn, row) for row in conn.execute(
+                "SELECT * FROM applications ORDER BY updated_at DESC LIMIT 200").fetchall()]

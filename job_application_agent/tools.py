@@ -252,10 +252,12 @@ def upload_receipt_verifier(expectation):
 
 def prepare_application(client, url, model, resume, answers, cache, *, online_paths=(),
                         semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
-                        auto_next=False, ask=input, show=print, cancelled=None):
+                        auto_next=False, ask=input, show=print, cancelled=None, trace_started=None):
     from job_application_agent.approved_executor import prepare_offline
     from job_application_agent.telemetry import required_trace
     with required_trace("application") as trace:
+        if trace_started is not None:
+            trace_started(str(trace.trace_id))
         show(f"LangSmith trace ID: {trace.trace_id}")
         try:
             result = prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,

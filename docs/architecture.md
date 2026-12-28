@@ -39,7 +39,7 @@ flowchart LR
     O -.->|"Required structural traces"| LS["LangSmith project (metadata only)"]
 ```
 
-Both the localhost dashboard and CLI call the same public orchestration function, `tools.prepare_application`. The dashboard adds cached User Profile Indexing, a prompt bridge, one worker and persistent metadata; it does not add a new planner or browser implementation. Live preparation requires a separate, metadata-only LangSmith trace, without relaxing application-browser isolation. The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, resume excerpts and question labels after user consent; it has no tools and does not receive stored answer values as fields. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
+Both the localhost dashboard and CLI call the same public orchestration function, `tools.prepare_application`. The dashboard adds cached User Profile Indexing, a prompt bridge, one worker and persistent metadata; it does not add a new planner or browser implementation. Live preparation requires a separate, metadata-only LangSmith trace, without relaxing application-browser isolation. The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, eligible resume excerpts and saved question-answer pairs after per-search consent; it has no tools and can propose a source-cited draft for human review. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
 
 ### Managed OpenAI Agents API entry point
 
@@ -73,7 +73,7 @@ return parse_discovered_plan(output, schema, permitted=permitted)
 | | `evidence_session` | Local private evidence dispatcher; optionally bind consent-gated managed retrieval. |
 | | `lookup_common_answer` | Exact or curated alias lookup with provenance. |
 | | `search_resume` | Verbatim keyword evidence. |
-| | `search_semantic_evidence` | Separate, explicitly authorized LLM search for verbatim resume excerpts and equivalent question references; resolve selected IDs locally. |
+| | `search_semantic_evidence` | Separate, explicitly authorized LLM search across collective resume and Q&A evidence, with optional source-cited answer draft for explicit human review. |
 | | `map_fields` | Match evidence to supported observed controls and construct local permissions. |
 | Human | `needs_human_input` | Identify unresolved required/eligible optional questions. |
 | | `confirm` | Fixed confirmation/cancellation token. |
@@ -356,7 +356,7 @@ flowchart TD
     D -->|No| H
     D -->|Yes| E[Fresh managed session / no tools]
     E --> F[Validate returned source IDs]
-    F --> G[Show verbatim evidence and local answer values]
+    F --> G[Show source evidence and optional cited draft]
     G --> I{Explicit USE ID or type answer?}
     I -->|Valid answer| J[Local mapping: fresh plan and approval]
     I -->|Blank / invalid| K[Leave unresolved]
@@ -364,9 +364,9 @@ flowchart TD
 ```
 
 - Replaces SentenceTransformer and cosine similarity; no model download, embedding index or vector database.
-- The model sees the unresolved question, bounded recognized resume section excerpts and the labels of non-null/non-conflicting configured questions. Dedicated contact fields, browser state (cookies, selectors and application-page URLs), and stored answer-value fields are not included in the payload. Source text itself can contain personal information or answer-like text; inspect the exact serialized JSON preview before each `SEARCH`. Declining sends nothing. The LLM cannot search arbitrary files, generate application actions or change the answer bank.
-- Each authorized search uses the configured Agents API model in a fresh session with environment `none` and no native tools. At most 300 candidate rows and 64 KB of serialized input; larger inputs skip search without sending data. The strict JSON output contains up to five resume IDs and five question IDs; unknown, duplicated, cross-kind, invented or malformed references stop the search/workflow without retry. There are no model-generated answer strings or confidence scores.
-- Resolve references against local source records, display the verbatim excerpt or configured value, then type `USE <candidate ID>` to confirm its use, enter an independent answer, or leave blank. Exact select/radio/checkbox option validation still applies. The normal plan approval, verified execution, review and per-answer SAVE are unchanged. Treat LLM matching as a suggestion, never a proof of equivalence or eligibility.
+- The model sees the unresolved question, bounded recognized resume section excerpts and all eligible non-null/non-conflicting configured question-answer pairs jointly, including their answer values. Dedicated contact fields and browser state (cookies, selectors and application-page URLs) are not included as fields. Source text can contain personal information; inspect the exact serialized JSON preview before each `SEARCH`. Declining sends nothing. The LLM cannot search arbitrary files, generate application actions or change the answer bank.
+- Each authorized search uses the configured Agents API model in a fresh session with environment `none` and no native tools. At most 300 candidate rows and 64 KB of serialized input; larger inputs skip search without sending data. The JSON output contains up to five resume IDs and five question IDs, an optional bounded answer draft citing selected source IDs, and a conflict flag. Unknown, duplicated, cross-kind, invented or malformed references stop the search/workflow without retry. Conflicts suppress draft acceptance. The model is instructed to avoid unsupported facts; the operator verifies all content.
+- Resolve references against local source records, display the verbatim excerpt or configured value and any source-cited draft, then type `USE draft` or `USE <candidate ID>` to confirm its use, enter an independent answer, or leave blank. Exact select/radio/checkbox option validation still applies. The normal plan approval, verified execution, review and per-answer SAVE are unchanged. Treat LLM matching as a suggestion, never a proof of equivalence or eligibility.
 
 ## 5. Browser and network policies
 
@@ -392,7 +392,7 @@ LLMs should handle language ambiguity and evidence selection, not replace invari
 
 | Existing tool or responsibility | Decision | Reason |
 | --- | --- | --- |
-| `search_semantic_evidence` / semantic resume evidence extraction | **Switch to LLM** | A small resume and answer bank fit a bounded reference-based retrieval task; no embedding model is needed. The LLM selects verbatim source lines by meaning. |
+| `search_semantic_evidence` / semantic resume evidence extraction | **Switch to LLM** | A small resume and answer bank fit a bounded reference-based retrieval task; no embedding model is needed. The LLM selects and synthesizes complementary sources by meaning for human review. |
 | `lookup_common_answer` / `map_fields` | **Hybrid** | Keep exact/curated aliases as the cheap, private fast path. The new LLM fallback handles paraphrases and unfamiliar questions; a human must confirm the cited value. |
 | `extract_resume` / PDF and contact extraction | **Hybrid** | Parse bytes, extract unique identifiers and recognize sections deterministically; semantic retrieval interprets those excerpts. Whole-resume LLM extraction/classification of unfamiliar headings or OCR could be a future opt-in extension; not needed for verified contact facts and would broaden private input. |
 | `search_resume` | **Keep deterministic** | Exact keyword search remains a useful local-only fallback and supports provenance, especially when managed search is declined. |
@@ -402,7 +402,7 @@ LLMs should handle language ambiguity and evidence selection, not replace invari
 | `needs_human_input`, `confirm`, `ask_questions` | **Keep human as authority** | LLMs retrieve evidence and suggest matches; they cannot answer sensitive or unsupported questions, grant consent or approve execution. |
 | Chromium actions, network routes, URL/POST policy, receipt verification | **Keep deterministic** | Capability checks, network isolation, host validation, execution and verification are safety boundaries, not language tasks. |
 
-Future candidates: evidence-backed drafting of free-text application responses and broader semantic resume extraction, each requiring its own privacy/review contract. Do not change the safety boundary or GEPA/evaluation corpus in this PR.
+Future candidate: broader semantic resume extraction, requiring its own privacy/review contract. Do not change the safety boundary or GEPA/evaluation corpus in this PR.
 
 ## 8. Central prompt registry
 
@@ -422,7 +422,7 @@ Existing planner strings/fingerprints and fixture task contracts are preserved. 
 
 ## 9. Local dashboard and persistence
 
-The local-development dashboard is a thin interface over the existing orchestrator, not a new agent harness. The backend invokes the same public `tools.prepare_application` once per job; the managed Agents API, reference-only planning, deterministic local mapping and offline executor are unchanged. Only one active application is supported. A job can be started after the previous worker finishes, fails or is cancelled.
+The local-development dashboard is a thin interface over the existing orchestrator, not a new agent harness. The backend invokes the same public `tools.prepare_application` once per execution attempt; the managed Agents API, reference-only planning, deterministic local mapping and offline executor are unchanged. Only one active application is supported. A job can be started after the previous worker finishes, fails or is cancelled.
 
 ```mermaid
 flowchart TD
@@ -459,22 +459,26 @@ flowchart TD
 | 8. Final handoff | If exact same-host POST paths were configured, approve TRANSMIT, manually complete the reviewed form and close the tab. | Restrict permitted online requests; no automated Submit, sign-in, upload retry or submission verification. |
 | 9. Track and repeat | Mark submitted only after personally submitting; enter next job URL. | Write finished attempt status; stamp `applied_time` only on explicit human report. |
 
-The dashboard defaults to three pages (1–10 configurable). Offline Next is opt-in, after review and explicit CLICK NEXT, and cannot be combined with allowed online POST paths. Without online handoff, preparation closes the isolated browser; a local PDF attachment is not a verified server upload. Server-backed navigation and final submission require manual actions within the existing restricted online workflow. Optional upload receipt contracts and structural feedback capture remain CLI-only.
+The dashboard defaults to seven pages (1–10 configurable) and offers collective LLM semantic search by default; each search still requires exact-input review and consent. Offline Next is opt-in, after review and explicit CLICK NEXT, and cannot be combined with allowed online POST paths. Without online handoff, preparation closes the isolated browser; a local PDF attachment is not a verified server upload. Server-backed navigation and final submission require manual actions within the existing restricted online workflow. Optional upload receipt contracts and structural feedback capture remain CLI-only.
 
 ### Data and refresh policy
 
-The default profile directory is `data/local-ui/` (ignored by Git). `resume.pdf`, `resume-cache.json` and `answers.json` are private local files; the existing JSON answer bank remains the canonical workflow input. SQLite (`ui.sqlite3`) is the default metadata/ledger store. PostgreSQL uses the same two tables, with UTC timestamps and no ORM:
+The default profile directory is `data/local-ui/` (ignored by Git). `resume.pdf`, `resume-cache.json` and `answers.json` are private local files; the existing JSON answer bank remains the canonical workflow input. SQLite (`ui.sqlite3`) is the default metadata/ledger store. PostgreSQL uses the same three tables, with UTC timestamps and no ORM:
 
 | Table | Column(s) | Meaning |
 | --- | --- | --- |
 | `common_answers` | `question` (primary key), `answer` (nullable) | Current reusable question/answer pair; null or blank represents unknown. |
 | | `created_at`, `updated_at` | First saved and last changed. |
 | | `confirmed_at`, `resume_sha256` | Last explicit answer review and the resume version it was reviewed against. |
-| `applications` | `id` (primary key), `url`, `company`, `job_title` | One row per attempt; metadata is operator entered, not inferred. |
+| `applications` | `id` (primary key), `url`, `company`, `job_title` | One row per tracked application; metadata is operator entered, not inferred. |
 | | `resume_sha256`, `created_at`, `updated_at` | Resume version used, attempt start and last state change. |
 | | `status`, `applied_time` | running, prepared, handoff_complete, cancelled, failed, interrupted, or submitted_reported; applied time is the human-report timestamp, otherwise null. |
+| `application_runs` | `id` (primary key), `application_id` (foreign key) | Each execution attempt, linked to the existing application. |
+| | `settings`, `stage`, `trace_id`, `status`, `created_at` | Validated options, last coarse checkpoint, LangSmith trace ID, outcome and start time. No browser state, answer values or approvals stored in this table. |
 
-A byte-identical PDF with valid extraction cache retains its freshness timestamp. A new PDF re-extracts evidence and makes nonempty answers reviewed against the old digest stale; confirm the revised bank before starting another job. There is no fixed TTL, automatic answer inference, or immutable revision history. Explicit answer-bank Save confirms current nonempty answers against the current PDF; newly learned answers are mirrored only after the existing reviewed SAVE flow. The UI shows the latest 200 attempts. Closing/restarting the server preserves the files/tables; orphan running attempts are marked interrupted, not automatically resumed.
+A stopped, interrupted or cancelled application can be resumed from the tracker after explicit reconciliation confirmation. The worker opens a fresh browser with the saved settings (old records without settings use offline-only defaults), reuses the current reviewed Seed User Profile, and the operator navigates to the saved/current form. Discovery and approvals are fresh; no automated replay of prior actions, persisted credentials or unreviewed answers. The new run has its own trace ID and ledger run history, including previous trace IDs. Only the application row's status is reset; previously submitted or completed rows cannot be resumed.
+
+A byte-identical PDF with valid extraction cache retains its freshness timestamp. A new PDF re-extracts evidence and makes nonempty answers reviewed against the old digest stale; confirm the revised bank before starting another job. There is no fixed TTL, automatic answer inference, or immutable revision history. Explicit answer-bank Save confirms current nonempty answers against the current PDF; newly learned answers are mirrored only after the existing reviewed SAVE flow. The UI shows the latest 200 applications and their execution history. Closing/restarting the server preserves the files/tables; orphan running attempts are marked interrupted, not automatically resumed.
 
 ### Optional local PostgreSQL
 
@@ -522,7 +526,7 @@ make telemetry-check
 make ui
 ```
 
-Set `OPENAI_API_KEY` separately before launching the agent. `make telemetry-check` performs a real synchronous create/finish of a synthetic empty trace with an independent ID. It succeeds only if both SDK writes return successfully. Find the reported trace ID in the configured project, then start a job and use the new ID in the UI activity log or CLI. The footer links to LangSmith's dashboard. The key is never delivered to frontend code; no API key or real applicant profile is required for tests.
+Set `OPENAI_API_KEY` separately before launching the agent. `make telemetry-check` performs real synchronous create/finish of a synthetic root and child spans, including cancellation, with an independent trace ID. It succeeds only if every SDK write returns successfully; child PATCH requests preserve the exact parent identity. Find the reported trace ID in the configured project, then start a job and use the new ID in the UI activity log or CLI. The footer links to LangSmith's dashboard. The key is never delivered to frontend code; no API key or real applicant profile is required for tests.
 
 The previous `JOB_AGENT_LANGSMITH` opt-in flag has been removed. This is explicit manual SDK instrumentation, so neither `LANGSMITH_TRACING=false` nor an environment sampling rate disables it. Explicit configuration and 100% sampling apply to this app's manual SDK runs. The optional `JOB_AGENT_TELEMETRY=1` local JSON stderr supplement does not change required remote tracing. Official [LangSmith Python SDK reference](https://reference.langchain.com/python/langsmith) describes the SDK; this implementation intentionally sends no function inputs/results.
 

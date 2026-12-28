@@ -127,6 +127,8 @@ class UIHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(self.server.token.encode(), html)
         self.assertIn(b"id=\"job-form\"", html)
+        self.assertIn(b'value="7" required', html)
+        self.assertIn(b'id="semantic" type="checkbox" checked', html)
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
         for path in ("/app.js", "/styles.css"):
@@ -200,6 +202,39 @@ class UIHTTPTests(unittest.TestCase):
         self.assertEqual(state["run"]["status"], "cancelled")
         self.assertEqual(state["applications"][0]["status"], "cancelled")
         self.assertIsNone(state["run"]["prompt"])
+
+    def test_resume_stopped_application_reuses_record_and_saved_options(self):
+        self.profile()
+        app_id = self.post("/api/applications", {"url": "https://jobs.example.com/app", "max_pages": 4,
+            "semantic_search": False})["id"]
+        old_prompt = self.wait(lambda s: s["run"]["prompt"])["run"]["prompt"]["id"]
+        self.answer("CANCEL")
+        self.wait(lambda s: not s["busy"])
+        self.assertEqual(self.request("/api/resume-application", {"application_id": app_id})[0], 400)
+        run_id = self.post("/api/resume-application", {"application_id": app_id, "confirmation": "RECONCILE"})["id"]
+        state = self.wait(lambda s: s["run"]["prompt"])
+        self.assertNotEqual(run_id, app_id)
+        self.assertEqual(len(state["applications"]), 1)
+        record = state["applications"][0]
+        self.assertEqual(record["id"], app_id)
+        self.assertEqual(len(record["runs"]), 2)
+        self.assertEqual(record["runs"][0]["settings"]["max_pages"], 4)
+        self.assertFalse(record["runs"][0]["settings"]["semantic_search"])
+        self.assertIn("Resuming existing application", str(state["run"]["prompt"]["context"]))
+        self.assertEqual(self.request("/api/respond", {"run_id": app_id, "prompt_id": old_prompt, "value": "START"})[0], 400)
+        self.answer("CANCEL")
+        self.wait(lambda s: not s["busy"])
+
+    def test_legacy_stopped_record_resumes_with_safe_defaults(self):
+        self.profile()
+        app_id = self.service.store.create_application("https://jobs.example.com/old", "", "", self.service.profile.digest())
+        self.service.store.finish_application(app_id, "failed")
+        self.post("/api/resume-application", {"application_id": app_id, "confirmation": "RECONCILE"})
+        record = self.wait(lambda s: s["run"]["prompt"])["applications"][0]
+        self.assertEqual(record["runs"][0]["settings"], {"max_pages": 7, "auto_next": False,
+            "semantic_search": True, "online_paths": []})
+        self.answer("CANCEL")
+        self.wait(lambda s: not s["busy"])
 
     def test_private_profile_lock(self):
         with self.assertRaisesRegex(ValueError, "Another UI process"):

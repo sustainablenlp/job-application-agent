@@ -47,6 +47,17 @@ class HumanEvidenceTests(unittest.TestCase):
         self.assertEqual(result["f1"].value, "Yes")
         self.assertEqual(confirmed, {"Current question": "Yes"})
 
+    def test_collective_draft_requires_explicit_review_and_conflicts_block_use(self):
+        tools = Mock()
+        tools.call.return_value = {"resume": [], "answers": [{"id": "q001", "value": "Python"}],
+            "suggestion": {"id": "draft", "value": "Python and SQL", "sources": ["q001"]}}
+        schema = NS(fields=[field("f1", "Describe your skills")])
+        self.assertEqual(resolve_required(schema, {}, ask=lambda _: "", show=Mock(), evidence_tools=tools), {})
+        result = resolve_required(schema, {}, ask=lambda _: "USE draft", show=Mock(), evidence_tools=tools)
+        self.assertEqual(result["f1"].value, "Python and SQL")
+        tools.call.return_value["conflict"] = True
+        self.assertEqual(resolve_required(schema, {}, ask=lambda _: "USE draft", show=Mock(), evidence_tools=tools), {})
+
     def test_optional_and_radio_group_resolution(self):
         from job_application_agent.human_evidence import needs_human_input
         schema = NS(fields=[

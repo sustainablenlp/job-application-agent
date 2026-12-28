@@ -133,3 +133,5 @@ Renamed the job-independent cached applicant evidence stage to **User Profile In
 Named the reusable output of User Profile Indexing the **Seed User Profile** across the UI, README and architecture diagrams. The seed remains refreshable and locally cached; no storage or orchestration behavior changed.
 
 Added sanitized LangSmith startup/finalization error classification for HTTP and transport failures, workspace configuration guidance and mocked SDK error tests. Required tracing and metadata-only payloads remain unchanged.
+
+Added safe tracker resume/reconciliation with persisted settings, stage and linked local trace history, dashboard defaults (7 pages, semantic offer enabled), consent-gated collective Q&A synthesis, and nested LangSmith parent-ID PATCH correction with expanded preflight. Prior browser state and approvals are not replayed.

@@ -42,9 +42,9 @@
           <label for="company">Company <span class="muted">(optional)</span></label><input id="company" maxlength="200" placeholder="Company name">
           <label for="job-title">Job title <span class="muted">(optional)</span></label><input id="job-title" maxlength="200" placeholder="Role title">
           <details class="options"><summary>Workflow settings</summary><div class="fields">
-            <label for="pages">Maximum pages</label><input id="pages" type="number" min="1" max="10" value="3" required>
+            <label for="pages">Maximum pages</label><input id="pages" type="number" min="1" max="10" value="__DEFAULT_MAX_PAGES__" required>
             <label class="check"><input id="auto-next" type="checkbox"> Offer offline Next-button automation</label>
-            <label class="check"><input id="semantic" type="checkbox"> Offer LLM semantic search (per-search consent)</label>
+            <label class="check"><input id="semantic" type="checkbox" __DEFAULT_SEMANTIC__> Offer LLM semantic search (per-search consent)</label>
             <label for="post-paths">Explicit manual online POST paths</label><textarea id="post-paths" rows="3" placeholder="/api/application/upload&#10;/api/application/submit"></textarea>
             <p class="muted">One exact path per line. Only authorize known endpoints. Offline Next cannot be combined with online POST paths.</p>
           </div></details>

@@ -47,7 +47,7 @@ class RequiredTelemetryTests(unittest.TestCase):
     def test_trace_check_reports_acknowledged_write_and_close(self):
         with self.fake_client():
             trace = telemetry.check_connection()
-        create = self.client.create_run.call_args.kwargs
+        create = self.client.create_run.call_args_list[0].kwargs
         self.assertEqual(create["name"], "telemetry_check")
         self.assertEqual(str(create["id"]), trace)
         self.assertEqual(self.client.update_run.call_args.args[0], create["id"])
@@ -74,6 +74,7 @@ class RequiredTelemetryTests(unittest.TestCase):
         self.assertEqual(runs[3]["dotted_order"].count("."), 3)
         updates = {c.args[0]: c.kwargs for c in self.client.update_run.call_args_list}
         self.assertEqual(updates[root.id]["outputs"]["outcome"], "cancelled")
+        self.assertEqual(updates[page.id]["parent_run_id"], root.id)
         self.assertEqual(updates[root.id]["status"], "cancelled")
         self.assertEqual(updates[runs[4]["id"]]["outputs"]["outcome"], "cancelled")
         self.assertTrue(all(set(u["outputs"]) == {"outcome", "duration_ms"} for u in updates.values()))
@@ -124,6 +125,15 @@ class RequiredTelemetryTests(unittest.TestCase):
                     telemetry.check_connection()
                 self.assertIn(hint, str(ctx.exception))
                 self.assertNotIn(self.secret, str(ctx.exception))
+
+    def test_child_finish_error_identifies_stage_before_browser_launch(self):
+        self.client.update_run.side_effect = [RuntimeError(self.secret), None]
+        with self.fake_client(), patch("job_application_agent.approved_executor.launch_chromium") as launch:
+            with self.assertRaisesRegex(telemetry.TelemetryError, "Operation: start_confirmation") as ctx:
+                tools.prepare_application(Mock(), "https://example.invalid", "model",
+                    Path("resume.pdf"), Path("answers"), Path("cache"), ask=lambda _: "START", show=Mock())
+            launch.assert_not_called()
+        self.assertNotIn(self.secret, str(ctx.exception))
 
     def test_remote_finish_failure_fails_closed_without_masking_primary_error(self):
         self.client.update_run.side_effect = RuntimeError(self.secret)
@@ -227,6 +237,8 @@ class RequiredTelemetryTests(unittest.TestCase):
                 self.assertEqual([c.kwargs["name"] for c in self.client.create_run.call_args_list],
                                  ["application", "discovery"])
                 self.assertIn("LangSmith trace ID:", str(state["run"]["events"]))
+                self.assertEqual(state["applications"][0]["runs"][0]["trace_id"],
+                                 str(self.client.create_run.call_args_list[0].kwargs["id"]))
                 payload = repr(self.client.create_run.call_args_list) + repr(self.client.update_run.call_args_list)
                 self.assertNotIn("Private applicant", payload)
                 self.assertNotIn("Private company", payload)
@@ -304,8 +316,16 @@ class RequiredTelemetryTests(unittest.TestCase):
         ):
             telemetry.check_connection()
         trace_calls = [c for c in request.call_args_list if "/runs" in c.args[1]]
-        self.assertEqual([c.args[0] for c in trace_calls], ["POST", "PATCH"])
-        start, finish = [json.loads(c.kwargs["request_kwargs"]["data"]) for c in trace_calls]
+        self.assertEqual([c.args[0] for c in trace_calls], ["POST", "POST", "PATCH", "POST", "PATCH", "PATCH"])
+        payloads = [json.loads(c.kwargs["request_kwargs"]["data"]) for c in trace_calls]
+        start, child, child_finish, cancelled, cancelled_finish, finish = payloads
+        for posted, patched in ((start, finish), (child, child_finish), (cancelled, cancelled_finish)):
+            self.assertEqual(posted["id"], patched["id"])
+            self.assertEqual(posted["trace_id"], patched["trace_id"])
+            self.assertEqual(posted["parent_run_id"], patched["parent_run_id"])
+            self.assertEqual(posted["dotted_order"], patched["dotted_order"])
+        self.assertEqual(child_finish["parent_run_id"], start["id"])
+        self.assertEqual(cancelled_finish["outputs"]["outcome"], "cancelled")
         self.assertEqual(start["inputs"], {})
         self.assertNotIn("runtime", start.get("extra", {}))
         self.assertEqual(finish["outputs"]["outcome"], "ok")

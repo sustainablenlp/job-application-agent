@@ -105,6 +105,8 @@ class Span:
     client: object = None
     project: str | None = None
     outcome: str = "ok"
+    parent_id: UUID | None = None
+    operation: str = ""
 
     def finish(self, outcome):
         if outcome not in OUTCOMES:
@@ -154,12 +156,12 @@ def _post(run, parent, operation, started):
 def _patch(run, duration_ms):
     try:
         run.client.update_run(run.id, trace_id=run.trace_id, dotted_order=run.dotted_order,
-                              session_name=run.project, end_time=datetime.now(timezone.utc),
+                              parent_run_id=run.parent_id, session_name=run.project, end_time=datetime.now(timezone.utc),
                               outputs={"outcome": run.outcome, "duration_ms": duration_ms},
                               error="operation failed" if run.outcome == "error" else None,
                               status="cancelled" if run.outcome == "cancelled" else None)
     except Exception as exc:
-        raise TelemetryError("Required LangSmith trace could not finish. Application stopped; prior actions may persist. " + _failure_detail(exc)) from None
+        raise TelemetryError("Required LangSmith trace could not finish. Application stopped; prior actions may persist. Operation: " + run.operation + ". " + _failure_detail(exc)) from None
 
 
 @contextmanager
@@ -174,7 +176,8 @@ def _span(operation, *, root=None):
     run = Span(run_id, parent.trace_id if parent else run_id,
                parent.dotted_order + "." + order if parent else order,
                root[0] if root else parent.client if parent else None,
-               root[1] if root else parent.project if parent else None)
+               root[1] if root else parent.project if parent else None,
+               parent_id=parent.id if parent else None, operation=operation)
     if run.client is not None:
         # Fail before the protected operation is entered.
         _post(run, parent, operation, started)
@@ -196,7 +199,7 @@ def _span(operation, *, root=None):
             if not failed:
                 raise
             # Retain the primary failure; still make the telemetry failure visible.
-            print("Required LangSmith trace could not finish; original operation failed.", file=sys.stderr)
+            print("Required LangSmith trace could not finish (" + operation + "); original operation failed.", file=sys.stderr)
         finally:
             if os.getenv("JOB_AGENT_TELEMETRY") == "1":
                 try:
@@ -231,9 +234,13 @@ def required_trace(operation):
 
 
 def check_connection():
-    """Write and finalize an empty trace to test actual credentials/ingestion."""
+    """Verify synchronous nested create/finish, including cancellation."""
     with required_trace("telemetry_check") as run:
         trace_id = str(run.trace_id)
+        with span("start_confirmation"):
+            pass
+        with span("approval") as gate:
+            gate.finish("cancelled")
     return trace_id
 
 def traced(operation):

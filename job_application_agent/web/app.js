@@ -8,7 +8,7 @@ const statuses = {
   cancelled: ["Cancelled", "bad"], failed: ["Stopped", "bad"], interrupted: ["Interrupted", "warn"]
 };
 const decisionLabels = {
-  START: "Open Chromium", CONTINUE: "Continue", RESOLVE: "Answer questions",
+  START: "Prepare & open Chromium", CONTINUE: "Continue", RESOLVE: "Answer questions",
   APPROVE: "Approve offline actions", REVIEWED: "Reviewed in Chromium",
   NEXT: "Next page", FINISH: "Finish preparation", CANCEL: "Cancel",
   "CLICK NEXT": "Approve Next click", TRANSMIT: "Authorize manual online",
@@ -66,6 +66,7 @@ function updateDisabled() {
   el("answers").querySelectorAll("input,textarea,button").forEach(input => { input.disabled = busy; });
   el("start-job").disabled = busy || dirty || !state?.profile.ready;
   document.querySelectorAll(".mark-submitted").forEach(button => { button.disabled = busy; });
+  document.querySelectorAll(".resume-application").forEach(button => { button.disabled = busy || dirty || !state?.profile.ready; });
   el("cancel-job").disabled = actionPending || Boolean(state?.run?.cancel_requested);
 }
 function addAnswerRow(question = "", answer = null, review = null) {
@@ -220,6 +221,27 @@ function renderHistory(applications, busy) {
     } catch { linkCell.textContent = "Application link"; }
     const [label, css] = statuses[app.status] || [app.status, ""];
     const badge = node("span"); pill(badge, label, css); statusCell.append(badge);
+    const latest = app.runs?.[0];
+    if (latest) {
+      statusCell.append(node("div", latest.stage, "sub"));
+      if (latest.trace_id) statusCell.append(node("div", "Trace: " + latest.trace_id, "sub"));
+      if (app.runs.length > 1) {
+        const history = node("details");
+        history.append(node("summary", app.runs.length + " runs"));
+        for (const attempt of app.runs) {
+          history.append(node("div", date(attempt.created_at) + " · " + (statuses[attempt.status]?.[0] || attempt.status) + " · " + attempt.stage, "sub"));
+          if (attempt.trace_id) history.append(node("div", attempt.trace_id, "sub"));
+        }
+        statusCell.append(history);
+      }
+    }
+    if (["failed", "interrupted", "cancelled"].includes(app.status)) {
+      const button = responseButton("Resume", "secondary resume-application", () => {
+        if (!window.confirm("Resume this application in a new browser? Check whether previous online actions or submission persisted, then navigate to the current saved page. Prior approvals will not be reused.")) return;
+        action(() => api("/api/resume-application", {application_id: app.id, confirmation: "RECONCILE"}));
+      });
+      button.disabled = busy || dirty || !state?.profile.ready; actionCell.append(button);
+    }
     if (["prepared","handoff_complete"].includes(app.status)) {
       const button = responseButton("Mark submitted", "secondary mark-submitted", () => {
         if (!window.confirm(state.submission_confirmation)) return;

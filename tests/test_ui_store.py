@@ -1,4 +1,4 @@
-"""Shared two-table persistence contract; optional isolated PostgreSQL integration."""
+"""Shared persistence contract; optional isolated PostgreSQL integration."""
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -49,6 +49,24 @@ class StoreContract:
         records = {row["id"]: row for row in store.applications()}
         self.assertEqual(records[interrupted]["status"], "interrupted")
         self.assertIsNone(records[interrupted]["applied_time"])
+        settings = {"max_pages": 7, "semantic_search": True, "auto_next": False, "online_paths": frozenset()}
+        first = store.create_application("https://jobs.example.com/recovery", "", "", "sha-two", settings)
+        trace_id = str(uuid4())
+        store.checkpoint(first, stage="Opening Chromium", trace_id=trace_id)
+        store.finish_application(first, "failed")
+        retry = store.resume_application(first, "sha-two", settings)
+        self.assertNotEqual(first, retry)
+        app = store.application(first)
+        self.assertEqual(app["runs"][1]["trace_id"], trace_id)
+        self.assertEqual(app["runs"][1]["stage"], "Opening Chromium")
+        self.assertEqual(app["runs"][1]["status"], "failed")
+        with self.assertRaises(ValueError):
+            store.resume_application(first, "sha-two", settings)
+        store.finish_application(first, "prepared", attempt_id=retry)
+        self.assertEqual(store.application(first)["runs"][0]["status"], "prepared")
+        store.mark_submitted(first)
+        with self.assertRaises(ValueError):
+            store.resume_application(first, "sha-two", settings)
 
 
 class SQLiteStoreTests(unittest.TestCase, StoreContract):
@@ -57,7 +75,7 @@ class SQLiteStoreTests(unittest.TestCase, StoreContract):
             path = Path(tmp) / "ui.sqlite3"
             self.exercise_store(UIStore(path))
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(len(UIStore(path).applications()), 2)
+            self.assertEqual(len(UIStore(path).applications()), 3)
 
     def test_only_explicit_local_postgres_urls(self):
         self.assertEqual(validate_database_url("postgresql://user:pass@127.0.0.1:55432/job_agent"),

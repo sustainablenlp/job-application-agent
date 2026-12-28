@@ -309,6 +309,7 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
             return False
     # User Profile Indexing: load confirmed answers and reuse/refresh the
     # digest-bound resume cache once per application, not once per page.
+    show("Preparing Seed User Profile; Chromium opens after any cache confirmation.")
     with span("user_profile_indexing"):
         with span("answer_load"):
             configured = load_answers(answers)
@@ -320,10 +321,12 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
             if resume.read_bytes() != pdf:
                 raise ManagedError("Resume changed during extraction.")
     upload_expectation = make_upload_expectation(contract, hashlib.sha256(pdf).hexdigest()) if contract is not None else None
+    show("Launching Chromium for manual sign-in...")
     with sync_playwright() as p:
-        browser = launch_chromium(p, headless=False)
+        browser = None
         try:
             with span("browser_open"):
+                browser = launch_chromium(p, headless=False)
                 context, page = open_application(browser, url)
             show("Sign in manually and navigate to the application. Do not fill or submit.")
             with span("sign_in_confirmation") as sign_in:
@@ -355,8 +358,11 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
                     return result
             return True
         except Error:
+            if browser is None:
+                raise ManagedError("Chromium could not launch in the application worker; check Playwright installation and executable configuration.") from None
             raise ManagedError("Browser preparation stopped; any authorized online changes may persist.") from None
         finally:
-            browser.close()
+            if browser is not None:
+                browser.close()
             if capture is not None:
                 capture.browser_closed = True

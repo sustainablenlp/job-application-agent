@@ -6,7 +6,7 @@ import secrets
 
 from job_application_agent.managed import ManagedError
 from job_application_agent.ui_profile import MAX_ANSWERS_BYTES, MAX_PDF_BYTES
-from job_application_agent.ui_runtime import LocalUI
+from job_application_agent.ui_runtime import LocalUI, DEFAULT_MAX_PAGES, DEFAULT_SEMANTIC_SEARCH
 
 ASSETS = Path(__file__).with_name("web")
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
@@ -113,6 +113,8 @@ class UIHandler(BaseHTTPRequestHandler):
                 content = (ASSETS / file).read_bytes()
                 if self.path == "/":
                     content = content.replace(b"__UI_TOKEN__", self.server.token.encode("ascii"))
+                    content = content.replace(b"__DEFAULT_MAX_PAGES__", str(DEFAULT_MAX_PAGES).encode("ascii"))
+                    content = content.replace(b"__DEFAULT_SEMANTIC__", b"checked" if DEFAULT_SEMANTIC_SEARCH else b"")
                 self._send(200, content, mime)
             elif self.path == "/api/state":
                 self._json(200, self.server.service.state())
@@ -137,6 +139,11 @@ class UIHandler(BaseHTTPRequestHandler):
                 result = service.save_answers(self._body(MAX_ANSWERS_BYTES, "application/json"))
             elif self.path == "/api/applications":
                 result = {"id": service.start(self._object())}
+            elif self.path == "/api/resume-application":
+                data = self._object()
+                if set(data) != {"application_id", "confirmation"} or data["confirmation"] != "RECONCILE":
+                    raise ValueError("Confirm that you will reconcile the current application before resuming.")
+                result = {"id": service.resume(data["application_id"])}
             elif self.path == "/api/respond":
                 data = self._object()
                 if set(data) != {"run_id", "prompt_id", "value"}:

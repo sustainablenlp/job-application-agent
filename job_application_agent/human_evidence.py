@@ -95,12 +95,18 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
             if any(suggestions.values()):
                 show("LLM-retrieved local evidence suggestions (not verified equivalent answers; check relevance and currency):")
                 show(repr(suggestions))
-                for candidate in suggestions["answers"]:
-                    choices[candidate["id"]] = candidate["value"]
-                for candidate in suggestions["resume"]:
-                    choices[candidate["id"]] = candidate["text"]
+                if suggestions.get("conflict"):
+                    show("Potential conflicting evidence; type your own verified answer.")
+                else:
+                    for candidate in suggestions["answers"]:
+                        choices[candidate["id"]] = candidate["value"]
+                    for candidate in suggestions["resume"]:
+                        choices[candidate["id"]] = candidate["text"]
+                    if draft := suggestions.get("suggestion"):
+                        choices[draft["id"]] = draft["value"]
+                        show("Proposed combined answer (verify cited evidence; USE draft to confirm): " + repr(draft["value"]))
         value = ask(ANSWER_ENTRY_WITH_SUGGESTIONS if choices else ANSWER_ENTRY).strip()
-        if choices and value.startswith("USE "):
+        if value.startswith("USE "):
             ref = value.removeprefix("USE ").strip()
             value = choices.get(ref, "")
             if not value:

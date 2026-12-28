@@ -18,7 +18,7 @@ make telemetry-check
 make ui
 ```
 
-Set `LANGSMITH_WORKSPACE_ID` to the workspace UUID from LangSmith Settings → General if the key is organization-scoped or workspace selection is ambiguous; `LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com` for the EU service. The US endpoint and project above are defaults. `make telemetry-check` creates and closes an empty trace to verify actual ingestion; no OpenAI key or browser is needed for that check. If the check fails, the sanitized error identifies the HTTP status or transport category where available (401: key/region, 403: workspace/write permission, connection/TLS: network). Never share API keys or raw SDK responses.
+Set `LANGSMITH_WORKSPACE_ID` to the workspace UUID from LangSmith Settings → General if the key is organization-scoped or workspace selection is ambiguous; `LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com` for the EU service. The US endpoint and project above are defaults. `make telemetry-check` creates and closes a synthetic root and child spans (including cancellation) to verify actual ingestion; no OpenAI key or browser is needed for that check. If the check fails, the sanitized error identifies the HTTP status or transport category where available (401: key/region, 403: workspace/write permission, connection/TLS: network). Never share API keys or raw SDK responses.
 
 Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromium.
 
@@ -28,7 +28,9 @@ Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromi
 
 User Profile Indexing builds the **Seed User Profile**: reusable resume evidence and confirmed common answers, cached under ignored `data/local-ui/` and reused across jobs. The resume extraction cache is keyed by PDF SHA-256; the confirmed common-answer bank is persisted separately. A changed PDF invalidates saved-answer review stamps; reviewed new answers are reusable only after explicit SAVE. The tracker distinguishes prepared and handoff attempts from user-reported submissions.
 
-SQLite works out of the box. [Optional local PostgreSQL setup, data model and dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence) describe the two-table store and refresh policy.
+The dashboard defaults to **7 maximum pages** and offers LLM semantic search by default, with consent still required per search. **Resume** on a stopped, interrupted or cancelled application reuses its ledger record and saved settings (legacy records use offline-only defaults), records a new trace alongside previous runs, and starts a fresh browser. Sign in, check for any changes/submission that may have persisted, and navigate to the current saved form before continuing. Previous DOM snapshots, unapproved answers and approvals are not replayed; offline-only changes may need to be re-entered. No automatic retry or submission is performed.
+
+SQLite works out of the box. [Optional local PostgreSQL setup, data model and dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence) describe the ledger and run-history store and refresh policy.
 
 ### CLI alternative
 
@@ -53,7 +55,7 @@ See the [canonical agent orchestration diagram](docs/architecture.md#agent-orche
 - Form discovery and mapping are fresh for every application page; they use the Seed User Profile, not a cached employer form. Unknown required and eligible optional questions are asked locally; blank skips. New answers are candidates for reuse only after execution and review, and only saved with explicit `SAVE`.
 - Each page has a fresh snapshot and managed plan, **APPROVE** before execution, and **REVIEWED** after verifying the actual form in Chromium.
 - The managed planner receives opaque field/action references, not raw resume/answer values. Only `inspect_mapping` is a native managed function.
-- Optional LLM semantic search runs in a separate no-tools session: preview the exact query and evidence text, authorize with `SEARCH`, then explicitly `USE <candidate ID>` or type an answer. Stored answer values stay local. No SentenceTransformer or embedding model is needed.
+- Optional LLM semantic search runs in a separate no-tools session: preview the exact query, eligible resume excerpts and saved Q&A **including answer values**, authorize with `SEARCH`, then review jointly retrieved evidence and any source-cited combined draft. Explicitly `USE draft`, `USE <candidate ID>` or type an answer. Declining sends nothing. No SentenceTransformer or embedding model is needed.
 - The browser is isolated before automated actions. The agent never clicks final Submit or automates sign-in, CAPTCHA, or server-backed navigation.
 
 ## Public tool interface
@@ -98,7 +100,7 @@ To try LLM semantic search without opening a browser:
 make run ARGS='applicant-evidence --resume data/resume.pdf --answers data/answers.json --semantic-search --query "Describe backend experience"'
 ```
 
-Previewed resume excerpts and question labels may contain private information. Skip `SEARCH` if you do not wish to share them with OpenAI.
+Previewed resume excerpts, question labels and saved answer text may contain private information. Skip `SEARCH` if you do not wish to share them with OpenAI.
 
 ## Development
 
