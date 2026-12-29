@@ -112,7 +112,7 @@ class SemanticEvidenceSearch:
             return empty
         self._show("Optional managed semantic search. The exact JSON below would be sent to OpenAI; "
                    "it contains eligible resume excerpts and saved question/answer values together. "
-                   "Review before authorizing; skip if you do not want to share them. Search output is only a suggestion.")
+                   "Review before authorizing, or answer directly without sending this input. Search output is only a suggestion.")
         self._show(message)
         if self._ask(SEMANTIC_SEARCH_CONFIRM).strip() != "SEARCH":
             return empty

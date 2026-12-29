@@ -86,12 +86,20 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
                     observe(member.id, "ineligible")
             continue
         options = _options(field, group)
-        show(("Required" if any(f.required for f in group) else "Optional") + " unresolved question: " + repr(question))
+        question_context = [
+            ("Required" if any(f.required for f in group) else "Optional") + " unresolved question: " + repr(question)
+        ]
         if options is not None:
-            show("Allowed answers: " + repr(options))
+            question_context.append("Allowed answers: " + repr(options))
+        for line in question_context:
+            show(line)
         choices = {}
         if evidence_tools is not None and len(question) <= 500:
             suggestions = evidence_tools.call("search_semantic_evidence", {"query": question})
+            # The consent prompt consumes the dashboard's context. Restore the
+            # question and allowed values for the subsequent local answer prompt.
+            for line in question_context:
+                show(line)
             if any(suggestions.values()):
                 show("LLM-retrieved local evidence suggestions (not verified equivalent answers; check relevance and currency):")
                 show(repr(suggestions))

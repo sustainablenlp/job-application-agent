@@ -405,6 +405,10 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         page.get_by_role("button", name="Start application").click()
                         for label in ("Prepare & open Chromium", "Reuse cache", "Continue", "Answer questions"):
                             page.get_by_role("button", name=label, exact=True).click(timeout=15000)
+                        expect(page.get_by_role("button", name="Authorize semantic search", exact=True)).to_be_visible()
+                        page.get_by_role("button", name="Answer directly", exact=True).click(timeout=15000)
+                        expect(page.get_by_role("textbox", name="Your answer")).to_be_visible()
+                        expect(page.locator("#prompt-context")).to_contain_text("Languages")
                         page.get_by_role("textbox", name="Your answer").fill("English")
                         page.get_by_role("button", name="Send answer", exact=True).click()
                         expect(page.locator("#prompt-context")).to_contain_text("English")

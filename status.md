@@ -139,3 +139,5 @@ Added safe tracker resume/reconciliation with persisted settings, stage and link
 Fixed the managed no-environment session protocol: initial input is required in POST /agents/sessions; stream the same POST, capture the session ID, and do not send a duplicate input event. Added sanitized HTTP operation/parameter/code/request-ID diagnostics and synthetic make agents-check.
 
 Fixed browser CI regression: match the renamed Prepare & open Chromium button in the real UI fixture test and assert the new workflow defaults (7 pages and semantic search enabled).
+
+Added an explicit Answer directly choice at each semantic-search consent prompt. Declining the search keeps input local, restores question/allowed-answer context for the manual answer prompt, and preserves existing validation, approval and optional save behavior.

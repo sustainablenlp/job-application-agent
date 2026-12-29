@@ -58,7 +58,7 @@ See the [canonical agent orchestration diagram](docs/architecture.md#agent-orche
 - Form discovery and mapping are fresh for every application page; they use the Seed User Profile, not a cached employer form. Unknown required and eligible optional questions are asked locally; blank skips. New answers are candidates for reuse only after execution and review, and only saved with explicit `SAVE`.
 - Each page has a fresh snapshot and managed plan, **APPROVE** before execution, and **REVIEWED** after verifying the actual form in Chromium.
 - The managed planner receives opaque field/action references, not raw resume/answer values. Only `inspect_mapping` is a native managed function.
-- Optional LLM semantic search runs in a separate no-tools session: preview the exact query, eligible resume excerpts and saved Q&A **including answer values**, authorize with `SEARCH`, then review jointly retrieved evidence and any source-cited combined draft. Explicitly `USE draft`, `USE <candidate ID>` or type an answer. Declining sends nothing. No SentenceTransformer or embedding model is needed.
+- Optional LLM semantic search runs in a separate no-tools session: preview the exact query, eligible resume excerpts and saved Q&A **including answer values**, authorize with `SEARCH`, then review jointly retrieved evidence and any source-cited combined draft. Explicitly `USE draft`, `USE <candidate ID>` or type an answer. Choose **Answer directly** in the dashboard (or type `ANSWER` or press Enter at the CLI consent prompt) to decline the search and enter a local answer instead. Declining sends nothing to semantic search; blank at the subsequent answer prompt skips the question. No SentenceTransformer or embedding model is needed.
 - The browser is isolated before automated actions. The agent never clicks final Submit or automates sign-in, CAPTCHA, or server-backed navigation.
 
 ## Public tool interface
@@ -103,7 +103,7 @@ To try LLM semantic search without opening a browser:
 make run ARGS='applicant-evidence --resume data/resume.pdf --answers data/answers.json --semantic-search --query "Describe backend experience"'
 ```
 
-Previewed resume excerpts, question labels and saved answer text may contain private information. Skip `SEARCH` if you do not wish to share them with OpenAI.
+Previewed resume excerpts, question labels and saved answer text may contain private information. Choose `ANSWER` or press Enter instead of `SEARCH` if you do not wish to share them with OpenAI.
 
 ## Development
 

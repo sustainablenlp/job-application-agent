@@ -100,10 +100,13 @@ class SemanticEvidenceTests(unittest.TestCase):
                                          model="m", ask=ask, show=self.show)
         self.assertEqual(search.search(self.query), {"resume": [], "answers": []})
         ask.assert_called_once()
+        ask.return_value = "ANSWER"
+        self.assertEqual(search.search(self.query), {"resume": [], "answers": []})
+        self.assertEqual(ask.call_count, 2)
         empty = SemanticEvidenceSearch({}, {"Unknown": None}, client=self.client,
                                        model="m", ask=ask, show=self.show)
         self.assertEqual(empty.search(self.query), {"resume": [], "answers": []})
-        ask.assert_called_once()
+        self.assertEqual(ask.call_count, 2)
         turn.assert_not_called()
         self.client.assert_not_called()
 

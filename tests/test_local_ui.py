@@ -6,12 +6,16 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+from types import SimpleNamespace as NS
 import unittest
 
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, DecodedStreamObject, NameObject
 from job_application_agent import prompts
+from job_application_agent.evidence_tools import EvidenceTools
+from job_application_agent.human_evidence import resolve_required
 from job_application_agent.local_ui import UIHTTPServer
+from job_application_agent.semantic_evidence import SemanticEvidenceSearch
 from job_application_agent.ui_runtime import LocalUI
 
 
@@ -41,8 +45,15 @@ def synthetic_runner(client, url, model, resume, answers, cache, *, ask, show, c
         return False
     if ask(prompts.RESOLVE_QUESTIONS_PROMPT) != "RESOLVE":
         return False
-    show("Required unresolved question: 'Languages'")
-    reply = ask(prompts.ANSWER_ENTRY)
+    candidates = {"section_skills": ["Python"]}
+    evidence = None
+    if options.get("semantic_search"):
+        search = SemanticEvidenceSearch(candidates, {}, client=client, model=model, ask=ask, show=show)
+        evidence = EvidenceTools(candidates, {}, semantic_search=search)
+    schema = NS(fields=[NS(id="f001", kind="text", label="Languages", required=True,
+                           disabled=False, locator=NS(matches=1))])
+    resolved = resolve_required(schema, {}, ask=ask, show=show, evidence_tools=evidence)
+    reply = resolved["f001"].value if "f001" in resolved else ""
     show(json.dumps({"actions": [{"field": "f001", "value": reply}]}))
     if ask(prompts.OFFLINE_APPROVAL_PROMPT) != "APPROVE":
         return False
@@ -172,7 +183,12 @@ class UIHTTPTests(unittest.TestCase):
         self.answer("y")
         self.answer("CONTINUE")
         self.answer("RESOLVE")
-        self.answer("English")
+        consent = self.answer("ANSWER")
+        self.assertEqual(consent["choices"], ["SEARCH", "ANSWER"])
+        self.assertIn("Languages", " ".join(consent["context"]))
+        prompt = self.answer("English")
+        self.assertEqual(prompt["text"], prompts.ANSWER_ENTRY)
+        self.assertIn("Languages", " ".join(prompt["context"]))
         approval = self.answer("APPROVE")
         self.assertIn("English", " ".join(approval["context"]))
         self.answer("REVIEWED")

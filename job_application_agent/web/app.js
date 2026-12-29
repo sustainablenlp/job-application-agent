@@ -12,7 +12,7 @@ const decisionLabels = {
   APPROVE: "Approve offline actions", REVIEWED: "Reviewed in Chromium",
   NEXT: "Next page", FINISH: "Finish preparation", CANCEL: "Cancel",
   "CLICK NEXT": "Approve Next click", TRANSMIT: "Authorize manual online",
-  SEARCH: "Authorize semantic search", SAVE: "Save this answer", y: "Reuse cache", n: "Refresh extraction",
+  SEARCH: "Authorize semantic search", ANSWER: "Answer directly", SAVE: "Save this answer", y: "Reuse cache", n: "Refresh extraction",
   "": "Skip"
 };
 let state = null, dirty = false, bankSignature = null, historySignature = null;

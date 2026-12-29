@@ -67,7 +67,7 @@ SEMANTIC_EVIDENCE_INSTRUCTIONS = (
     "insufficient or sensitive facts cannot be directly established, return null suggestion. "
     "No tools or actions. The operator must explicitly review and confirm or type their own answer."
 )
-SEMANTIC_SEARCH_CONFIRM = "Type SEARCH to send exactly this search input to OpenAI, or Enter to skip: "
+SEMANTIC_SEARCH_CONFIRM = "Type SEARCH to send exactly this search input to OpenAI, or ANSWER (or Enter) to continue without searching: "
 ANSWER_ENTRY = "Enter answer (blank to skip): "
 ANSWER_ENTRY_WITH_SUGGESTIONS = "Enter answer, USE <candidate ID> to confirm a shown value, or blank to skip: "
 

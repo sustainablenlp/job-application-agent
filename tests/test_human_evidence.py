@@ -24,6 +24,25 @@ class HumanEvidenceTests(unittest.TestCase):
         self.assertEqual(resolve_required(schema, {}, ask=lambda _: "Other",
                                           show=lambda _: None), {})
 
+    def test_direct_answer_restores_question_and_allowed_values_after_consent(self):
+        schema = NS(fields=[field("f1", "Country", "select",
+                                  options=[NS(label="USA", disabled=False)])])
+        context = []
+
+        def decline_search(*args):
+            context.clear()  # Model the dashboard consuming context at consent.
+            return {"resume": [], "answers": []}
+
+        def answer(prompt):
+            self.assertIn("Required unresolved question: 'Country'", context)
+            self.assertIn("Allowed answers: ['USA']", context)
+            return "USA"
+
+        tools = Mock()
+        tools.call.side_effect = decline_search
+        resolved = resolve_required(schema, {}, ask=answer, show=context.append, evidence_tools=tools)
+        self.assertEqual((resolved["f1"].action, resolved["f1"].value), ("select", "USA"))
+
     def test_unsupported_and_duplicate(self):
         schema = NS(fields=[field("f1", "Name"), field("f2", "Name"),
                            field("f3", "Resume", "file")])
