@@ -12,7 +12,7 @@ from job_application_agent.tools import (
     load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers,
     launch_chromium, open_application, validate_application_url as validate_url,
     validate_post_paths, load_upload_receipt_contract, upload_expectation as make_upload_expectation,
-    merge_reviewed_answers, remember_answers, execute_approved_plan, click_next_offline,
+    publish_reviewed_snapshot, execute_approved_plan, click_next_offline,
     ask_questions, evidence_session, needs_human_input,
 )
 from job_application_agent.telemetry import span
@@ -125,7 +125,7 @@ def validate_page_limit(max_pages):
 
 
 def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, semantic_search, ask, show,
-                  capture=None, cancelled=None):
+                  capture=None, cancelled=None, evidence_answers=None):
     """One schema, one fresh plan, one approval and one review."""
     confirmed, confirmed_fields = {}, {}
     feedback = capture.pages[-1] if capture is not None else None
@@ -144,7 +144,8 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
                 return None
             evidence_tools = None
             if semantic_search:
-                evidence_tools = evidence_session(candidates, configured, client=client, model=model, ask=ask, show=show)
+                evidence_tools = evidence_session(candidates, configured if evidence_answers is None else evidence_answers,
+                                                  client=client, model=model, ask=ask, show=show)
             permitted = ask_questions(schema, permitted, ask=ask, show=show,
                                       confirmed=confirmed, confirmed_fields=confirmed_fields,
                                       evidence_tools=evidence_tools, include_optional=True,
@@ -209,17 +210,18 @@ def _next_page_decision(ask, show, *, auto_next=False):
 
 def prepare_pages(client, context, page, host, url, model, candidates, configured, pdf, *,
                   max_pages, online_paths, semantic_search, ask, show, upload_expectation=None, capture=None,
-                  auto_next=False, cancelled=None, reviewed_answers=None):
-    """Prepare reviewed page snapshots in one isolated, temporary browser context.
+                  auto_next=False, cancelled=None, on_reviewed=None):
+    """Prepare and publish reviewed page snapshots in an isolated browser.
 
-    Returns page-local confirmed answers only on successful preparation; None
-    on cancellation. Field IDs, approved actions and new answers never carry
-    over automatically between snapshots.
+    Field IDs and approvals never carry across pages. The original profile
+    remains the deterministic mapping baseline; reviewed additions become
+    available to later, separately authorized semantic searches.
     """
     from job_application_agent.tools import manual_transition
     validate_navigation_options(max_pages, auto_next, online_paths)
     seen = set()
-    reviewed = reviewed_answers if reviewed_answers is not None else []
+    reviewed = []
+    latest_evidence = configured
     for number in range(1, max_pages + 1):
         with span("page") as page_trace:
             feedback = capture.start_page() if capture is not None else None
@@ -241,11 +243,14 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                 feedback.discovered(schema, "complete")
             show(f"Preparing application page {number} (limit {max_pages}, ATS profile: {schema.ats}).")
             confirmed = _prepare_page(client, page, schema, model, candidates, configured, pdf,
-                                      semantic_search=semantic_search, ask=ask, show=show, capture=capture, cancelled=cancelled)
+                                      semantic_search=semantic_search, ask=ask, show=show, capture=capture,
+                                      cancelled=cancelled, evidence_answers=latest_evidence)
             if confirmed is None:
                 page_trace.finish("cancelled")
                 return None
             reviewed.append(confirmed)
+            if on_reviewed is not None and confirmed:
+                latest_evidence = on_reviewed(reviewed)
             if number == max_pages:
                 if max_pages > 1:
                     show("Page limit reached; automated preparation is finished.")
@@ -280,18 +285,20 @@ def validate_navigation_options(max_pages, auto_next, online_paths):
 
 def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(),
                     semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
-                    auto_next=False, ask=input, show=print, cancelled=None):
+                    auto_next=False, ask=input, show=print, cancelled=None, profile_updated=None):
     if not capture_feedback:
         return _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                                 semantic_search=semantic_search, max_pages=max_pages,
-                                upload_receipt=upload_receipt, auto_next=auto_next, ask=ask, show=show, cancelled=cancelled)
+                                upload_receipt=upload_receipt, auto_next=auto_next, ask=ask, show=show,
+                                cancelled=cancelled, profile_updated=profile_updated)
     from job_application_agent.feedback_capture import FeedbackCapture, review_and_save
     capture = FeedbackCapture()
     outcome = "failed"
     try:
         result = _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                                   semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
-                                  ask=ask, show=show, capture=capture, auto_next=auto_next, cancelled=cancelled)
+                                  ask=ask, show=show, capture=capture, auto_next=auto_next, cancelled=cancelled,
+                                  profile_updated=profile_updated)
         outcome = "completed" if result else "cancelled"
         return result
     except (KeyboardInterrupt, EOFError):
@@ -305,7 +312,8 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
 
 
 def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths, semantic_search,
-                     max_pages, upload_receipt, ask, show, capture=None, auto_next=False, cancelled=None):
+                     max_pages, upload_receipt, ask, show, capture=None, auto_next=False, cancelled=None,
+                     profile_updated=None):
     from playwright.sync_api import sync_playwright, Error
     from job_application_agent.tools import manual_online
     online_paths = validate_post_paths(online_paths)
@@ -344,37 +352,41 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
                 if not _manual_decision(prompts.PREPARE_CONTINUE_PROMPT, "CONTINUE", ask, show):
                     sign_in.finish("cancelled")
                     return False
-            reviewed_pages = []
-            reviewed = None
-            try:
-                reviewed = prepare_pages(client, context, page, host, url, model, candidates, configured, pdf,
-                                         max_pages=max_pages, online_paths=online_paths,
-                                         semantic_search=semantic_search, ask=ask, show=show,
-                                         upload_expectation=upload_expectation, capture=capture, auto_next=auto_next,
-                                         cancelled=cancelled, reviewed_answers=reviewed_pages)
-            finally:
-                # Keep prior, verified/reviewed pages even if a later page stops.
-                # Unapproved, unexecuted and contradictory answers never reach memory.
-                if reviewed is not None and capture is not None:
+            latest_bank = dict(configured)
+
+            def publish_page_answers(pages):
+                nonlocal latest_bank
+                if capture is not None:
                     capture.phase("answer_memory")
-                if reviewed_pages or reviewed is not None:
-                    with span("answer_memory"):
-                        confirmed = merge_reviewed_answers(reviewed_pages)
-                        if confirmed:
-                            if answers.resolve() in {resume.resolve(), cache.resolve()} or resume.read_bytes() != pdf:
-                                raise ManagedError("Profile changed during preparation; reviewed answers were not cached.")
-                            # Never prompt or access a cancelled UI bridge during cleanup.
-                            messages = []
-                            saved = remember_answers(answers, configured, confirmed, automatic=True, show=messages.append)
-                            if reviewed is not None and not (cancelled and cancelled()):
-                                for message in messages:
-                                    show(message)
-                                if saved:
-                                    show("Reusable reviewed answers added to the Seed User Profile.")
-                                else:
-                                    show("No new reusable answers cached (already saved or conflicting).")
-                        elif any(reviewed_pages) and reviewed is not None and not (cancelled and cancelled()):
-                            show("No eligible reusable reviewed answers to cache (nonportable or conflicting).")
+                with span("answer_memory"):
+                    if answers.resolve() in {resume.resolve(), cache.resolve()} or resume.read_bytes() != pdf:
+                        raise ManagedError("Profile changed during preparation; reviewed answers were not cached.")
+                    messages = []
+                    previous = latest_bank
+                    try:
+                        latest_bank = publish_reviewed_snapshot(answers, configured, previous, pages, show=messages.append)
+                        if latest_bank != previous and profile_updated is not None:
+                            profile_updated(dict(latest_bank))
+                    except (ValueError, OSError):
+                        raise ManagedError("Reviewed answer snapshot could not be updated; check the local profile.") from None
+                    if not (cancelled and cancelled()):
+                        for message in messages:
+                            show(message)
+                        if latest_bank != previous:
+                            withdrawn = any(previous.get(q) != configured.get(q)
+                                            and latest_bank.get(q) != previous.get(q) for q in previous)
+                            show("Seed User Profile updated with the latest reviewed question and answer pairs.")
+                            if withdrawn:
+                                show("A conflicting newly learned answer was withdrawn; existing saved answers were preserved.")
+                        else:
+                            show("No new reusable answers cached (already saved, conflicting or nonportable).")
+                return latest_bank
+
+            reviewed = prepare_pages(client, context, page, host, url, model, candidates, configured, pdf,
+                                     max_pages=max_pages, online_paths=online_paths,
+                                     semantic_search=semantic_search, ask=ask, show=show,
+                                     upload_expectation=upload_expectation, capture=capture, auto_next=auto_next,
+                                     cancelled=cancelled, on_reviewed=publish_page_answers)
             if reviewed is None:
                 return False
             if online_paths:

@@ -54,8 +54,7 @@ def merge_reviewed_answers(pages):
             and len({value for _, value in matches}) == 1}
 
 
-def remember_answers(path, baseline, confirmed, *, ask=input, show=print, automatic=False):
-    """Persist portable, reviewed answers; automatic mode never overwrites a conflicting value."""
+def _updated_answers(baseline, confirmed, *, ask=input, show=print, automatic=False):
     updated = dict(baseline)
     for question, value in merge_reviewed_answers([confirmed]).items():
         group = _group(question)
@@ -76,10 +75,14 @@ def remember_answers(path, baseline, confirmed, *, ask=input, show=print, automa
         for key in matches:
             del updated[key]
         updated[question] = value
-    if updated == baseline:
-        return False
-    if path.is_symlink() or load_answers(path) != baseline:
+    return updated
+
+
+def _replace_answers(path, expected, updated):
+    if path.is_symlink() or load_answers(path) != expected:
         raise ValueError("Answer bank changed; no answers saved.")
+    if updated == expected:
+        return False
     fd, temp = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "w") as handle:
@@ -87,10 +90,31 @@ def remember_answers(path, baseline, confirmed, *, ask=input, show=print, automa
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        if path.is_symlink() or load_answers(path) != baseline:
+        if path.is_symlink() or load_answers(path) != expected:
             raise ValueError("Answer bank changed; no answers saved.")
         os.replace(temp, path)
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
     return True
+
+
+def remember_answers(path, baseline, confirmed, *, ask=input, show=print, automatic=False):
+    """Persist portable, reviewed answers; automatic mode never overwrites a conflicting value."""
+    updated = _updated_answers(baseline, confirmed, ask=ask, show=show, automatic=automatic)
+    if updated == baseline:
+        return False
+    return _replace_answers(path, baseline, updated)
+
+
+def publish_reviewed_snapshot(path, baseline, previous, pages, *, show=print):
+    """Reconcile the cumulative reviewed pages against the original answer bank.
+
+    A later contradictory page withdraws only what this run learned, restoring
+    any pre-existing entry. The previous published snapshot protects concurrent
+    bank edits; never blindly replace data.
+    """
+    learned = merge_reviewed_answers(pages)
+    updated = _updated_answers(baseline, learned, automatic=True, show=show)
+    _replace_answers(path, previous, updated)
+    return updated

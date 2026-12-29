@@ -120,6 +120,11 @@ def remember_answers(path, baseline, confirmed, *, ask=input, show=print, automa
     return run(path, baseline, confirmed, ask=ask, show=show, automatic=automatic)
 
 
+def publish_reviewed_snapshot(path, baseline, previous, pages, *, show=print):
+    from job_application_agent.answer_memory import publish_reviewed_snapshot as run
+    return run(path, baseline, previous, pages, show=show)
+
+
 def inspect_form(url, *, headed=False, settle_ms=1500, human_login=False, ask=input, show=print):
     from job_application_agent.discovery import inspect_local
     return inspect_local(url, headed=headed, settle_ms=settle_ms, human_login=human_login, ask=ask, show=show)
@@ -252,7 +257,7 @@ def upload_receipt_verifier(expectation):
 
 def prepare_application(client, url, model, resume, answers, cache, *, online_paths=(),
                         semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
-                        auto_next=False, ask=input, show=print, cancelled=None, trace_started=None):
+                        auto_next=False, ask=input, show=print, cancelled=None, trace_started=None, profile_updated=None):
     from job_application_agent.approved_executor import prepare_offline
     from job_application_agent.telemetry import required_trace
     with required_trace("application") as trace:
@@ -263,7 +268,7 @@ def prepare_application(client, url, model, resume, answers, cache, *, online_pa
             result = prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                                      semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
                                      capture_feedback=capture_feedback, auto_next=auto_next, ask=ask, show=show,
-                                     cancelled=cancelled)
+                                     cancelled=cancelled, profile_updated=profile_updated)
         except BaseException:
             if cancelled is not None and cancelled():
                 trace.finish("cancelled")
@@ -289,6 +294,7 @@ TOOL_CATALOG = tuple(ToolSpec(*row) for row in (
     ("ask_questions", "human+local", "Collect input for unresolved controls, never infer."),
     ("merge_reviewed_answers", "local", "Exclude contradictory/nonportable confirmations."),
     ("remember_answers", "human+local", "Persist reviewed reusable answers with conflict checks."),
+    ("publish_reviewed_snapshot", "local", "Reconcile and atomically publish the latest reviewed answer bank."),
     ("inspect_form", "local", "Read-only authorized form inspection."),
     ("launch_chromium", "local", "Launch Playwright Chromium."),
     ("open_application", "human+local", "Open fresh context for human sign-in."),

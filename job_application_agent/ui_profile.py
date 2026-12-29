@@ -24,8 +24,8 @@ class UIProfile:
         self.resume = directory / "resume.pdf"
         self.answers = directory / "answers.json"
         self.cache = directory / "resume-cache.json"
-        if self.answers.exists():
-            self.store.sync_answers(load_common_answers(self.answers), self.digest())
+        self._answers_updated_at = None
+        self.refresh_metadata()
 
     def digest(self):
         if not self.resume.exists():
@@ -41,7 +41,7 @@ class UIProfile:
         return {
             "resume": {"present": bool(digest), "sha256": digest, "updated_at": _mtime(self.resume),
                        "cache_updated_at": _mtime(self.cache), "status": freshness},
-            "answers": rows, "answers_present": self.answers.exists(),
+            "answers": rows, "answers_present": self.answers.exists(), "answers_updated_at": self._answers_updated_at,
             "needs_review": sum(row["needs_review"] for row in rows),
             "ready": bool(digest and freshness == "unchanged" and self.answers.exists()
                           and not any(row["needs_review"] for row in rows)),
@@ -96,13 +96,18 @@ class UIProfile:
             path.chmod(0o600)
             os.replace(path, self.answers)
         self.store.sync_answers(answers, self.digest(), confirm_all=True)
+        self._answers_updated_at = _mtime(self.answers)
         return self.status()
 
     def refresh_metadata(self):
         if self.answers.exists():
             self.store.sync_answers(load_common_answers(self.answers), self.digest())
+            self._answers_updated_at = _mtime(self.answers)
 
-    def sync_reviewed_answers(self, run_digest):
-        if self.answers.exists():
-            self.store.sync_answers(load_common_answers(self.answers), self.digest(),
-                                    confirm_changes=self.digest() == run_digest)
+    def sync_reviewed_answers(self, run_digest, snapshot):
+        current = load_common_answers(self.answers)
+        digest = self.digest()
+        if current != snapshot or digest != run_digest:
+            raise ValueError("Profile changed while publishing an approved snapshot.")
+        self.store.sync_answers(current, digest, confirm_changes=True)
+        self._answers_updated_at = _mtime(self.answers)

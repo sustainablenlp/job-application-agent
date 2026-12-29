@@ -96,11 +96,17 @@ function renderProfile(profile) {
   const signature = JSON.stringify(profile.answers);
   if (!dirty && signature !== bankSignature) {
     el("answers").replaceChildren();
-    profile.answers.forEach(row => addAnswerRow(row.question, row.answer, row));
+    const latestFirst = [...profile.answers].sort((a, b) =>
+      (b.updated_at || "").localeCompare(a.updated_at || "") || a.question.localeCompare(b.question));
+    latestFirst.forEach(row => addAnswerRow(row.question, row.answer, row));
     el("answer-empty").hidden = profile.answers.length > 0;
     bankSignature = signature;
   }
-  if (!dirty) el("answer-count").textContent = profile.answers.length + " saved question" + (profile.answers.length === 1 ? "" : "s");
+  if (!dirty) {
+    const count = profile.answers.length + " saved question" + (profile.answers.length === 1 ? "" : "s");
+    el("answer-count").textContent = count + (state.busy ? " · Live snapshot" : "")
+      + (profile.answers_updated_at ? " · Updated " + date(profile.answers_updated_at) : "");
+  }
 }
 function collectAnswers() {
   const result = Object.create(null);

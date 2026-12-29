@@ -79,7 +79,7 @@ return parse_discovered_plan(output, schema, permitted=permitted)
 | | `confirm` | Fixed confirmation/cancellation token. |
 | | `ask_questions` | Local text/choice/checkbox/radio answer entry; blank skips. |
 | | `merge_reviewed_answers` | Exclude conflicts and obvious nonportable/sensitive answers. |
-| | `remember_answers` | Approved reusable answers, conflict checks and atomic local update. |
+| | `publish_reviewed_snapshot` | Reconcile cumulative reviewed answers, atomically update the local bank, and publish the latest snapshot. |
 | Browser | `inspect_form` | Read-only authorized form inspection. |
 | | `launch_chromium` | Playwright Chromium launch. |
 | | `open_application` | New context for human sign-in; block service workers/downloads. |
@@ -131,7 +131,7 @@ flowchart TD
     K --> Q
     Q --> R{"Human REVIEWED?"}
     R -->|No| Stop
-    R -->|Yes| N["Next page, or finish and cache reviewed answers"]
+    R -->|Yes| N["Publish reviewed answer snapshot; next page or finish"]
 ```
 
 All automated browser mutations occur in isolated Chromium. The action vocabulary is intentionally narrow:
@@ -196,7 +196,7 @@ Every node and edge in the compact diagram has exactly one primary classificatio
 | H | Fill / select / check / attach PDF | Tool call | Dispatch each approved `fill`, `select`, `check`, `aria_select`, or `upload` action via the constrained Playwright implementation; `skip` makes no mutation. |
 | I | Verify execution | Stopping criteria | Internal deterministic verification in `execute_offline`: compare observed values, selected options, checked states and selected PDF filename/length against approved state. Any mismatch, changed snapshot or invalid control stops; no server upload is verified. |
 | J | Human approval 2 | Stopping criteria | Review actual form in Chromium; `confirm` requires REVIEWED before accepting page-local confirmed answers or offering navigation. CANCEL/decline stops. |
-| K | Next page or final manual handoff | LLM/agent decision | **Local orchestrator routing**, not LLM reasoning: apply page limit and human NEXT/FINISH/CANCEL. If next page, use `manual_transition` or separately approved `click_next_offline`, rediscover at C, and repeat D–J. When the loop ends, cache eligible reviewed answers with `remember_answers`, then close offline or call `manual_online` only with configured paths and explicit TRANSMIT. |
+| K | Next page or final manual handoff | LLM/agent decision | **Local orchestrator routing**, not LLM reasoning: apply page limit and human NEXT/FINISH/CANCEL. If next page, use `manual_transition` or separately approved `click_next_offline`, rediscover at C, and repeat D–J. After each verified REVIEWED page, publish eligible portable answers with `publish_reviewed_snapshot` before navigation. Later consented searches use the latest snapshot; newly learned values are not automatically mapped during the same run. At loop end, close offline or call `manual_online` only with configured paths and explicit TRANSMIT. |
 
 #### Edge accounting (all 10 directed edges)
 
@@ -219,7 +219,7 @@ The two human approvals are **stopping criteria**, never model decisions or auto
 | --- | --- | --- |
 | NEXT within page limit | LLM/agent decision | Local routing follows the operator's NEXT choice; not an autonomous LLM decision. |
 | Manual transition / CLICK NEXT | Tool call | Execute human-controlled navigation or separately approved offline Next tool; successful transition returns to C with a fresh snapshot. |
-| FINISH or page limit reached | Stopping criteria | End the page-preparation loop; cache eligible reviewed answers. |
+| FINISH or page limit reached | Stopping criteria | End the page-preparation loop; previously reviewed eligible answers are already cached. |
 | Executed + REVIEWED | Stopping criteria | Approved reusable answers are eligible for automatic local persistence; conflicting and nonportable answers are excluded. |
 | TRANSMIT / no configured paths / decline | Stopping criteria | Online handoff requires configured exact POST allowlist and explicit TRANSMIT. No configured paths finishes offline; declining an offered handoff cancels. |
 | Authorized manual online handoff | Tool call | `manual_online` permits only restricted, human-controlled online actions. The agent never automates final submission. |
@@ -246,10 +246,10 @@ flowchart TD
     I -->|Cancel| X["Stop attempt"]
     J --> K{"Approval 2: review actual form / REVIEWED?"}
     K -->|Cancel| X
-    K -->|Yes| L{"Another page?"}
+    K -->|Yes| M["Publish latest reviewed answer snapshot"]
+    M --> L{"Another page?"}
     L -->|NEXT| D
-    L -->|FINISH or limit| M["Cache reusable reviewed answers"]
-    M --> N{"Online handoff configured and TRANSMIT authorized?"}
+    L -->|FINISH or limit| N{"Online handoff configured and TRANSMIT authorized?"}
     N -->|Yes| O["Human-only network handoff / manual submission"]
     N -->|No| P["Finish offline or cancel handoff"]
     O --> Q["Record outcome; user may explicitly report submission"]
@@ -277,11 +277,11 @@ flowchart TD
     J --> K["Verify applied controls locally"]
     K --> R{"Approval 2: REVIEWED?"}
     R -->|Cancel| X
-    R -->|Yes| L{"Next page?"}
+    R -->|Yes| N["publish_reviewed_snapshot: cache reviewed"]
+    N --> L{"Next page?"}
     L -->|NEXT| M["Manual transition or CLICK NEXT via click_next_offline"]
     M --> D
-    L -->|"FINISH or page limit"| N["remember_answers: cache reviewed"]
-    N --> T{"Configured online paths?"}
+    L -->|"FINISH or page limit"| T{"Configured online paths?"}
     T -->|No| O["Finish offline; close Chromium"]
     T -->|Yes| U{"TRANSMIT?"}
     U -->|Cancel| X
@@ -304,7 +304,7 @@ flowchart TD
 | 8 | Call `execute_approved_plan`: execute and verify permitted Playwright form actions (including local PDF attachment) offline. Human reviews the actual form; no server-side success claim. | REVIEWED or CANCEL |
 | 9 | Stop at the page limit or navigate. Default is human navigation. With auto-next, require one more explicit confirmation. | NEXT / FINISH / CANCEL; CLICK NEXT or CANCEL when enabled |
 | 10 | Rediscover and repeat steps 4–9. No stale actions, field IDs or newly typed answers carry automatically across pages. | Fresh approval/review |
-| 11 | Cache reusable, executed and reviewed answers after the page loop ends, including previously reviewed pages of a stopped attempt. | REVIEWED authorizes reuse |
+| 11 | Publish reusable, executed and reviewed answers immediately after each REVIEWED page, before continuation; retain them if a later page stops, and reconcile later conflicts against the original bank. | REVIEWED authorizes reuse |
 | 12 | Finish offline (temporary browser closes) or, only when POST paths were explicitly configured and separately authorized, perform restricted manual online handoff. | TRANSMIT or CANCEL; human controls any online actions |
 | 13 (dashboard) | Write attempt outcome in the ledger; retain profile/cache and any approved reusable answers for the next URL. | Mark submitted only after actual submission; start next job |
 
@@ -333,7 +333,7 @@ flowchart TD
 | --- | --- |
 | Resume evidence | Private extracted candidates in `resume-cache.json`, keyed by PDF SHA-256 and cache schema version. Re-extract only when changed, invalid or reuse is declined. |
 | Common questions and answers | Private canonical `answers.json`, mirrored to the dashboard's `common_answers` table (SQLite or PostgreSQL), with answer confirmation timestamp and resume digest. |
-| Load / reuse | Once before page preparation in `prepare_application`; each page reads the in-memory evidence from that run. At run end, reviewed portable answers update the canonical bank for subsequent attempts. The `user_profile_indexing` LangSmith span groups `answer_load` and `resume_read` without recording the profile contents. |
+| Load / reuse | Once before page preparation in `prepare_application`; each page maps against the initial in-memory evidence. After each verified REVIEWED page, eligible portable answers update the canonical bank and dashboard snapshot; later consented searches include the latest bank. Conflicting newly learned entries are withdrawn. The `user_profile_indexing` LangSmith span groups `answer_load` and `resume_read` without recording the profile contents. |
 | Freshness gate | A changed resume requires review of cached nonempty answers in the UI; saved edits or explicitly reviewed new answers refresh the question bank. No fixed TTL. |
 | Per-job discovery | Employer-specific DOM, form controls and mappings are **not** cached across jobs/pages. Discovery and local mapping run fresh; only eligible, executed and reviewed answers can join the profile automatically. |
 
@@ -398,7 +398,7 @@ LLMs should handle language ambiguity and evidence selection, not replace invari
 | `search_resume` | **Keep deterministic** | Exact keyword search remains a useful local-only fallback and supports provenance, especially when managed search is declined. |
 | `draft_form_plan` / hosted public inspection | **Already LLM-backed** | Use managed reasoning and reviewed prompts rather than another model or local reasoning loop. |
 | `inspect_form` / `snapshot_form` / ATS adapters | **Keep deterministic** | DOM structure, unique locators, native options, disabled state and snapshot identity are observable facts. LLM interpretation may assist question-to-evidence mapping, never invent selectors or controls. |
-| `resume_status`, `load_common_answers`, `merge_reviewed_answers`, `remember_answers` | **Keep deterministic + human** | Hashes, parsing, conflict detection, consent, atomic persistence and nonportable-answer safeguards need exact behavior. |
+| `resume_status`, `load_common_answers`, `merge_reviewed_answers`, `publish_reviewed_snapshot`, `remember_answers` | **Keep deterministic + human** | Hashes, parsing, conflict detection, consent, atomic persistence and nonportable-answer safeguards need exact behavior. |
 | `needs_human_input`, `confirm`, `ask_questions` | **Keep human as authority** | LLMs retrieve evidence and suggest matches; they cannot answer sensitive or unsupported questions, grant consent or approve execution. |
 | Chromium actions, network routes, URL/POST policy, receipt verification | **Keep deterministic** | Capability checks, network isolation, host validation, execution and verification are safety boundaries, not language tasks. |
 
@@ -455,7 +455,7 @@ flowchart TD
 | 4. Resolve | Answer unknown questions; optionally consent to exact semantic search input and select evidence. | Map evidence, ask for missing answers, use native managed planner with opaque references. The planner cannot issue browser mutations. |
 | 5. Approval 1 | APPROVE exact proposed page plan or cancel. | Call the shared `execute_approved_plan` tool to perform and verify offline Playwright fill/select/check/attach actions. |
 | 6. Approval 2 | Review actual Chromium form and confirm REVIEWED or cancel. | After review, offer next-page handling if applicable; repeat 3–6 on new snapshots, or FINISH. |
-| 7. Reuse | Automatic local caching for eligible executed and reviewed answers. | Update canonical JSON; mirror changed answers and metadata. |
+| 7. Reuse | Automatic local caching for eligible executed and reviewed answers. | Publish canonical JSON and mirror changed answers and metadata immediately after each reviewed page; the dashboard polls the latest snapshot while active. |
 | 8. Final handoff | If exact same-host POST paths were configured, approve TRANSMIT, manually complete the reviewed form and close the tab. | Restrict permitted online requests; no automated Submit, sign-in, upload retry or submission verification. |
 | 9. Track and repeat | Mark submitted only after personally submitting; enter next job URL. | Write finished attempt status; stamp `applied_time` only on explicit human report. |
 
@@ -548,7 +548,7 @@ flowchart TD
     X --> V["verification"]
     P --> R["review"]
     P --> N["navigation"]
-    A --> S["answer_memory"]
+    P --> S["answer_memory"]
     A --> O["manual_handoff (if configured)"]
     A -.->|"Synchronous start/end for every span"| LS["LangSmith: metadata-only run tree"]
 ```

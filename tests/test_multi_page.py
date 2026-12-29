@@ -119,7 +119,17 @@ class MultiPageTests(unittest.TestCase):
                 decisions = ["START", "CONTINUE", "RESOLVE", "ANSWER", "Built services",
                              "APPROVE", "REVIEWED", "NEXT", "RESOLVE", "SEARCH", "USE draft"]
                 decisions.extend(["CANCEL"] if cancel else ["APPROVE", "REVIEWED"])
-                ask = Mock(side_effect=decisions)
+                replies = iter(decisions)
+                published = []
+                first = {"Database experience": "SQL", "Describe your work": "Built services"}
+
+                def reply(prompt):
+                    if prompt == prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually"):
+                        self.assertEqual(published, [first])
+                        self.assertEqual(json.loads(answers.read_text()), first)
+                    return next(replies)
+
+                ask = Mock(side_effect=reply)
                 with (
                     patch("playwright.sync_api.sync_playwright", return_value=MagicMock()),
                     patch("job_application_agent.approved_executor.launch_chromium", return_value=Mock()),
@@ -130,16 +140,20 @@ class MultiPageTests(unittest.TestCase):
                         "resume": ["r001"], "answers": ["q001"],
                         "suggestion": {"value": "Python and SQL", "sources": ["r001", "q001"]},
                         "conflict": False
-                    })),
+                    })) as search,
                 ):
                     result = prepare_offline(self.client, URL, MODEL, resume, answers, cache,
-                                             max_pages=2, semantic_search=True, ask=ask, show=self.show)
+                                             max_pages=2, semantic_search=True, ask=ask, show=self.show,
+                                             profile_updated=lambda snapshot: published.append(snapshot))
                 self.assertEqual(result, not cancel)
                 saved = json.loads(answers.read_text())
                 expected = {"Database experience": "SQL", "Describe your work": "Built services"}
                 if not cancel:
                     expected["Additional skills"] = "Python and SQL"
                 self.assertEqual(saved, expected)
+                self.assertEqual(published, [first] if cancel else [first, expected])
+                self.assertIn({"id": "q002", "kind": "answer", "question": "Describe your work",
+                               "answer": "Built services"}, json.loads(search.call_args.args[2])["candidates"])
                 self.assertNotIn(prompts.SAVE_ANSWER_PROMPT, [call.args[0] for call in ask.call_args_list])
 
     def test_cancel_new_page_approval_prevents_second_execution(self):

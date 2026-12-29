@@ -335,13 +335,17 @@ class LocalUI:
             elif message.startswith("Preparing application page "):
                 self.store.checkpoint(bridge.id, stage="Page discovery")
             bridge.show(message)
+        def profile_updated(snapshot):
+            with self._lock:
+                self.profile.sync_reviewed_answers(run_digest, snapshot)
+
         status, message = "failed", "Application stopped. No submission is verified."
         try:
             runner_options = {key: value for key, value in options.items() if key != "model"}
             result = self._runner(self._client(), url, bridge.model, self.profile.resume,
                                   self.profile.answers, self.profile.cache,
                                   **runner_options, ask=ask, show=show,
-                                  cancelled=bridge.cancelled,
+                                  cancelled=bridge.cancelled, profile_updated=profile_updated,
                                   trace_started=lambda trace_id: self.store.checkpoint(bridge.id, trace_id=trace_id))
             if bridge.cancelled() or not result:
                 status, message = "cancelled", "Preparation cancelled. Authorized online changes may persist."
@@ -368,7 +372,9 @@ class LocalUI:
         finally:
             with self._lock:
                 try:
-                    self.profile.sync_reviewed_answers(run_digest)
+                    # Approved worker snapshots were mirrored at each page review.
+                    # Any out-of-band edits should remain unconfirmed.
+                    self.profile.refresh_metadata()
                     self.store.finish_application(application_id, status, attempt_id=bridge.id)
                 except Exception:
                     status, message = "failed", "Local metadata update failed; review the profile and application ledger."

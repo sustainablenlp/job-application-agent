@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, DecodedStreamObject, NameObject
 from job_application_agent import prompts
-from job_application_agent.tools import load_resume_evidence, load_common_answers, evidence_session, remember_answers
+from job_application_agent.tools import load_resume_evidence, load_common_answers, evidence_session, publish_reviewed_snapshot
 from job_application_agent.human_evidence import resolve_required
 from job_application_agent.local_ui import UIHTTPServer
 from job_application_agent.ui_runtime import LocalUI
@@ -61,7 +61,11 @@ def synthetic_runner(client, url, model, resume, answers, cache, *, ask, show, c
     show("Verified 1 approved control locally.")
     if ask(prompts.OFFLINE_REVIEW_PROMPT) != "REVIEWED":
         return False
-    remember_answers(answers, configured, confirmed, automatic=True, show=show)
+    updated = publish_reviewed_snapshot(answers, configured, configured, [confirmed], show=show)
+    if updated != configured and options.get("profile_updated") is not None:
+        options["profile_updated"](updated)
+    if options.get("max_pages") == 2:
+        return ask(prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually")) == "FINISH"
     return True
 
 
@@ -174,9 +178,22 @@ class UIHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("/api/applications", {"url": "https://jobs.example.com/app",
             "max_pages": 2, "auto_next": True, "post_paths": ["/api/submit"]})[0], 400)
 
+    def assert_live_reviewed_answer(self, question, answer):
+        self.assertNotIn(question, [r["question"] for r in self.state()["profile"]["answers"]])
+        self.answer("REVIEWED")
+        expected = prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually")
+        state = self.wait(lambda s: s["run"]["prompt"] and s["run"]["prompt"]["text"] == expected)
+        self.assertTrue(state["busy"])
+        rows = {r["question"]: r for r in state["profile"]["answers"]}
+        self.assertEqual(rows[question]["answer"], answer)
+        self.assertFalse(rows[question]["needs_review"])
+        self.assertIsNotNone(state["profile"]["answers_updated_at"])
+        self.assertEqual(load_common_answers(self.service.profile.answers)[question], answer)
+        self.answer("FINISH")
+
     def test_interactive_workflow_and_reported_submission(self):
         self.profile()
-        run = self.post("/api/applications", {"url": "https://jobs.example.com/app", "company": "Example", "job_title": "Engineer"})["id"]
+        run = self.post("/api/applications", {"url": "https://jobs.example.com/app", "company": "Example", "job_title": "Engineer", "max_pages": 2})["id"]
         pending = self.wait(lambda s: s["run"]["prompt"])["run"]["prompt"]
         self.assertEqual(pending["text"], prompts.PREPARE_START_PROMPT)
         self.assertEqual(self.state()["run"]["model"], "gpt-6-luna")
@@ -199,7 +216,7 @@ class UIHTTPTests(unittest.TestCase):
         approval = self.answer("APPROVE")
         self.assertIn("Question: 'Languages'\nAnswer: 'English'\nSource: Entered by user",
                       " ".join(approval["context"]))
-        self.answer("REVIEWED")
+        self.assert_live_reviewed_answer("Languages", "English")
         final = self.wait(lambda s: not s["busy"])
         record = final["applications"][0]
         self.assertEqual(record["status"], "prepared")
@@ -226,7 +243,7 @@ class UIHTTPTests(unittest.TestCase):
         self.profile()
         saved = {"Database experience": "SQL", "Other programming languages": "Java"}
         self.post("/api/answers", saved)
-        self.post("/api/applications", {"url": "https://jobs.example.com/app", "model": "gpt-6-astra"})
+        self.post("/api/applications", {"url": "https://jobs.example.com/app", "model": "gpt-6-astra", "max_pages": 2})
         for reply in ("START", "y", "CONTINUE", "RESOLVE"):
             self.answer(reply)
         consent = self.answer("SEARCH")
@@ -253,7 +270,7 @@ class UIHTTPTests(unittest.TestCase):
         self.assertEqual(turn.call_args.args[2], preview)
         self.assertEqual(turn.call_args.args[1]["agent"]["model"], "gpt-6-astra")
         self.assertEqual(self.runner.call_args.args[2], "gpt-6-astra")
-        self.answer("REVIEWED")
+        self.assert_live_reviewed_answer("Languages", "Python, SQL and Java")
         final = self.wait(lambda s: not s["busy"])
         self.assertEqual(final["applications"][0]["status"], "prepared")
         self.assertEqual(final["applications"][0]["runs"][0]["settings"]["model"], "gpt-6-astra")
