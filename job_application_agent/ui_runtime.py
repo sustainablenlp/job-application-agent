@@ -2,6 +2,7 @@
 from collections import deque
 from pathlib import Path
 import os
+import re
 import threading
 import time
 from uuid import uuid4
@@ -55,8 +56,9 @@ class RunCancelled(ManagedError):
 class RunBridge:
     """One pending, nonce-bound prompt; no stale or double gate responses."""
 
-    def __init__(self, run_id):
+    def __init__(self, run_id, model):
         self.id = run_id
+        self.model = model
         self._condition = threading.Condition()
         self._pending = None
         self._reply = _UNSET
@@ -150,14 +152,22 @@ class RunBridge:
 
     def state(self):
         with self._condition:
-            return {"id": self.id, "status": self._status, "cancel_requested": self._cancelled,
+            return {"id": self.id, "model": self.model, "status": self._status, "cancel_requested": self._cancelled,
                     "prompt": self._pending,
                     "events": [{"seq": seq, "text": message} for seq, message, _ in self._events]}
 
 
-def _job_options(data):
+def _validate_model(model):
+    # Accept model IDs rather than a brittle allowlist; the managed API checks
+    # availability for the operator's account. Reject malformed/local UI input.
+    if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", model):
+        raise ValueError("Enter a valid OpenAI Agents API model ID (1–128 characters).")
+    return model
+
+
+def _job_options(data, *, default_model=DEFAULT_MODEL):
     if not isinstance(data, dict) or set(data) - {"url", "company", "job_title", "max_pages",
-                                                   "auto_next", "semantic_search", "post_paths"}:
+                                                   "auto_next", "semantic_search", "post_paths", "model"}:
         raise ValueError("Invalid job settings.")
     url = data.get("url", "")
     if not isinstance(url, str) or len(url) > 4000:
@@ -169,6 +179,7 @@ def _job_options(data):
         if not isinstance(value, str) or not len(value.strip()) <= 200:
             raise ValueError("Company and job title must be at most 200 characters.")
         metadata.append(value.strip())
+    model = _validate_model(data.get("model", default_model))
     max_pages = data.get("max_pages", DEFAULT_MAX_PAGES)
     auto_next, semantic_search = data.get("auto_next", False), data.get("semantic_search", DEFAULT_SEMANTIC_SEARCH)
     post_paths = data.get("post_paths", [])
@@ -179,7 +190,7 @@ def _job_options(data):
     # Preserve the existing explicit path allowlist and incompatible-flag checks.
     authorized = tools.validate_post_paths(post_paths)
     validate_navigation_options(max_pages, auto_next, authorized)
-    return url, *metadata, {"max_pages": max_pages, "auto_next": auto_next,
+    return url, *metadata, {"max_pages": max_pages, "auto_next": auto_next, "model": model,
                             "semantic_search": semantic_search, "online_paths": authorized}
 
 
@@ -187,6 +198,7 @@ class LocalUI:
     """Own a private data directory, one browser worker and persisted attempts."""
 
     def __init__(self, directory: Path, database_url=None, *, runner=None, client_factory=None):
+        self.default_model = _validate_model(os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
         # Use an advisory lock so two local servers cannot edit one active profile.
         try:
             import fcntl
@@ -214,7 +226,6 @@ class LocalUI:
         self._worker = None
         self._runner = runner or tools.prepare_application
         self._client = client_factory or (lambda: AgentsClient(os.getenv("OPENAI_API_KEY", "")))
-        self._model = os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL
 
     def _active(self):
         return self._worker is not None and self._worker.is_alive()
@@ -227,7 +238,7 @@ class LocalUI:
         with self._lock:
             return {"profile": self.profile.status(), "applications": self.store.applications(),
                     "run": self._run.state() if self._run else None, "busy": self._active(),
-                    "database": self.store.backend, "model": self._model,
+                    "database": self.store.backend, "model": self.default_model,
                     "submission_confirmation": prompts.UI_SUBMISSION_CONFIRM_PROMPT}
 
     def upload_resume(self, content):
@@ -246,7 +257,7 @@ class LocalUI:
             return self.profile.save_answers(content)
 
     def start(self, data):
-        url, company, title, options = _job_options(data)
+        url, company, title, options = _job_options(data, default_model=self.default_model)
         with self._lock:
             self._idle()
             self.profile.refresh_metadata()
@@ -272,20 +283,23 @@ class LocalUI:
             saved = runs[0]["settings"] if runs else {}
             settings = {"url": app["url"], **saved}
             settings["post_paths"] = settings.pop("online_paths", [])
-            url, _, _, options = _job_options(settings)
+            url, _, _, options = _job_options(settings, default_model=self.default_model)
             digest = profile["resume"]["sha256"]
             run_id = self.store.resume_application(application_id, digest, options)
             previous = runs[0] if runs else None
             return self._start_worker(run_id, application_id, url, options, digest, previous=previous, resumed=True)
 
     def _start_worker(self, run_id, application_id, url, options, digest, *, previous=None, resumed=False):
-        bridge = self._run = RunBridge(run_id)
+        bridge = self._run = RunBridge(run_id, options["model"])
+        bridge.show("LLM model: " + bridge.model)
         if resumed:
             bridge.show("Resuming existing application. The previous browser is closed; sign in and navigate to the current saved page. Check for any prior submission or persisted changes before continuing. No previous browser actions or approvals will be replayed.")
             if previous:
                 bridge.show("Previous checkpoint: " + previous["stage"])
                 if previous["trace_id"]:
                     bridge.show("Previous LangSmith trace ID: " + previous["trace_id"])
+                if "model" not in previous["settings"]:
+                    bridge.show("Previous run did not record a model; using the configured default.")
             else:
                 bridge.show("Older tracker record: prior settings unavailable; using current offline-only defaults.")
         self._worker = threading.Thread(target=self._work, args=(bridge, application_id, url, options, digest),
@@ -308,9 +322,10 @@ class LocalUI:
             bridge.show(message)
         status, message = "failed", "Application stopped. No submission is verified."
         try:
-            result = self._runner(self._client(), url, self._model, self.profile.resume,
+            runner_options = {key: value for key, value in options.items() if key != "model"}
+            result = self._runner(self._client(), url, bridge.model, self.profile.resume,
                                   self.profile.answers, self.profile.cache,
-                                  **options, ask=ask, show=show,
+                                  **runner_options, ask=ask, show=show,
                                   cancelled=bridge.cancelled,
                                   trace_started=lambda trace_id: self.store.checkpoint(bridge.id, trace_id=trace_id))
             if bridge.cancelled() or not result:

@@ -97,10 +97,13 @@ class MultiPageTests(unittest.TestCase):
             "resume": ["r001"], "answers": ["q001"],
             "suggestion": {"value": "Python and SQL", "sources": ["r001", "q001"]}, "conflict": False
         })) as search:
-            reviewed = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
+            selected_model = "gpt-6.2-sol"
+            reviewed = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, selected_model,
                 {"section_skills": ["Python"]}, {"Database experience": "SQL"}, b"pdf", max_pages=1,
                 online_paths=(), semantic_search=True, ask=ask, show=context.append)
         search.assert_called_once()
+        self.assertEqual(search.call_args.args[1]["agent"]["model"], selected_model)
+        self.assertEqual(self.draft.call_args.args[2], selected_model)
         self.assertEqual(reviewed, [{"Describe your work": "Built services", "Additional skills": "Python and SQL"}])
 
     def test_cancel_new_page_approval_prevents_second_execution(self):

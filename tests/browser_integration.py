@@ -373,7 +373,8 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
         from job_application_agent.ui_runtime import LocalUI
         from test_local_ui import synthetic_pdf, synthetic_runner
         with TemporaryDirectory() as directory:
-            service = LocalUI(Path(directory), runner=synthetic_runner, client_factory=lambda: object())
+            with patch.dict(os.environ, {"OPENAI_AGENT_MODEL": ""}):
+                service = LocalUI(Path(directory), runner=synthetic_runner, client_factory=lambda: object())
             server = UIHTTPServer(service, 0)
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
@@ -397,12 +398,18 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         expect(page.locator("#answer-count")).to_contain_text("Imported draft")
                         page.get_by_role("button", name="Save & confirm answers").click()
                         expect(page.locator("#profile-status")).to_have_text("Ready")
+                        page.get_by_text("Workflow settings", exact=True).click()
                         expect(page.locator("#pages")).to_have_value("7")
                         expect(page.locator("#semantic")).to_be_checked()
+                        expect(page.get_by_label("LLM model")).to_have_value("gpt-6-luna")
+                        page.get_by_label("LLM model").fill("gpt-6-astra")
+                        expect(page.locator("#model-label")).to_contain_text("gpt-6-astra")
                         page.locator("#job-url").fill("https://jobs.example.com/app")
                         page.locator("#company").fill("Example")
                         page.locator("#job-title").fill("Engineer")
                         page.get_by_role("button", name="Start application").click()
+                        expect(page.get_by_label("LLM model")).to_be_disabled()
+                        expect(page.locator("#model-label")).to_have_text("Active model: gpt-6-astra")
                         for label in ("Prepare & open Chromium", "Reuse cache", "Continue", "Answer questions"):
                             page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                         expect(page.get_by_role("button", name="Authorize semantic search", exact=True)).to_be_visible()
@@ -417,10 +424,12 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         for label in ("Approve offline actions", "Reviewed in Chromium", "Save this answer"):
                             page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                         expect(page.locator("#history")).to_contain_text("Prepared offline")
+                        expect(page.locator("#history")).to_contain_text("Model: gpt-6-astra")
                         page.once("dialog", lambda dialog: dialog.accept())
                         page.get_by_role("button", name="Mark submitted").click()
                         expect(page.locator("#history")).to_contain_text("Submitted (self-reported)")
                         page.locator("#job-url").fill("https://jobs.example.com/another")
+                        page.get_by_label("LLM model").fill("gpt-6.2-sol")
                         with patch("job_application_agent.semantic_evidence._run_turn", return_value=json.dumps({
                             "resume": ["r001"], "answers": ["q001", "q003"],
                             "suggestion": {"value": "Python, SQL and Java", "sources": ["r001", "q001", "q003"]},
@@ -446,6 +455,8 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                                 page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                             expect(page.locator("#history")).to_contain_text("Prepared offline")
                             search.assert_called_once()
+                            self.assertEqual(search.call_args.args[1]["agent"]["model"], "gpt-6.2-sol")
+                            expect(page.locator("#history")).to_contain_text("Model: gpt-6.2-sol")
                         self.assertEqual(errors, [])
                     finally:
                         browser.close()

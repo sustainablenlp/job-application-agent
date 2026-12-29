@@ -31,7 +31,7 @@ Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromi
 
 User Profile Indexing builds the **Seed User Profile**: reusable resume evidence and confirmed common answers, cached under ignored `data/local-ui/` and reused across jobs. The resume extraction cache is keyed by PDF SHA-256; the confirmed common-answer bank is persisted separately. A changed PDF invalidates saved-answer review stamps; reviewed new answers are reusable only after explicit SAVE. The tracker distinguishes prepared and handoff attempts from user-reported submissions.
 
-The dashboard defaults to **7 maximum pages** and offers LLM semantic search by default, with consent still required per search. **Resume** on a stopped, interrupted or cancelled application reuses its ledger record and saved settings (legacy records use offline-only defaults), records a new trace alongside previous runs, and starts a fresh browser. Sign in, check for any changes/submission that may have persisted, and navigate to the current saved form before continuing. Previous DOM snapshots, unapproved answers and approvals are not replayed; offline-only changes may need to be re-entered. No automatic retry or submission is performed.
+In **Workflow settings**, the dashboard defaults to **gpt-6-luna**, **7 maximum pages**, and offering LLM semantic search (consent is still required per search). Select a suggested LLM or enter a compatible OpenAI Agents API model ID; the same model is used for managed planning and semantic search throughout that application attempt. If `OPENAI_AGENT_MODEL` is set, it supplies the initial default, which you can override per application. The selected model is stored with each attempt and shown in the tracker. **Resume** on a stopped, interrupted or cancelled application reuses its ledger record and saved settings, including the model (legacy records use offline-only defaults and the configured default model if no model was recorded), records a new trace alongside previous runs, and starts a fresh browser. Sign in, check for any changes/submission that may have persisted, and navigate to the current saved form before continuing. Previous DOM snapshots, unapproved answers and approvals are not replayed; offline-only changes may need to be re-entered. No automatic retry or submission is performed.
 
 SQLite works out of the box. [Optional local PostgreSQL setup, data model and dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence) describe the ledger and run-history store and refresh policy.
 
@@ -43,7 +43,7 @@ Place your PDF and JSON answer bank in the ignored `data/` directory.
 make prepare-offline ARGS='https://jobs.example.com/application --resume data/resume.pdf --answers data/answers.json'
 ```
 
-Set `OPENAI_AGENT_MODEL` to override the default managed planner model. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces.
+Set `OPENAI_AGENT_MODEL` to override the default managed model or pass `--model` for a CLI invocation. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces.
 
 ## Required telemetry and observability
 

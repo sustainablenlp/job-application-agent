@@ -62,7 +62,7 @@ async function action(callback) {
 
 function updateDisabled() {
   const busy = Boolean(state?.busy || actionPending);
-  ["resume-file","answer-file","add-answer","save-answers","job-url","company","job-title","pages","auto-next","semantic","post-paths"].forEach(id => { el(id).disabled = busy; });
+  ["resume-file","answer-file","add-answer","save-answers","job-url","company","job-title","model","pages","auto-next","semantic","post-paths"].forEach(id => { el(id).disabled = busy; });
   el("answers").querySelectorAll("input,textarea,button").forEach(input => { input.disabled = busy; });
   el("start-job").disabled = busy || dirty || !state?.profile.ready;
   document.querySelectorAll(".mark-submitted").forEach(button => { button.disabled = busy; });
@@ -143,7 +143,7 @@ el("job-form").addEventListener("submit", event => {
   action(async () => {
     const paths = el("post-paths").value.split("\n").map(value => value.trim()).filter(Boolean);
     await api("/api/applications", {url: el("job-url").value.trim(), company: el("company").value,
-      job_title: el("job-title").value, max_pages: Number(el("pages").value),
+      job_title: el("job-title").value, model: el("model").value.trim(), max_pages: Number(el("pages").value),
       auto_next: el("auto-next").checked, semantic_search: el("semantic").checked, post_paths: paths});
     el("job-url").value = ""; el("company").value = ""; el("job-title").value = "";
   });
@@ -224,12 +224,14 @@ function renderHistory(applications, busy) {
     const latest = app.runs?.[0];
     if (latest) {
       statusCell.append(node("div", latest.stage, "sub"));
+      if (latest.settings?.model) statusCell.append(node("div", "Model: " + latest.settings.model, "sub"));
       if (latest.trace_id) statusCell.append(node("div", "Trace: " + latest.trace_id, "sub"));
       if (app.runs.length > 1) {
         const history = node("details");
         history.append(node("summary", app.runs.length + " runs"));
         for (const attempt of app.runs) {
           history.append(node("div", date(attempt.created_at) + " · " + (statuses[attempt.status]?.[0] || attempt.status) + " · " + attempt.stage, "sub"));
+          if (attempt.settings?.model) history.append(node("div", "Model: " + attempt.settings.model, "sub"));
           if (attempt.trace_id) history.append(node("div", attempt.trace_id, "sub"));
         }
         statusCell.append(history);
@@ -237,7 +239,7 @@ function renderHistory(applications, busy) {
     }
     if (["failed", "interrupted", "cancelled"].includes(app.status)) {
       const button = responseButton("Resume", "secondary resume-application", () => {
-        if (!window.confirm("Resume this application in a new browser? Check whether previous online actions or submission persisted, then navigate to the current saved page. Prior approvals will not be reused.")) return;
+        if (!window.confirm("Resume this application in a new browser? Check whether previous online actions or submission persisted, then navigate to the current saved page. Saved workflow settings, including the model, are reused. Prior approvals are not.")) return;
         action(() => api("/api/resume-application", {application_id: app.id, confirmation: "RECONCILE"}));
       });
       button.disabled = busy || dirty || !state?.profile.ready; actionCell.append(button);
@@ -253,13 +255,19 @@ function renderHistory(applications, busy) {
     el("history").append(row);
   }
 }
+function renderModelLabel() {
+  el("model-label").textContent = state?.busy && state.run?.model
+    ? "Active model: " + state.run.model
+    : "New application model: " + (el("model").value.trim() || "Not selected");
+}
+el("model").addEventListener("input", renderModelLabel);
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try {
     state = await api("/api/state");
     el("database").textContent = state.database === "postgresql" ? "Local PostgreSQL" : "Local SQLite";
-    el("model-label").textContent = "Model: " + state.model;
+    renderModelLabel();
     renderProfile(state.profile); renderRun(state.run, state.busy); renderHistory(state.applications, state.busy);
     updateDisabled();
   } catch (e) { error(e.message || "Unable to connect to the local server."); }

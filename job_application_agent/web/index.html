@@ -42,6 +42,13 @@
           <label for="company">Company <span class="muted">(optional)</span></label><input id="company" maxlength="200" placeholder="Company name">
           <label for="job-title">Job title <span class="muted">(optional)</span></label><input id="job-title" maxlength="200" placeholder="Role title">
           <details class="options"><summary>Workflow settings</summary><div class="fields">
+            <label for="model">LLM model</label><input id="model" list="llm-models" value="__DEFAULT_MODEL__" maxlength="128" spellcheck="false" autocomplete="off" required>
+            <datalist id="llm-models">
+              <option value="gpt-6-luna"></option>
+              <option value="gpt-6-astra"></option>
+              <option value="gpt-6.2-sol"></option>
+            </datalist>
+            <p class="muted">Used for planning and authorized semantic search. Enter a compatible model ID, or choose a suggestion. Resuming keeps the previously selected model.</p>
             <label for="pages">Maximum pages</label><input id="pages" type="number" min="1" max="10" value="__DEFAULT_MAX_PAGES__" required>
             <label class="check"><input id="auto-next" type="checkbox"> Offer offline Next-button automation</label>
             <label class="check"><input id="semantic" type="checkbox" __DEFAULT_SEMANTIC__> Offer LLM semantic search (per-search consent)</label>

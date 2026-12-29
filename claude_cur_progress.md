@@ -198,3 +198,5 @@ Fixed browser CI regression: match the renamed Prepare & open Chromium button in
 Added an explicit Answer directly choice at each semantic-search consent prompt. Declining the search keeps input local, restores question/allowed-answer context for the manual answer prompt, and preserves existing validation, approval and optional save behavior.
 
 Show the current question alongside semantic drafts and the selected answer in both resolution paths, label saved Q&A and cached resume evidence, and re-display all resolved question/answer pairs at page approval. Combined source counts and tests verify the joint cached resume/answer-bank search.
+
+Exposed the per-application LLM model in dashboard Workflow settings, defaulting to gpt-6-luna unless OPENAI_AGENT_MODEL is configured. Validated and persisted the selection; the same model drives planning and semantic search, is displayed in activity and run history, and is reused when resuming.

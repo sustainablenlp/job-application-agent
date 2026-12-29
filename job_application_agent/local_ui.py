@@ -113,6 +113,7 @@ class UIHandler(BaseHTTPRequestHandler):
                 content = (ASSETS / file).read_bytes()
                 if self.path == "/":
                     content = content.replace(b"__UI_TOKEN__", self.server.token.encode("ascii"))
+                    content = content.replace(b"__DEFAULT_MODEL__", self.server.service.default_model.encode("ascii"))
                     content = content.replace(b"__DEFAULT_MAX_PAGES__", str(DEFAULT_MAX_PAGES).encode("ascii"))
                     content = content.replace(b"__DEFAULT_SEMANTIC__", b"checked" if DEFAULT_SEMANTIC_SEARCH else b"")
                 self._send(200, content, mime)

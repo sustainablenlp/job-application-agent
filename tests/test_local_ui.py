@@ -2,13 +2,14 @@
 from http.client import HTTPConnection
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
 import time
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, DecodedStreamObject, NameObject
@@ -69,7 +70,9 @@ class UIHTTPTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.service = LocalUI(Path(self.temp.name), runner=synthetic_runner, client_factory=lambda: object())
+        self.runner = Mock(wraps=synthetic_runner)
+        with patch.dict(os.environ, {"OPENAI_AGENT_MODEL": ""}):
+            self.service = LocalUI(Path(self.temp.name), runner=self.runner, client_factory=lambda: object())
         self.addCleanup(self.service.close)
         self.server = UIHTTPServer(self.service, 0)
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -137,6 +140,8 @@ class UIHTTPTests(unittest.TestCase):
         self.assertIn(self.server.token.encode(), html)
         self.assertIn(b"id=\"job-form\"", html)
         self.assertIn(b'value="7" required', html)
+        self.assertIn(b'id="model" list="llm-models" value="gpt-6-luna"', html)
+        self.assertEqual(self.state()["model"], "gpt-6-luna")
         self.assertIn(b'id="semantic" type="checkbox" checked', html)
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
@@ -172,6 +177,8 @@ class UIHTTPTests(unittest.TestCase):
         run = self.post("/api/applications", {"url": "https://jobs.example.com/app", "company": "Example", "job_title": "Engineer"})["id"]
         pending = self.wait(lambda s: s["run"]["prompt"])["run"]["prompt"]
         self.assertEqual(pending["text"], prompts.PREPARE_START_PROMPT)
+        self.assertEqual(self.state()["run"]["model"], "gpt-6-luna")
+        self.assertEqual(self.runner.call_args.args[2], "gpt-6-luna")
         self.assertEqual(self.request("/api/applications", {"url": "https://other.example.com/app"})[0], 400)
         self.assertEqual(self.request("/api/answers", {})[0], 400)
         self.assertEqual(self.request("/api/respond", {"run_id": run, "prompt_id": "stale", "value": "START"})[0], 400)
@@ -195,6 +202,7 @@ class UIHTTPTests(unittest.TestCase):
         final = self.wait(lambda s: not s["busy"])
         record = final["applications"][0]
         self.assertEqual(record["status"], "prepared")
+        self.assertEqual(record["runs"][0]["settings"]["model"], "gpt-6-luna")
         self.assertIsNone(record["applied_time"])
         self.assertIn("Languages", [r["question"] for r in final["profile"]["answers"]])
         self.assertEqual(final["profile"]["needs_review"], 0)
@@ -216,7 +224,7 @@ class UIHTTPTests(unittest.TestCase):
         self.profile()
         saved = {"Database experience": "SQL", "Other programming languages": "Java"}
         self.post("/api/answers", saved)
-        self.post("/api/applications", {"url": "https://jobs.example.com/app"})
+        self.post("/api/applications", {"url": "https://jobs.example.com/app", "model": "gpt-6-astra"})
         for reply in ("START", "y", "CONTINUE", "RESOLVE"):
             self.answer(reply)
         consent = self.answer("SEARCH")
@@ -241,10 +249,13 @@ class UIHTTPTests(unittest.TestCase):
         self.assertIn(pair + "\nSource: Semantic search (draft)", " ".join(approval["context"]))
         turn.assert_called_once()
         self.assertEqual(turn.call_args.args[2], preview)
+        self.assertEqual(turn.call_args.args[1]["agent"]["model"], "gpt-6-astra")
+        self.assertEqual(self.runner.call_args.args[2], "gpt-6-astra")
         self.answer("REVIEWED")
         self.answer("SAVE")
         final = self.wait(lambda s: not s["busy"])
         self.assertEqual(final["applications"][0]["status"], "prepared")
+        self.assertEqual(final["applications"][0]["runs"][0]["settings"]["model"], "gpt-6-astra")
         self.assertEqual(json.loads(self.service.profile.answers.read_text())["Languages"], "Python, SQL and Java")
 
     def test_global_cancel_releases_waiting_worker(self):
@@ -260,7 +271,7 @@ class UIHTTPTests(unittest.TestCase):
     def test_resume_stopped_application_reuses_record_and_saved_options(self):
         self.profile()
         app_id = self.post("/api/applications", {"url": "https://jobs.example.com/app", "max_pages": 4,
-            "semantic_search": False})["id"]
+            "semantic_search": False, "model": "gpt-6.2-sol"})["id"]
         old_prompt = self.wait(lambda s: s["run"]["prompt"])["run"]["prompt"]["id"]
         self.answer("CANCEL")
         self.wait(lambda s: not s["busy"])
@@ -274,6 +285,10 @@ class UIHTTPTests(unittest.TestCase):
         self.assertEqual(len(record["runs"]), 2)
         self.assertEqual(record["runs"][0]["settings"]["max_pages"], 4)
         self.assertFalse(record["runs"][0]["settings"]["semantic_search"])
+        self.assertEqual(state["run"]["model"], "gpt-6.2-sol")
+        self.assertEqual([r["settings"]["model"] for r in record["runs"]], ["gpt-6.2-sol"] * 2)
+        self.assertEqual([call.args[2] for call in self.runner.call_args_list], ["gpt-6.2-sol"] * 2)
+        self.assertIn("LLM model: gpt-6.2-sol", state["run"]["prompt"]["context"])
         self.assertIn("Resuming existing application", str(state["run"]["prompt"]["context"]))
         self.assertEqual(self.request("/api/respond", {"run_id": app_id, "prompt_id": old_prompt, "value": "START"})[0], 400)
         self.answer("CANCEL")
@@ -286,9 +301,51 @@ class UIHTTPTests(unittest.TestCase):
         self.post("/api/resume-application", {"application_id": app_id, "confirmation": "RECONCILE"})
         record = self.wait(lambda s: s["run"]["prompt"])["applications"][0]
         self.assertEqual(record["runs"][0]["settings"], {"max_pages": 7, "auto_next": False,
-            "semantic_search": True, "online_paths": []})
+            "semantic_search": True, "online_paths": [], "model": "gpt-6-luna"})
         self.answer("CANCEL")
         self.wait(lambda s: not s["busy"])
+
+    def test_model_id_validation_and_explicit_custom_choice(self):
+        self.profile()
+        for value in (None, [], 42, "", "gpt-6 luna", "gpt-6-luna<", "x" * 129):
+            with self.subTest(value=value):
+                self.assertEqual(self.request("/api/applications", {
+                    "url": "https://jobs.example.com/app", "model": value})[0], 400)
+        self.assertEqual(self.state()["applications"], [])
+        self.runner.reset_mock()
+        self.post("/api/applications", {"url": "https://jobs.example.com/app", "model": "gpt-custom-model-2026"})
+        state = self.wait(lambda s: s["run"]["prompt"])
+        self.assertEqual(state["run"]["model"], "gpt-custom-model-2026")
+        self.assertEqual(self.runner.call_args.args[2], "gpt-custom-model-2026")
+        self.answer("CANCEL")
+        self.wait(lambda s: not s["busy"])
+
+    def test_environment_default_and_legacy_attempt_without_model(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"OPENAI_AGENT_MODEL": "gpt-6-astra"}):
+            runner = Mock(wraps=synthetic_runner)
+            service = LocalUI(Path(directory), runner=runner, client_factory=lambda: object())
+            try:
+                service.upload_resume(synthetic_pdf())
+                service.save_answers(b'{"First name":"Alex"}')
+                app_id = service.store.create_application("https://jobs.example.com/old", "", "",
+                    service.profile.digest(), {"max_pages": 4, "semantic_search": False, "auto_next": False, "online_paths": []})
+                service.store.finish_application(app_id, "failed", attempt_id=app_id)
+                self.assertEqual(service.state()["model"], "gpt-6-astra")
+                service.resume(app_id)
+                for _ in range(200):
+                    state = service.state()
+                    if state["run"]["prompt"]:
+                        break
+                    time.sleep(.01)
+                else:
+                    self.fail("No resume prompt")
+                self.assertEqual(state["run"]["model"], "gpt-6-astra")
+                self.assertEqual(state["applications"][0]["runs"][0]["settings"]["model"], "gpt-6-astra")
+                self.assertEqual(state["applications"][0]["runs"][0]["settings"]["max_pages"], 4)
+                self.assertEqual(runner.call_args.args[2], "gpt-6-astra")
+                service.respond(state["run"]["id"], state["run"]["prompt"]["id"], "CANCEL")
+            finally:
+                service.close()
 
     def test_private_profile_lock(self):
         with self.assertRaisesRegex(ValueError, "Another UI process"):
