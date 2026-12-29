@@ -25,13 +25,47 @@ The optional `make agents-check` runs one real managed semantic search with synt
 
 Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromium.
 
-1. **User Profile Indexing:** Upload your text-based PDF resume. Import [common answers JSON](examples/common_answers.json) as drafts or add questions manually. Use **Confirm answer** on each individual nonblank row (or **Save unknown** for a blank answer). Imports merge with the saved bank; changed imported answers require review, and unrelated or identical confirmed entries are retained. You can also choose **Use empty answer bank**. Start/resume is available once the resume and all nonblank answers are confirmed.
-2. Enter a job application URL (optionally company and job title). Start the agent, answer unfamiliar questions, approve each proposed page plan and review the actual filled form in Chromium.
-3. For a permitted online handoff, explicitly authorize exact POST paths, review the application and submit it yourself. Mark it submitted in the tracker only after you have actually submitted. Repeat with the next job URL.
+### 1. Set up your Seed User Profile
 
-User Profile Indexing builds the **Seed User Profile**: reusable resume evidence and confirmed common answers, cached under ignored `data/local-ui/` and reused across jobs. The resume extraction cache is keyed by PDF SHA-256; the confirmed common-answer bank is persisted separately. A changed PDF invalidates saved-answer review stamps. After a page is executed and reviewed, eligible user-entered and explicitly confirmed semantic answers are cached immediately after each verified page receives REVIEWED, before navigation or finish. The Common application questions table automatically displays the latest confirmed snapshot (newest updates first), even while a run is active; later consented semantic searches include the newly cached answers. Previously reviewed pages survive a stopped attempt, while later conflicting reviewed answers withdraw newly learned entries rather than overwriting the pre-run bank. Existing conflicting answers, sensitive and application-specific questions are not automatically overwritten or added. The tracker distinguishes prepared and handoff attempts from user-reported submissions.
+**User Profile Indexing** is a local, cached process. Upload a text-based PDF resume and build your **Common application questions** bank:
 
-In **Workflow settings**, the dashboard defaults to **gpt-6-luna**, **7 maximum pages**, and offering LLM semantic search (consent is still required per search). The LLM dropdown loads all model IDs returned by the authenticated [OpenAI Models API](https://developers.openai.com/api/reference/resources/models/methods/list), with an explicit refresh action and a [documented Agents API](https://developers.openai.com/api/docs/guides/agents-api/configuration#choose-a-model) fallback if the catalog is unavailable. Some account models may not support Agents sessions; incompatibility is reported by the API rather than silently switching models. The same model is used for managed planning and semantic search throughout that application attempt. If `OPENAI_AGENT_MODEL` is set, it supplies the initial default, which you can override per application. The selected model is stored with each attempt and shown in the tracker. **Resume** on a stopped, interrupted or cancelled application reuses its ledger record and saved settings, including the model (legacy records use offline-only defaults and the configured default model if no model was recorded), records a new trace alongside previous runs, and starts a fresh browser. Sign in, check for any changes/submission that may have persisted, and navigate to the current saved form before continuing. Previous DOM snapshots, unapproved answers and approvals are not replayed; offline-only changes may need to be re-entered. No automatic retry or submission is performed.
+- **Add question:** enter a question and its answer, then select **Confirm answer** on that row. Each confirmation is saved immediately; other unfinished rows are not confirmed.
+- **Import JSON:** import [common answers JSON](examples/common_answers.json) as drafts. New and changed nonblank answers require individual confirmation. Identical confirmed answers and unrelated saved questions are retained.
+- **Save unknown:** save a question with a blank answer for later resolution. Remove questions individually, or choose **Use empty answer bank** to start without common answers.
+- Review and confirm any changed or stale nonblank answer individually, including after uploading a different resume. Starting or resuming requires a valid resume cache, an answer bank, no unsaved edits in the dashboard, and no unconfirmed or stale nonblank answers.
+
+The Seed User Profile consists of the PDF, resume evidence cache keyed by PDF SHA-256, and canonical answer JSON under ignored `data/local-ui/`. Do not commit applicant data.
+
+### 2. Configure and prepare an application
+
+Enter a job application URL, and optionally its company and job title. Expand **Workflow settings**:
+
+| Setting | Dashboard default | Behavior |
+| --- | --- | --- |
+| LLM model | `gpt-6-luna` | Select from the authenticated [OpenAI Models API](https://developers.openai.com/api/reference/resources/models/methods/list) catalog. **Refresh models** reloads it; a [documented Agents API](https://developers.openai.com/api/docs/guides/agents-api/configuration#choose-a-model) fallback is available if listing fails. |
+| Maximum pages | 7 | Configurable from 1 to 10; finish earlier when ready. |
+| Offer LLM semantic search (per-search consent) | On | Each search is separately authorized; turning this off keeps question resolution local. |
+| Offer offline Next-button automation | Off | Manual navigation is the default; an offline Next click requires separate approval. |
+| Explicit manual online POST paths | Empty | Only configure known exact endpoints if a restricted manual online handoff is needed; mutually exclusive with offline Next automation. |
+
+The account model catalog may include models incompatible with managed Agents sessions. The API reports incompatibility; the app does not silently switch models. `OPENAI_AGENT_MODEL` can override the initial default. The selected model drives both managed planning and authorized semantic search and is saved with the attempt.
+
+Select **Start application**, then **Prepare & open Chromium** when prompted. Choose **Reuse cache** for unchanged resume evidence or refresh extraction. Handle sign-in and initial navigation manually, then select **Continue**. Choose **Answer questions** when prompted to resolve unfamiliar controls.
+
+For each unresolved supported question:
+
+- **Answer directly:** enter your answer locally; no semantic-search request is made for that question.
+- **Authorize semantic search:** review the current question and exact outbound evidence preview. The selected LLM searches the cached resume and all eligible saved Q&A together. Review the cited suggestion and select `USE draft`, `USE <candidate ID>`, or type your own answer. Either branch displays the selected question, answer and source.
+
+Review the proposed page actions and select **Approve offline actions**. After the agent verifies the local form controls, inspect the actual form in Chromium and select **Reviewed in Chromium**. Each eligible answer you entered or explicitly accepted through semantic search is then saved automatically, with no separate save prompt.
+
+### 3. Reuse, resume and track
+
+The **Common application questions** table displays the latest saved profile, with recent updates first and an update timestamp. It refreshes automatically (approximately every 1.2 seconds). Answers become reusable immediately after verified page review, before navigating or finishing; later consented searches include the latest bank alongside the cached resume. Deterministic mapping for the current run still uses its initial bank. Previously reviewed pages survive a later stop; conflicting newly learned values are withdrawn and pre-run confirmed answers are preserved. Sensitive, nonportable and application-specific answers are not automatically added.
+
+Use **Next page** or **Finish preparation** as appropriate. For a configured online handoff, select **Authorize manual online** only after reviewing the exact permitted paths, then review and submit the form yourself. **Mark submitted** in the Application tracker only after actually submitting. Preparing or attaching a PDF locally does not prove submission or upload to a server.
+
+For a stopped, interrupted or cancelled attempt, select **Resume** on its existing tracker record. The agent reuses its saved model and workflow settings, opens a fresh browser and starts a new trace while retaining prior attempt history. Legacy records use offline-only defaults and the configured default model when no model was recorded. Sign in, reconcile any earlier persisted actions or submission, and navigate to the current form manually. Previous DOM, unapproved answers and approvals are not replayed; offline-only changes may need to be re-entered.
 
 SQLite works out of the box. [Optional local PostgreSQL setup, data model and dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence) describe the ledger and run-history store and refresh policy.
 
@@ -43,7 +77,7 @@ Place your PDF and JSON answer bank in the ignored `data/` directory.
 make prepare-offline ARGS='https://jobs.example.com/application --resume data/resume.pdf --answers data/answers.json'
 ```
 
-Set `OPENAI_AGENT_MODEL` to override the default managed model or pass `--model` for a CLI invocation. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces.
+Set `OPENAI_AGENT_MODEL` to override the default managed model or pass `--model` for a CLI invocation. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces. The CLI retains its own defaults (one page, semantic search opt-in) and uses the supplied local answer JSON directly; the per-row dashboard review gate applies to the dashboard.
 
 ## Required telemetry and observability
 

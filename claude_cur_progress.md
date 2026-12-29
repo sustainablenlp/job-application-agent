@@ -195,14 +195,16 @@ Fixed the managed no-environment session protocol: initial input is required in 
 
 Fixed browser CI regression: match the renamed Prepare & open Chromium button in the real UI fixture test and assert the new workflow defaults (7 pages and semantic search enabled).
 
-Added an explicit Answer directly choice at each semantic-search consent prompt. Declining the search keeps input local, restores question/allowed-answer context for the manual answer prompt, and preserves existing validation, approval and optional save behavior.
+Added an explicit Answer directly choice at each semantic-search consent prompt. Declining the search keeps input local, restores question/allowed-answer context for the manual answer prompt, and preserved the validation and approval path (the optional save step was later replaced by automatic caching after page review).
 
 Show the current question alongside semantic drafts and the selected answer in both resolution paths, label saved Q&A and cached resume evidence, and re-display all resolved question/answer pairs at page approval. Combined source counts and tests verify the joint cached resume/answer-bank search.
 
 Exposed the per-application LLM model in dashboard Workflow settings, defaulting to gpt-6-luna unless OPENAI_AGENT_MODEL is configured. Validated and persisted the selection; the same model drives planning and semantic search, is displayed in activity and run history, and is reused when resuming.
 
-Changed the LLM picker to a dropdown populated by the authenticated, paginated account model catalog with documented Agents-model fallback. The Seed User Profile now automatically caches portable executed and reviewed user/semantic answers at run end, including previously reviewed pages of a stopped attempt; conflicts and sensitive/job-specific questions are excluded.
+Changed the LLM picker to a dropdown populated by the authenticated, paginated account model catalog with documented Agents-model fallback. At that stage, the Seed User Profile cached portable executed and reviewed user/semantic answers at run end (superseded by per-page publication below), including previously reviewed pages of a stopped attempt; conflicts and sensitive/job-specific questions are excluded.
 
 The Common application questions table now mirrors each verified REVIEWED page immediately, before navigation or finish, with newest updates first and a snapshot timestamp. Later consented searches see the latest saved Q&A; conflicting newly learned entries are withdrawn without changing pre-existing answers.
 
 Replaced initial bulk Q&A confirmation with individual row confirmation/removal and draft import. Changed/new nonblank answers need explicit per-question review against the current PDF; preserved unchanged confirmations, unsaved edits to other rows, and empty/unknown answer support.
+
+Documentation synchronized: expanded dashboard lifecycle, individual profile confirmation, direct/semantic resolution, live snapshot publication before navigation, latest-bank reuse in consented search, model selection, recovery and CLI/dashboard defaults. The original README description and compact canonical orchestration diagram remain unchanged; legacy-reference remains historical.
