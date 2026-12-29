@@ -20,7 +20,8 @@ CHOICES = {
     prompts.PREPARE_CONTINUE_PROMPT: ("CONTINUE", "CANCEL"),
     prompts.RESUME_REUSE_PROMPT: ("y", "n"),
     prompts.RESOLVE_QUESTIONS_PROMPT: ("RESOLVE", "CANCEL"),
-    prompts.OFFLINE_APPROVAL_PROMPT: ("APPROVE", "CANCEL"),
+    prompts.OFFLINE_APPROVAL_PROMPT: ("APPROVE", "REVISE", "CANCEL"),
+    prompts.DRAFT_CORRECTION_CONFIRM: ("APPLY", "BACK", "CANCEL"),
     prompts.OFFLINE_REVIEW_PROMPT: ("REVIEWED", "CANCEL"),
     prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually"): ("NEXT", "FINISH", "CANCEL"),
     prompts.NEXT_PAGE_PROMPT.format(navigation="offer an offline Next click"): ("NEXT", "FINISH", "CANCEL"),
@@ -41,6 +42,10 @@ CHECKPOINTS = {
     prompts.PREPARE_CONTINUE_PROMPT: "Manual sign-in and reconciliation",
     prompts.RESOLVE_QUESTIONS_PROMPT: "Question resolution",
     prompts.OFFLINE_APPROVAL_PROMPT: "Offline approval",
+    prompts.DRAFT_CORRECTION_CONFIRM: "Draft correction confirmation",
+    prompts.DRAFT_FEEDBACK_FIELD: "Draft feedback",
+    prompts.DRAFT_FEEDBACK_VALUE: "Draft feedback",
+    prompts.DRAFT_FEEDBACK_PROMPT: "Draft feedback",
     prompts.OFFLINE_REVIEW_PROMPT: "Offline review",
     prompts.SEMANTIC_SEARCH_CONFIRM: "Semantic search consent",
     prompts.TRANSMIT_PROMPT: "Manual online authorization",
@@ -127,7 +132,9 @@ class RunBridge:
             if not isinstance(value, str) or len(value) > 4000:
                 raise ValueError("Invalid response.")
             choices = self._pending["choices"]
-            if choices is not None and value not in choices:
+            is_feedback = (self._pending["text"] == prompts.OFFLINE_APPROVAL_PROMPT
+                           and value.startswith("REVISE ") and bool(value[7:].strip()))
+            if choices is not None and value not in choices and not is_feedback:
                 raise ValueError("Choose one of the displayed decisions.")
             self._reply = value
             self._pending = None
@@ -349,7 +356,7 @@ class LocalUI:
             bridge.show(message)
         def profile_updated(snapshot):
             with self._lock:
-                self.profile.sync_reviewed_answers(run_digest, snapshot)
+                self.profile.sync_confirmed_answers(run_digest, snapshot)
 
         status, message = "failed", "Application stopped. No submission is verified."
         try:
@@ -384,7 +391,7 @@ class LocalUI:
         finally:
             with self._lock:
                 try:
-                    # Approved worker snapshots were mirrored at each page review.
+                    # Explicitly confirmed answers were mirrored as they were entered.
                     # Any out-of-band edits should remain unconfirmed.
                     self.profile.refresh_metadata()
                     self.store.finish_application(application_id, status, attempt_id=bridge.id)

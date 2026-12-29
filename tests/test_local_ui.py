@@ -14,8 +14,9 @@ from unittest.mock import Mock, patch
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, DecodedStreamObject, NameObject
 from job_application_agent import prompts
-from job_application_agent.tools import load_resume_evidence, load_common_answers, evidence_session, publish_reviewed_snapshot
-from job_application_agent.human_evidence import resolve_required
+from job_application_agent.tools import load_resume_evidence, load_common_answers, evidence_session, publish_confirmed_snapshot
+from job_application_agent.human_evidence import resolve_required, correction_mapping
+from job_application_agent.draft_feedback import choose_correction
 from job_application_agent.local_ui import UIHTTPServer
 from job_application_agent.managed import ManagedError
 from job_application_agent.ui_runtime import LocalUI
@@ -54,17 +55,41 @@ def synthetic_runner(client, url, model, resume, answers, cache, *, ask, show, c
     schema = NS(fields=[NS(id="f001", kind="text", label=question, required=True,
                            disabled=False, locator=NS(matches=1))])
     confirmed = {}
-    resolved = resolve_required(schema, {}, ask=ask, show=show, evidence_tools=evidence, confirmed=confirmed)
-    reply = resolved["f001"].value if "f001" in resolved else ""
-    show(json.dumps({"actions": [{"field": "f001", "value": reply}]}))
-    if ask(prompts.OFFLINE_APPROVAL_PROMPT) != "APPROVE":
-        return False
+    latest = configured
+
+    def save(question, value):
+        nonlocal latest
+        updated = publish_confirmed_snapshot(answers, configured, latest, [confirmed], show=show)
+        if updated != latest and options.get("profile_updated") is not None:
+            options["profile_updated"](updated)
+        latest = updated
+        if evidence is not None:
+            evidence.refresh_answers(latest)
+
+    resolved = resolve_required(schema, {}, ask=ask, show=show, evidence_tools=evidence,
+                                confirmed=confirmed, on_answer=save)
+    while True:
+        reply = resolved["f001"].value if "f001" in resolved else ""
+        show(json.dumps({"actions": [{"field": "f001", "value": reply}]}))
+        decision = ask(prompts.OFFLINE_APPROVAL_PROMPT)
+        if decision == "APPROVE":
+            break
+        if not decision.startswith("REVISE "):
+            return False
+        outcome, target, value = choose_correction(schema, decision[7:], ask=ask, show=show)
+        if outcome == "CANCEL":
+            return False
+        if outcome == "APPLY":
+            resolved.pop("f001", None)
+            if value is not None:
+                field_id, mapping = correction_mapping(target, value)
+                resolved[field_id] = mapping
+                confirmed[question] = value
+                save(question, value)
+                show(f"Confirmed correction: {question!r} = {value!r}")
     show("Verified 1 approved control locally.")
     if ask(prompts.OFFLINE_REVIEW_PROMPT) != "REVIEWED":
         return False
-    updated = publish_reviewed_snapshot(answers, configured, configured, [confirmed], show=show)
-    if updated != configured and options.get("profile_updated") is not None:
-        options["profile_updated"](updated)
     if options.get("max_pages") == 2:
         return ask(prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually")) == "FINISH"
     return True
@@ -253,7 +278,7 @@ class UIHTTPTests(unittest.TestCase):
         self.assertIsNone(rows["Unknown"]["confirmed_at"])
 
     def assert_live_reviewed_answer(self, question, answer):
-        self.assertNotIn(question, [r["question"] for r in self.state()["profile"]["answers"]])
+        self.assertEqual({r["question"]: r["answer"] for r in self.state()["profile"]["answers"]}[question], answer)
         self.answer("REVIEWED")
         expected = prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually")
         state = self.wait(lambda s: s["run"]["prompt"] and s["run"]["prompt"]["text"] == expected)
@@ -357,6 +382,28 @@ class UIHTTPTests(unittest.TestCase):
         rows = {r["question"]: r for r in final["profile"]["answers"]}
         self.assertEqual(rows["Languages"]["answer"], "Python, SQL and Java")
         self.assertFalse(rows["Languages"]["needs_review"])
+
+    def test_live_answer_and_written_correction_survive_cancel(self):
+        self.profile()
+        self.post("/api/applications", {"url": "https://jobs.example.com/app"})
+        for value in ("START", "y", "CONTINUE", "RESOLVE", "ANSWER", "English"):
+            self.answer(value)
+        state = self.wait(lambda s: s["run"]["prompt"] and
+                          s["run"]["prompt"]["text"] == prompts.OFFLINE_APPROVAL_PROMPT)
+        self.assertEqual({row["question"]: row["answer"] for row in state["profile"]["answers"]}["Languages"], "English")
+        self.assertEqual(load_common_answers(self.service.profile.answers)["Languages"], "English")
+        self.answer("REVISE Languages is wrong, should be French instead")
+        state = self.wait(lambda s: s["run"]["prompt"] and
+                          s["run"]["prompt"]["text"] == prompts.DRAFT_CORRECTION_CONFIRM)
+        self.assertEqual({row["question"]: row["answer"] for row in state["profile"]["answers"]}["Languages"], "English")
+        self.answer("APPLY")
+        state = self.wait(lambda s: s["run"]["prompt"] and
+                          s["run"]["prompt"]["text"] == prompts.OFFLINE_APPROVAL_PROMPT)
+        self.assertEqual({row["question"]: row["answer"] for row in state["profile"]["answers"]}["Languages"], "French")
+        self.assertEqual(load_common_answers(self.service.profile.answers)["Languages"], "French")
+        self.answer("CANCEL")
+        final = self.wait(lambda s: not s["busy"])
+        self.assertEqual({row["question"]: row["answer"] for row in final["profile"]["answers"]}["Languages"], "French")
 
     def test_execution_failure_reports_field_and_tracker_checkpoint(self):
         self.profile()

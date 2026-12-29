@@ -75,7 +75,7 @@ def question_answer(question, value):
 
 
 def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None, evidence_tools=None,
-                     observe=None, include_optional=False, confirmed_fields=None):
+                     observe=None, include_optional=False, confirmed_fields=None, on_answer=None):
     """Ask for exact human answers; blank skips. Never infer or transmit values."""
     result = dict(permitted)
     groups = list(_groups(schema))
@@ -154,6 +154,26 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
             confirmed[question] = value
         if confirmed_fields is not None:
             confirmed_fields[selected.id] = question
+        if on_answer is not None:
+            on_answer(question, value)
         show("Selected answer (pending page approval):\n" + question_answer(question, value)
              + "\nSource: " + source)
     return result
+
+
+def correction_targets(schema):
+    """Eligible field/group targets for local, explicit corrections."""
+    groups = list(_groups(schema))
+    counts = Counter(_question(f, g).casefold().strip() for f, g in groups)
+    return [(field, group, _question(field, group), _options(field, group))
+            for field, group in groups if _eligible(field, group, _question(field, group), counts)]
+
+
+def correction_mapping(target, value):
+    field, group, question, options = target
+    if (not isinstance(value, str) or not value.strip() or len(value) > 4000
+            or (options is not None and value not in options)):
+        raise ValueError("Enter a nonblank answer or an exact supported choice.")
+    selected = next(f for f in group if f.label == value) if field.kind == "radio" else field
+    action = {"select": "select", "aria_listbox": "aria_select", "checkbox": "check", "radio": "check"}.get(field.kind, "fill")
+    return selected.id, Mapping(action, "configured_answer", "true" if field.kind == "radio" else value)

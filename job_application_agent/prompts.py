@@ -194,7 +194,11 @@ SAVE_ANSWER_PROMPT = 'Type SAVE to remember this answer locally, or press Enter 
 
 RESUME_REUSE_PROMPT = 'Resume unchanged since last time? [y/N] '
 
-OFFLINE_APPROVAL_PROMPT = 'APPROVE exact offline actions, or CANCEL: '
+OFFLINE_APPROVAL_PROMPT = 'APPROVE exact offline actions, REVISE with written feedback, or CANCEL: '
+DRAFT_FEEDBACK_PROMPT = 'Enter written feedback for this draft (blank to return): '
+DRAFT_FEEDBACK_FIELD = 'Enter the field ID or exact question to correct (blank to return): '
+DRAFT_FEEDBACK_VALUE = 'Enter the exact replacement answer, or SKIP FIELD to omit the action (blank to return): '
+DRAFT_CORRECTION_CONFIRM = 'APPLY the displayed correction, BACK to keep the draft, or CANCEL: '
 
 OFFLINE_REVIEW_PROMPT = 'Review offline browser: REVIEWED or CANCEL: '
 

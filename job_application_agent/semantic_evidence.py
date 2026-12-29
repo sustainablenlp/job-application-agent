@@ -95,9 +95,13 @@ class SemanticEvidenceSearch:
     def __init__(self, candidates, answers, *, client, model, ask=input, show=print):
         if client is None or not isinstance(model, str) or not model.strip():
             raise ValueError("Managed semantic search requires a client and model.")
-        self._rows, self._by_id = _sources(candidates, answers)
+        self._candidates = candidates
+        self.refresh_answers(answers)
         self._client, self._model = client, model
         self._ask, self._show = ask, show
+
+    def refresh_answers(self, answers):
+        self._rows, self._by_id = _sources(self._candidates, answers)
 
     def search(self, query):
         if not isinstance(query, str) or not query.strip() or len(query) > 500:

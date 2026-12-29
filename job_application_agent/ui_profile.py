@@ -156,10 +156,10 @@ class UIProfile:
             self.store.sync_answers(load_common_answers(self.answers), self.digest())
             self._answers_updated_at = _mtime(self.answers)
 
-    def sync_reviewed_answers(self, run_digest, snapshot):
+    def sync_confirmed_answers(self, run_digest, snapshot):
         current = load_common_answers(self.answers)
         digest = self.digest()
         if current != snapshot or digest != run_digest:
-            raise ValueError("Profile changed while publishing an approved snapshot.")
+            raise ValueError("Profile changed while publishing a confirmed answer snapshot.")
         self.store.sync_answers(current, digest, confirm_changes=True)
         self._answers_updated_at = _mtime(self.answers)

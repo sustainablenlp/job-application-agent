@@ -96,7 +96,13 @@ class MultiPageTests(unittest.TestCase):
         second = replace(first.fields[0], id="f002", name="other", label="Additional skills")
         self.snapshots.side_effect = [replace(first, fields=(*first.fields, second))]
         context = []
+        published = []
         decisions = iter(["RESOLVE", "ANSWER", "Built services", "SEARCH", "USE draft", "APPROVE", "REVIEWED"])
+
+        def publish(pages):
+            snapshot = {"Database experience": "SQL", **pages[-1]}
+            published.append(snapshot)
+            return snapshot
 
         def ask(prompt):
             if prompt == prompts.OFFLINE_APPROVAL_PROMPT:
@@ -114,13 +120,19 @@ class MultiPageTests(unittest.TestCase):
             selected_model = "gpt-6.2-sol"
             reviewed = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, selected_model,
                 {"section_skills": ["Python"]}, {"Database experience": "SQL"}, b"pdf", max_pages=1,
-                online_paths=(), semantic_search=True, ask=ask, show=context.append)
+                online_paths=(), semantic_search=True, ask=ask, show=context.append, on_confirmed=publish)
+        self.assertEqual(published, [
+            {"Database experience": "SQL", "Describe your work": "Built services"},
+            {"Database experience": "SQL", "Describe your work": "Built services", "Additional skills": "Python and SQL"},
+        ])
+        self.assertIn({"id": "q002", "kind": "answer", "question": "Describe your work",
+                       "answer": "Built services"}, json.loads(search.call_args.args[2])["candidates"])
         search.assert_called_once()
         self.assertEqual(search.call_args.args[1]["agent"]["model"], selected_model)
         self.assertEqual(self.draft.call_args.args[2], selected_model)
         self.assertEqual(reviewed, [{"Describe your work": "Built services", "Additional skills": "Python and SQL"}])
 
-    def test_wrapper_caches_only_executed_and_reviewed_answers_even_if_later_page_cancelled(self):
+    def test_wrapper_caches_each_confirmed_answer_even_if_later_page_cancelled(self):
         for cancel in (False, True):
             with self.subTest(cancel=cancel), TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -135,7 +147,12 @@ class MultiPageTests(unittest.TestCase):
                 published = []
                 first = {"Database experience": "SQL", "Describe your work": "Built services"}
 
+                expected = {**first, "Additional skills": "Python and SQL"}
+
                 def reply(prompt):
+                    if prompt == prompts.OFFLINE_APPROVAL_PROMPT:
+                        self.assertIn(json.loads(answers.read_text()), [first, expected])
+                        self.assertTrue(published)
                     if prompt == prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually"):
                         self.assertEqual(published, [first])
                         self.assertEqual(json.loads(answers.read_text()), first)
@@ -159,14 +176,59 @@ class MultiPageTests(unittest.TestCase):
                                              profile_updated=lambda snapshot: published.append(snapshot))
                 self.assertEqual(result, not cancel)
                 saved = json.loads(answers.read_text())
-                expected = {"Database experience": "SQL", "Describe your work": "Built services"}
-                if not cancel:
-                    expected["Additional skills"] = "Python and SQL"
                 self.assertEqual(saved, expected)
-                self.assertEqual(published, [first] if cancel else [first, expected])
+                self.assertEqual(published, [first, expected])
                 self.assertIn({"id": "q002", "kind": "answer", "question": "Describe your work",
                                "answer": "Built services"}, json.loads(search.call_args.args[2])["candidates"])
                 self.assertNotIn(prompts.SAVE_ANSWER_PROMPT, [call.args[0] for call in ask.call_args_list])
+
+    def test_written_feedback_replans_corrected_mapping_before_execution(self):
+        self.snapshots.side_effect = [form("GitHub URL")]
+        old, new = "https://github.com/old", "https://github.com/new"
+        decisions = iter(["RESOLVE", old, f"REVISE Github link is wrong, should be {new} instead",
+                          "APPLY", "APPROVE", "REVIEWED"])
+        snapshots = []
+
+        def publish(pages):
+            snapshots.append(dict(pages[-1]))
+            return snapshots[-1]
+
+        def ask(prompt):
+            if prompt in (prompts.OFFLINE_APPROVAL_PROMPT, prompts.DRAFT_CORRECTION_CONFIRM):
+                self.execute.assert_not_called()
+            return next(decisions)
+
+        result = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
+                               {}, {}, b"pdf", max_pages=1, online_paths=(), semantic_search=False,
+                               ask=ask, show=self.show, on_confirmed=publish)
+        self.assertEqual(result, [{"GitHub URL": new}])
+        self.assertEqual(snapshots, [{"GitHub URL": old}, {"GitHub URL": new}])
+        self.assertEqual(self.draft.call_count, 2)
+        self.assertEqual(self.execute.call_count, 1)
+        self.assertEqual(self.execute.call_args.args[3]["f001"].value, new)
+
+    def test_answer_saved_before_failed_execution(self):
+        self.snapshots.side_effect = [form("First name")]
+        self.execute.side_effect = ManagedError("Synthetic offline failure")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            resume, answers, cache = root / "resume.pdf", root / "answers.json", root / "cache.json"
+            resume.write_bytes(b"%PDF-synthetic")
+            answers.write_text("{}")
+            published = []
+            with (
+                patch("playwright.sync_api.sync_playwright", return_value=MagicMock()),
+                patch("job_application_agent.approved_executor.launch_chromium", return_value=Mock()),
+                patch("job_application_agent.approved_executor.open_application", return_value=(self.context, self.page)),
+                patch("job_application_agent.approved_executor.cached_resume_candidates", return_value={}),
+                self.assertRaisesRegex(ManagedError, "Synthetic offline failure")
+            ):
+                prepare_offline(self.client, URL, MODEL, resume, answers, cache, max_pages=1,
+                                semantic_search=False,
+                                ask=Mock(side_effect=["START", "CONTINUE", "RESOLVE", "Test", "APPROVE"]),
+                                show=self.show, profile_updated=published.append)
+            self.assertEqual(published, [{"First name": "Test"}])
+            self.assertEqual(json.loads(answers.read_text()), {"First name": "Test"})
 
     def test_cancel_new_page_approval_prevents_second_execution(self):
         self.assertIsNone(self.run_pages([form("First"), form("Second")], [

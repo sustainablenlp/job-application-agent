@@ -107,8 +107,8 @@ def remember_answers(path, baseline, confirmed, *, ask=input, show=print, automa
     return _replace_answers(path, baseline, updated)
 
 
-def publish_reviewed_snapshot(path, baseline, previous, pages, *, show=print):
-    """Reconcile the cumulative reviewed pages against the original answer bank.
+def publish_confirmed_snapshot(path, baseline, previous, pages, *, show=print):
+    """Reconcile explicit confirmations (including the active page) against the pre-run bank.
 
     A later contradictory page withdraws only what this run learned, restoring
     any pre-existing entry. The previous published snapshot protects concurrent
@@ -118,3 +118,7 @@ def publish_reviewed_snapshot(path, baseline, previous, pages, *, show=print):
     updated = _updated_answers(baseline, learned, automatic=True, show=show)
     _replace_answers(path, previous, updated)
     return updated
+
+
+# Compatibility for callers that only publish after page review.
+publish_reviewed_snapshot = publish_confirmed_snapshot

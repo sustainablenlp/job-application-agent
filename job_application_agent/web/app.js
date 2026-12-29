@@ -9,7 +9,7 @@ const statuses = {
 };
 const decisionLabels = {
   START: "Prepare & open Chromium", CONTINUE: "Continue", RESOLVE: "Answer questions",
-  APPROVE: "Approve offline actions", REVIEWED: "Reviewed in Chromium",
+  APPROVE: "Approve offline actions", REVISE: "Revise draft", APPLY: "Confirm correction", BACK: "Keep current draft", REVIEWED: "Reviewed in Chromium",
   NEXT: "Next page", FINISH: "Finish preparation", CANCEL: "Cancel",
   "CLICK NEXT": "Approve Next click", TRANSMIT: "Authorize manual online",
   SEARCH: "Authorize semantic search", ANSWER: "Answer directly", SAVE: "Save this answer", y: "Reuse cache", n: "Refresh extraction",
@@ -232,9 +232,22 @@ function renderPrompt(run) {
     }
   });
   if (prompt.choices) {
-    prompt.choices.forEach((value, index) => controls.append(responseButton(
+    prompt.choices.filter(value => value !== "REVISE").forEach((value, index) => controls.append(responseButton(
       decisionLabels[value] ?? value, value === "CANCEL" ? "danger" : index === 0 ? "primary" : "secondary",
       () => submit(value))));
+    if (prompt.choices.includes("REVISE")) {
+      const feedback = node("textarea");
+      feedback.placeholder = "e.g. GitHub link is wrong, should be https://github.com/my-profile instead";
+      feedback.maxLength = 3993; feedback.rows = 3;
+      feedback.setAttribute("aria-label", "Feedback on draft");
+      feedback.className = "draft-feedback";
+      const revise = responseButton("Revise draft", "secondary", () => {
+        if (feedback.value.trim()) submit("REVISE " + feedback.value.trim());
+      });
+      revise.disabled = true;
+      feedback.addEventListener("input", () => { revise.disabled = !feedback.value.trim(); });
+      controls.append(feedback, revise);
+    }
   } else {
     const input = node("textarea"); input.placeholder = "Enter an answer or source reference…";
     input.maxLength = 4000; input.setAttribute("aria-label", "Your answer");

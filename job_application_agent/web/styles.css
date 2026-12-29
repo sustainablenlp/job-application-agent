@@ -8,3 +8,5 @@
 @media(max-width:500px){h1{font-size:16px}.brand-mark{width:34px;height:34px}.header-status{font-size:11px}.answer-table{min-width:490px}.answer-header,.section-head{align-items:flex-start}.actions .button{flex:1}}
 
 .confirm-answer{display:flex;margin-top:5px;min-height:30px;padding:5px 8px;font-size:12px;white-space:nowrap}.confirm-answer[hidden],#empty-answers[hidden]{display:none}
+
+.draft-feedback{flex-basis:100%;width:100%;resize:vertical}

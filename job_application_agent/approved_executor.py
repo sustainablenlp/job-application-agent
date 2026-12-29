@@ -4,7 +4,8 @@ from pathlib import Path
 
 from job_application_agent import prompts
 from job_application_agent.discovery import COMPOSITE_TEXT_SELECTOR, NATIVE_FILL_CONTROL, inspect_page
-from job_application_agent.human_evidence import question_answer
+from job_application_agent.human_evidence import question_answer, correction_mapping
+from job_application_agent.draft_feedback import choose_correction
 from job_application_agent.managed import ManagedError
 from job_application_agent.tools import (
     snapshot_form as snapshot_after_handoff, confirm as _manual_decision,
@@ -12,7 +13,7 @@ from job_application_agent.tools import (
     load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers,
     launch_chromium, open_application, validate_application_url as validate_url,
     validate_post_paths, load_upload_receipt_contract, upload_expectation as make_upload_expectation,
-    publish_reviewed_snapshot, execute_approved_plan, click_next_offline,
+    publish_confirmed_snapshot, execute_approved_plan, click_next_offline,
     ask_questions, evidence_session, needs_human_input,
 )
 from job_application_agent.telemetry import span
@@ -165,8 +166,8 @@ def validate_page_limit(max_pages):
 
 
 def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, semantic_search, ask, show,
-                  capture=None, cancelled=None, evidence_answers=None):
-    """One schema, one fresh plan, one approval and one review."""
+                  capture=None, cancelled=None, evidence_answers=None, on_answer=None):
+    """One schema, revisable draft, final plan approval and browser review."""
     confirmed, confirmed_fields = {}, {}
     manual_selectors = [field for field in schema.fields if field.kind == "combobox"]
 
@@ -180,6 +181,14 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
                  "set them during manual sign-in/navigation before CONTINUE on a fresh or resumed attempt. Do not submit.")
 
     feedback = capture.pages[-1] if capture is not None else None
+    evidence_tools = None
+
+    def answer_confirmed(question, value):
+        if on_answer is not None:
+            latest = on_answer(question, value)
+            if evidence_tools is not None and latest is not None:
+                evidence_tools.refresh_answers(latest)
+
     if capture is not None:
         capture.phase("mapping")
     with span("mapping"):
@@ -194,36 +203,82 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
             if not _manual_decision(prompts.RESOLVE_QUESTIONS_PROMPT, "RESOLVE", ask, show):
                 resolution.finish("cancelled")
                 return None
-            evidence_tools = None
+            if on_answer is not None:
+                show("Valid answers you enter or explicitly select are saved to your local profile immediately when reusable; "
+                     "conflicts and sensitive or application-specific answers are excluded. Browser actions still require approval.")
             if semantic_search:
                 evidence_tools = evidence_session(candidates, configured if evidence_answers is None else evidence_answers,
                                                   client=client, model=model, ask=ask, show=show)
             permitted = ask_questions(schema, permitted, ask=ask, show=show,
                                       confirmed=confirmed, confirmed_fields=confirmed_fields,
-                                      evidence_tools=evidence_tools, include_optional=True,
+                                      evidence_tools=evidence_tools, include_optional=True, on_answer=answer_confirmed,
                                       **({"observe": feedback.resolved} if feedback is not None else {}))
-    if capture is not None:
-        capture.phase("planning")
-    with span("planning"):
-        plan = draft_discovered_plan(client, schema, model, permitted=permitted, show=show)
-    if feedback is not None:
-        feedback.planned(plan)
-        capture.phase("approval")
-    # Each ask consumes the UI prompt context. Review every resolved question
-    # again with the final per-page plan, not just the last entered answer.
-    planned = {a.field for a in plan.actions if a.action != "skip"}
-    if confirmed_fields:
-        show("Review resolved questions for this page:")
-        for field, question in confirmed_fields.items():
-            disposition = "Planned for filling" if field in planned else "Skipped by the plan (not applied)"
-            show(disposition + "\n" + question_answer(question, confirmed[question]))
-    show_manual_selectors()
-    show(plan.as_json())
-    show("Resume SHA-256: " + hashlib.sha256(pdf).hexdigest())
-    with span("approval") as approval:
-        if not _manual_decision(prompts.OFFLINE_APPROVAL_PROMPT, "APPROVE", ask, show):
-            approval.finish("cancelled")
+    def make_plan():
+        if capture is not None:
+            capture.phase("planning")
+        with span("planning"):
+            draft = draft_discovered_plan(client, schema, model, permitted=permitted, show=show)
+        if feedback is not None:
+            feedback.planned(draft)
+            capture.phase("approval")
+        return draft
+
+    plan = make_plan()
+    revisions = 0
+    while True:
+        planned = {a.field for a in plan.actions if a.action != "skip"}
+        if confirmed_fields:
+            show("Review resolved questions for this page:")
+            for field, question in confirmed_fields.items():
+                disposition = "Planned for filling" if field in planned else "Skipped by the plan (not applied)"
+                show(disposition + "\n" + question_answer(question, confirmed[question]))
+        show_manual_selectors()
+        show("Draft field labels (use a field ID or exact question in feedback):")
+        for field in schema.fields:
+            show(f"{field.id}: {(getattr(field, 'group', '') or field.label) if field.kind == 'radio' else field.label!r}")
+        show(plan.as_json())
+        show("Resume SHA-256: " + hashlib.sha256(pdf).hexdigest())
+        with span("approval") as approval:
+            decision = ask(prompts.OFFLINE_APPROVAL_PROMPT).strip()
+            if decision.upper() == "APPROVE":
+                break
+            approval.finish("cancelled" if decision.upper() == "CANCEL" else "not_completed")
+        if not (decision.upper() == "REVISE" or decision.upper().startswith("REVISE ")):
             return None
+        if revisions >= 10:
+            show("Draft revision limit reached; approve this draft or cancel.")
+            continue
+        text = decision[7:].strip() if len(decision) > 6 else ask(prompts.DRAFT_FEEDBACK_PROMPT).strip()
+        if not text:
+            continue
+        show("Written feedback is interpreted locally. Corrected values are not sent to the managed planner.")
+        with span("human_resolution") as revision:
+            outcome, target, value = choose_correction(schema, text, ask=ask, show=show)
+            if outcome == "CANCEL":
+                revision.finish("cancelled")
+                return None
+            if outcome != "APPLY":
+                revision.finish("not_completed")
+                continue
+            _, group, question, _ = target
+            for member in group:
+                permitted.pop(member.id, None)
+            if value is not None:
+                field_id, mapping = correction_mapping(target, value)
+                for member in group:
+                    confirmed_fields.pop(member.id, None)
+                permitted[field_id] = mapping
+                confirmed[question] = value
+                confirmed_fields[field_id] = question
+                if feedback is not None:
+                    feedback.resolved(field_id, "supplied", mapping.action)
+                answer_confirmed(question, value)
+                show("Confirmed correction:\n" + question_answer(question, value))
+            else:
+                show(f"Confirmed correction: skip {question!r}; previously confirmed profile answers are retained.")
+        revisions += 1
+        plan = make_plan()
+        show("Revised draft ready. Review and approve the new exact actions before execution.")
     if capture is not None:
         capture.phase("execution")
     def observe_execution(field_id, phase):
@@ -241,16 +296,13 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
         capture.phase("review")
     show(f"Verified {count} approved controls locally. No server upload or submission verified.")
     show_manual_selectors()
-    if confirmed_fields:
-        show("Reviewing this page also authorizes caching its reusable, non-conflicting resolved answers "
-             "in the local Seed User Profile. Sensitive or application-specific questions are excluded.")
     with span("review") as review:
         if not _manual_decision(prompts.OFFLINE_REVIEW_PROMPT, "REVIEWED", ask, show):
             review.finish("cancelled")
             return None
     if capture is not None:
         capture.reviewed()
-    # A typed answer skipped by the managed plan was not executed/reviewed.
+    # Return executed/reviewed pairs for callers; explicitly confirmed memory was published earlier.
     return {question: confirmed[question] for field, question in confirmed_fields.items() if field in planned}
 
 
@@ -265,18 +317,27 @@ def _next_page_decision(ask, show, *, auto_next=False):
 
 def prepare_pages(client, context, page, host, url, model, candidates, configured, pdf, *,
                   max_pages, online_paths, semantic_search, ask, show, upload_expectation=None, capture=None,
-                  auto_next=False, cancelled=None, on_reviewed=None):
-    """Prepare and publish reviewed page snapshots in an isolated browser.
+                  auto_next=False, cancelled=None, on_confirmed=None):
+    """Prepare pages and publish explicit answer confirmations before page execution.
 
     Field IDs and approvals never carry across pages. The original profile
-    remains the deterministic mapping baseline; reviewed additions become
-    available to later, separately authorized semantic searches.
+    remains the deterministic mapping baseline; confirmed additions become
+    available to later, separately authorized searches, including this page.
     """
     from job_application_agent.tools import manual_transition
     validate_navigation_options(max_pages, auto_next, online_paths)
     seen = set()
     reviewed = []
+    learned_pages = []
     latest_evidence = configured
+
+    def learn(question, value):
+        nonlocal latest_evidence
+        learned_pages[-1][question] = value
+        if on_confirmed is not None:
+            latest_evidence = on_confirmed(learned_pages)
+        return latest_evidence
+
     for number in range(1, max_pages + 1):
         with span("page") as page_trace:
             feedback = capture.start_page() if capture is not None else None
@@ -297,15 +358,15 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
             if feedback is not None:
                 feedback.discovered(schema, "complete")
             show(f"Preparing application page {number} (limit {max_pages}, ATS profile: {schema.ats}).")
+            learned_pages.append({})
             confirmed = _prepare_page(client, page, schema, model, candidates, configured, pdf,
                                       semantic_search=semantic_search, ask=ask, show=show, capture=capture,
-                                      cancelled=cancelled, evidence_answers=latest_evidence)
+                                      cancelled=cancelled, evidence_answers=latest_evidence,
+                                      on_answer=learn if on_confirmed is not None else None)
             if confirmed is None:
                 page_trace.finish("cancelled")
                 return None
             reviewed.append(confirmed)
-            if on_reviewed is not None and confirmed:
-                latest_evidence = on_reviewed(reviewed)
             if number == max_pages:
                 if max_pages > 1:
                     show("Page limit reached; automated preparation is finished.")
@@ -416,22 +477,22 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
                     capture.phase("answer_memory")
                 with span("answer_memory"):
                     if answers.resolve() in {resume.resolve(), cache.resolve()} or resume.read_bytes() != pdf:
-                        raise ManagedError("Profile changed during preparation; reviewed answers were not cached.")
+                        raise ManagedError("Profile changed during preparation; confirmed answers were not cached.")
                     messages = []
                     previous = latest_bank
                     try:
-                        latest_bank = publish_reviewed_snapshot(answers, configured, previous, pages, show=messages.append)
+                        latest_bank = publish_confirmed_snapshot(answers, configured, previous, pages, show=messages.append)
                         if latest_bank != previous and profile_updated is not None:
                             profile_updated(dict(latest_bank))
                     except (ValueError, OSError):
-                        raise ManagedError("Reviewed answer snapshot could not be updated; check the local profile.") from None
+                        raise ManagedError("Confirmed answer snapshot could not be updated; check the local profile.") from None
                     if not (cancelled and cancelled()):
                         for message in messages:
                             show(message)
                         if latest_bank != previous:
                             withdrawn = any(previous.get(q) != configured.get(q)
-                                            and latest_bank.get(q) != previous.get(q) for q in previous)
-                            show("Seed User Profile updated with the latest reviewed question and answer pairs.")
+                                            and latest_bank.get(q) == configured.get(q) for q in previous)
+                            show("Seed User Profile updated immediately with the latest confirmed question and answer pairs.")
                             if withdrawn:
                                 show("A conflicting newly learned answer was withdrawn; existing saved answers were preserved.")
                         else:
@@ -442,7 +503,7 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
                                      max_pages=max_pages, online_paths=online_paths,
                                      semantic_search=semantic_search, ask=ask, show=show,
                                      upload_expectation=upload_expectation, capture=capture, auto_next=auto_next,
-                                     cancelled=cancelled, on_reviewed=publish_page_answers)
+                                     cancelled=cancelled, on_confirmed=publish_page_answers)
             if reviewed is None:
                 return False
             if online_paths:

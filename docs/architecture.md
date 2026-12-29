@@ -79,7 +79,7 @@ return parse_discovered_plan(output, schema, permitted=permitted)
 | | `confirm` | Fixed confirmation/cancellation token. |
 | | `ask_questions` | Local text/choice/checkbox/radio answer entry; blank skips. |
 | | `merge_reviewed_answers` | Exclude conflicts and obvious nonportable/sensitive answers. |
-| | `publish_reviewed_snapshot` | Reconcile cumulative reviewed answers, atomically update the local bank, and publish the latest snapshot. |
+| | `publish_confirmed_snapshot` | Reconcile cumulative confirmed answers including the active page, atomically update the local bank, and publish the latest snapshot. |
 | Browser | `inspect_form` | Read-only authorized form inspection. |
 | | `launch_chromium` | Playwright Chromium launch. |
 | | `open_application` | New context for human sign-in; block service workers/downloads. |
@@ -131,7 +131,7 @@ flowchart TD
     K --> Q
     Q --> R{"Human REVIEWED?"}
     R -->|No| Stop
-    R -->|Yes| N["Publish reviewed answer snapshot; next page or finish"]
+    R -->|Yes| N["Next page or finish"]
 ```
 
 All automated browser mutations occur in isolated Chromium. The action vocabulary is intentionally narrow:
@@ -190,13 +190,13 @@ Every node and edge in the compact diagram has exactly one primary classificatio
 | B | prepare_application | Tool call | Public `tools.prepare_application` invokes `approved_executor.prepare_offline` and the shared bounded workflow. Requires an acknowledged LangSmith root trace (see section 10), validates configuration and obtains initial START, runs cached **User Profile Indexing** (load/refresh the PDF cache and load confirmed common answers), opens Chromium, then obtains CONTINUE from the operator. |
 | C | Discover form and resolve evidence | Tool call | `snapshot_form`, `map_fields`, `needs_human_input`, `ask_questions`; optionally `evidence_session` / consent-gated semantic search. Match fresh form controls against the Seed User Profile and resolve private values locally; incomplete/repeated snapshots stop. |
 | D | Managed Agent: generate plan | LLM/agent decision | `draft_form_plan` invokes a fresh OpenAI Agents API session; its only native function is `inspect_mapping`. The model selects permitted opaque action/reference pairs; the local validator rejects malformed/unpermitted proposals. |
-| E | Human approval 1 | Stopping criteria | Preview the exact locally validated plan and PDF digest. `confirm` requires APPROVE; CANCEL/decline stops before execution. |
+| E | Human approval 1 | Stopping criteria | Preview the exact locally validated plan and PDF digest. APPROVE is required before execution. REVISE accepts written feedback, confirms an exact local correction and returns to fresh planning; CANCEL stops. |
 | F | execute_approved_plan | Tool call | Public `tools.execute_approved_plan(..., approved=True)` reinforces offline isolation, validates actions/mappings/snapshot and delegates to `execute_offline`. |
 | G | Playwright Chromium | Tool call | The existing local Chromium page/locator runtime used by `execute_offline`. This is the tool's execution context, not a separate managed API tool call or a second browser launch. |
 | H | Fill / select / check / attach PDF | Tool call | Dispatch each approved `fill`, `select`, `check`, `aria_select`, or `upload` action via the constrained Playwright implementation; `skip` makes no mutation. |
 | I | Verify execution | Stopping criteria | Internal deterministic verification in `execute_offline`: compare observed values, selected options, checked states and selected PDF filename/length against approved state. Any mismatch, changed snapshot or invalid control stops; no server upload is verified. Approved controls receive a read-only actionability preflight before mutation, including native-fill eligibility and Playwright editability for text controls. A control-level Playwright rejection or timeout reports the local field ID, label and sanitized reason (no values, raw call logs or URLs). The tracker records the Offline execution checkpoint; the agent never force-fills or retries a mutation automatically. |
-| J | Human approval 2 | Stopping criteria | Review actual form in Chromium; `confirm` requires REVIEWED before accepting page-local confirmed answers or offering navigation. CANCEL/decline stops. |
-| K | Next page or final manual handoff | LLM/agent decision | **Local orchestrator routing**, not LLM reasoning: apply page limit and human NEXT/FINISH/CANCEL. If next page, use `manual_transition` or separately approved `click_next_offline`, rediscover at C, and repeat D–J. After each verified REVIEWED page, publish eligible portable answers with `publish_reviewed_snapshot` before navigation. Later consented searches use the latest snapshot; newly learned values are not automatically mapped during the same run. At loop end, close offline or call `manual_online` only with configured paths and explicit TRANSMIT. |
+| J | Human approval 2 | Stopping criteria | Review actual form in Chromium; `confirm` requires REVIEWED before offering navigation. CANCEL/decline stops. |
+| K | Next page or final manual handoff | LLM/agent decision | **Local orchestrator routing**, not LLM reasoning: apply page limit and human NEXT/FINISH/CANCEL. If next page, use `manual_transition` or separately approved `click_next_offline`, rediscover at C, and repeat D–J. Publish eligible portable answers with `publish_confirmed_snapshot` as soon as they are explicitly confirmed, independently of page review. Later consented searches (including on the current page) use the latest snapshot; newly learned values are not automatically mapped during the same run. At loop end, close offline or call `manual_online` only with configured paths and explicit TRANSMIT. |
 
 #### Edge accounting (all 10 directed edges)
 
@@ -211,7 +211,7 @@ Every node and edge in the compact diagram has exactly one primary classificatio
 | G → H | Tool call | Resolve the approved unique control for each permitted action, check the live snapshot and invoke the matching Playwright locator operation. |
 | H → I | Stopping criteria | All non-skip actions must return successfully; recheck the snapshot and verify each observed control against expected state. Failure stops rather than attempting another mutation or online retry. |
 | I → J | Stopping criteria | All deterministic verification checks must succeed before reporting local verification and requesting REVIEWED; a selected PDF is not proof of server receipt. |
-| J → K (Reviewed) | Stopping criteria | Explicit REVIEWED is required to advance to the local routing decision; cancellation does not authorize navigation or answer reuse. |
+| J → K (Reviewed) | Stopping criteria | Explicit REVIEWED is required to advance to the local routing decision; cancellation does not authorize navigation; explicitly confirmed reusable Q&A remains saved. |
 
 The two human approvals are **stopping criteria**, never model decisions or autonomous tool authorization. In the compact diagram, K represents the completion/continuation decision; the expanded flow resolves it as follows:
 
@@ -219,8 +219,8 @@ The two human approvals are **stopping criteria**, never model decisions or auto
 | --- | --- | --- |
 | NEXT within page limit | LLM/agent decision | Local routing follows the operator's NEXT choice; not an autonomous LLM decision. |
 | Manual transition / CLICK NEXT | Tool call | Execute human-controlled navigation or separately approved offline Next tool; successful transition returns to C with a fresh snapshot. |
-| FINISH or page limit reached | Stopping criteria | End the page-preparation loop; previously reviewed eligible answers are already cached. |
-| Executed + REVIEWED | Stopping criteria | Approved reusable answers are eligible for automatic local persistence; conflicting and nonportable answers are excluded. |
+| FINISH or page limit reached | Stopping criteria | End the page-preparation loop; previously confirmed eligible answers are already cached. |
+| Explicit answer entry / accepted suggestion / confirmed correction | Stopping criteria | Valid reusable Q&A is immediately persisted; conflicting and nonportable answers are excluded. Browser actions require separate approval. |
 | TRANSMIT / no configured paths / decline | Stopping criteria | Online handoff requires configured exact POST allowlist and explicit TRANSMIT. No configured paths finishes offline; declining an offered handoff cancels. |
 | Authorized manual online handoff | Tool call | `manual_online` permits only restricted, human-controlled online actions. The agent never automates final submission. |
 | Cancellation, timeout, invalid state or verification failure | Stopping criteria | Stop at the relevant gate/checkpoint, close Chromium and record attempt outcome in the dashboard. Never infer successful submission. |
@@ -242,14 +242,16 @@ flowchart TD
     E --> F{"Unanswered questions?"}
     F -->|Yes| G["Answer directly or authorize collective semantic search; show Q&A pair"]
     F -->|No| H["OpenAI Agents API planner"]
-    G --> H
+    G --> M["Publish confirmed Q&A; refresh dashboard"]
+    M --> H
     H --> I{"Approval 1: validate and APPROVE plan?"}
+    I -->|Revise| Y["Preview and confirm local field correction"]
+    Y --> M
     I -->|Yes| J["execute_approved_plan: Playwright fill / select / check / attach"]
     I -->|Cancel| X["Stop attempt"]
     J --> K{"Approval 2: review actual form / REVIEWED?"}
     K -->|Cancel| X
-    K -->|Yes| M["Publish latest reviewed answer snapshot; refresh dashboard"]
-    M --> L{"Another page?"}
+    K -->|Yes| L{"Another page?"}
     L -->|NEXT| D
     L -->|FINISH or limit| N{"Online handoff configured and TRANSMIT authorized?"}
     N -->|Yes| O["Human-only network handoff / manual submission"]
@@ -271,16 +273,18 @@ flowchart TD
     C --> D["Isolate browser / snapshot_form"]
     D --> E["map_fields: private evidence"]
     E --> F["ask_questions: Answer directly or consent to LLM search"]
-    F --> G["draft_form_plan: managed opaque mapping refs"]
+    F --> N["publish_confirmed_snapshot: on each confirmation"]
+    N --> G["draft_form_plan: managed opaque mapping refs"]
     G --> H["Validate proposal and preview exact plan + PDF digest"]
     H --> I{"Approval 1: APPROVE?"}
     I -->|Yes| J["execute_approved_plan: isolated Playwright fill / select / check / attach"]
+    I -->|Revise| Y["Confirm exact local correction"]
+    Y --> N
     I -->|Cancel| X["Stop"]
     J --> K["Verify applied controls locally"]
     K --> R{"Approval 2: REVIEWED?"}
     R -->|Cancel| X
-    R -->|Yes| N["publish_reviewed_snapshot: reconcile and mirror reviewed Q&A"]
-    N --> L{"Next page?"}
+    R -->|Yes| L{"Next page?"}
     L -->|NEXT| M["Manual transition or CLICK NEXT via click_next_offline"]
     M --> D
     L -->|"FINISH or page limit"| T{"Configured online paths?"}
@@ -304,7 +308,7 @@ flowchart TD
 | 6 | Create a fresh Agents API session for this page, environment none. Native tool calls return permitted action/reference only. Validate the final proposal against snapshot and permissions. | — |
 | 7 | Show the exact local plan and PDF digest, plus all resolved question/answer pairs and provenance (including explicitly marked plan skips); require approval. | APPROVE or CANCEL |
 | 8 | Call `execute_approved_plan`: execute and verify permitted Playwright form actions (including local PDF attachment) offline. Human reviews the actual form; no server-side success claim. | REVIEWED or CANCEL |
-| 9 | Publish reusable, executed and reviewed answers immediately after each REVIEWED page, before continuation; mirror the dashboard snapshot, retain prior reviewed pages after a stop, and reconcile later conflicts against the original bank. | REVIEWED authorizes reuse; no extra save prompt |
+| 9 | Reusable answers have already been published individually at answer confirmation, including confirmed draft corrections; keep them after a stop and reconcile later conflicts against the original bank. | REVIEWED authorizes navigation; no extra save prompt |
 | 10 | Stop at the page limit or navigate. Default is human navigation. With auto-next, require one more explicit confirmation. | NEXT / FINISH / CANCEL; CLICK NEXT or CANCEL when enabled |
 | 11 | Rediscover and repeat steps 4–10. No stale actions, field IDs or newly typed answers carry automatically across pages; later authorized semantic searches can use the updated bank. | Fresh approval/review |
 | 12 | Finish offline (temporary browser closes) or, only when POST paths were explicitly configured and separately authorized, perform restricted manual online handoff. | TRANSMIT or CANCEL; human controls any online actions |
@@ -330,20 +334,21 @@ flowchart TD
     V -->|Ready or unknown / empty bank| P
     P -->|"Reuse across jobs"| M["Fresh per-page form discovery and mapping"]
     M --> F["Resolve unanswered controls"]
-    F --> W["Plan approval; offline execution and verification"]
-    W --> X{"Human REVIEWED?"}
-    X -->|Yes| L["Reconcile cumulative reviewed answers; publish live snapshot"]
+    F --> L["Reconcile each confirmed answer; publish live snapshot"]
     L --> P
-    X -->|Cancel| Z["Stop without learning this page"]
+    L --> W["Plan approval; offline execution and verification"]
+    W --> X{"Human REVIEWED?"}
+    X -->|Yes| N["Continue or finish"]
+    X -->|Cancel| Z["Stop; confirmed reusable answers remain saved"]
 ```
 
 | Component | Persistence / freshness |
 | --- | --- |
 | Resume evidence | Private extracted candidates in `resume-cache.json`, keyed by PDF SHA-256 and cache schema version. Re-extract only when changed, invalid or reuse is declined. |
 | Common questions and answers | Private canonical `answers.json`, mirrored to the dashboard's `common_answers` table (SQLite or PostgreSQL), with per-row confirmation timestamp and resume digest. Imported nonblank drafts are not eligible to start a dashboard application until individually confirmed. |
-| Load / reuse | Once before page preparation in `prepare_application`; each page maps against the initial in-memory evidence. After each verified REVIEWED page, eligible portable answers update the canonical bank and dashboard snapshot; later consented searches include the latest bank. Conflicting newly learned entries are withdrawn. The `user_profile_indexing` LangSmith span groups `answer_load` and `resume_read` without recording the profile contents. |
+| Load / reuse | Once before page preparation in `prepare_application`; each page maps against the initial in-memory evidence. At each explicit answer confirmation, eligible portable answers update the canonical bank and dashboard snapshot; later consented searches (even on the same page) include the latest bank. Conflicting newly learned entries are withdrawn. The `user_profile_indexing` LangSmith span groups `answer_load` and `resume_read` without recording the profile contents. |
 | Freshness gate | A changed resume requires individual reconfirmation of stale nonblank rows. Draft import preserves identical confirmations; confirming one row never confirms another. Unknown/null entries do not require a confirmation stamp. No fixed TTL. |
-| Per-job discovery | Employer-specific DOM, form controls and mappings are **not** cached across jobs/pages. Discovery and local mapping run fresh; only eligible, executed and reviewed answers can join the profile automatically. |
+| Per-job discovery | Employer-specific DOM, form controls and mappings are **not** cached across jobs/pages. Discovery and local mapping run fresh; only eligible explicitly confirmed answers can join the profile automatically. |
 
 **Seed User Profile** names the existing reusable local evidence and answer bank. It is a living seed, refreshed when the resume or confirmed answers change, not a frozen initial snapshot. The name does not introduce a new database, vector index or LLM extraction requirement. The compact canonical one-page diagram above stays verbatim: the indexing stage occurs inside node B, while C is fresh per-page discovery/evidence resolution.
 
@@ -371,18 +376,18 @@ flowchart TD
     I --> J
     J -->|Blank or unsupported| K["Leave unresolved"]
     J -->|Valid| T["Show selected question + answer + provenance"]
-    T --> V["Fresh plan; APPROVE; execute and verify"]
-    V --> W{"Human REVIEWED?"}
-    W -->|Yes, reusable| X["Publish reviewed snapshot"]
-    W -->|Yes, not reusable| N["Continue without learning"]
+    T --> X["Publish confirmed answer if reusable"]
     X --> P
-    W -->|Cancel| Z["Stop: do not cache this page"]
+    X --> V["Fresh plan; APPROVE; execute and verify"]
+    V --> W{"Human REVIEWED?"}
+    W -->|Yes| N["Continue or finish"]
+    W -->|Cancel| Z["Stop; confirmed reusable answers remain saved"]
 ```
 
 - Replaces SentenceTransformer and cosine similarity; no model download, embedding index or vector database.
-- The model sees the unresolved question, bounded recognized resume section excerpts and all eligible non-null/non-conflicting saved question-answer pairs jointly, including their answer values. Each later-page search sees the latest published bank, not a set of isolated per-question retrieval calls. Dedicated contact fields and browser state (cookies, selectors and application-page URLs) are not included as fields. Source text can contain personal information; inspect the exact serialized JSON preview before each `SEARCH`. Choose **Answer directly** (CLI ANSWER or Enter) to keep that question local; declining sends nothing to semantic search. The LLM cannot search arbitrary files, generate application actions or change the answer bank.
+- The model sees the unresolved question, bounded recognized resume section excerpts and all eligible non-null/non-conflicting saved question-answer pairs jointly, including their answer values. Each later search, including on the same page, sees the latest published bank, not a set of isolated per-question retrieval calls. Dedicated contact fields and browser state (cookies, selectors and application-page URLs) are not included as fields. Source text can contain personal information; inspect the exact serialized JSON preview before each `SEARCH`. Choose **Answer directly** (CLI ANSWER or Enter) to keep that question local; declining sends nothing to semantic search. The LLM cannot search arbitrary files, generate application actions or change the answer bank.
 - Each authorized search uses the same selected Agents API model as page planning in a fresh session with environment `none` and no native tools. At most 300 candidate rows and 64 KB of serialized input; larger inputs skip search without sending data. The JSON output contains up to five resume IDs and five question IDs, an optional bounded answer draft citing selected source IDs, and a conflict flag. Unknown, duplicated, cross-kind, invented or malformed references stop the search/workflow without retry. Conflicts suppress draft acceptance. The model is instructed to avoid unsupported facts; the operator verifies all content.
-- Resolve references against local source records, display the verbatim excerpt or configured value and any source-cited draft, then type `USE draft` or `USE <candidate ID>` to confirm its use, enter an independent answer, or leave blank. Both branches display the final question/answer pair and source; all resolved pairs are shown again at page approval, including plan-skipped values. Exact select/radio/checkbox option validation still applies. Only successfully executed, verified and reviewed portable answers are cached; unselected suggestions or skipped actions do not become memory. Treat LLM matching as a suggestion, never a proof of equivalence or eligibility.
+- Resolve references against local source records, display the verbatim excerpt or configured value and any source-cited draft, then type `USE draft` or `USE <candidate ID>` to confirm its use, enter an independent answer, or leave blank. Both branches display the final question/answer pair and source; all resolved pairs are shown again at page approval, including plan-skipped values. Exact select/radio/checkbox option validation still applies. Only explicitly confirmed portable answers are cached immediately, even if the plan later skips the field or execution stops; unselected suggestions and blank answers do not become memory. Treat LLM matching as a suggestion, never a proof of equivalence or eligibility.
 
 ## 5. Browser and network policies
 
@@ -414,7 +419,7 @@ LLMs should handle language ambiguity and evidence selection, not replace invari
 | `search_resume` | **Keep deterministic** | Exact keyword search remains a useful local-only fallback and supports provenance, especially when managed search is declined. |
 | `draft_form_plan` / hosted public inspection | **Already LLM-backed** | Use managed reasoning and reviewed prompts rather than another model or local reasoning loop. |
 | `inspect_form` / `snapshot_form` / ATS adapters | **Keep deterministic** | DOM structure, unique locators, native options, disabled state and snapshot identity are observable facts. LLM interpretation may assist question-to-evidence mapping, never invent selectors or controls. |
-| `resume_status`, `load_common_answers`, `merge_reviewed_answers`, `publish_reviewed_snapshot`, `remember_answers` | **Keep deterministic + human** | Hashes, parsing, conflict detection, consent, atomic persistence and nonportable-answer safeguards need exact behavior. |
+| `resume_status`, `load_common_answers`, `merge_reviewed_answers`, `publish_confirmed_snapshot`, `remember_answers` | **Keep deterministic + human** | Hashes, parsing, conflict detection, consent, atomic persistence and nonportable-answer safeguards need exact behavior. |
 | `needs_human_input`, `confirm`, `ask_questions` | **Keep human as authority** | LLMs retrieve evidence and suggest matches; they cannot answer sensitive or unsupported questions, grant consent or approve execution. |
 | Chromium actions, network routes, URL/POST policy, receipt verification | **Keep deterministic** | Capability checks, network isolation, host validation, execution and verification are safety boundaries, not language tasks. |
 
@@ -457,8 +462,8 @@ flowchart TD
     Q <-->|"APPROVE, REVIEWED, answers and other decisions"| U
     X -->|"Offline form fields and PDF attachment"| B["Separate headed Playwright Chromium"]
     U <-->|"Actual form review / manual sign-in, navigation and submission"| B
-    T -->|"Immediately publish each reviewed Q&A snapshot"| P
-    W -->|"Mirror verified snapshot before NEXT/FINISH"| D
+    T -->|"Immediately publish each confirmed Q&A snapshot"| P
+    W -->|"Mirror confirmed snapshot before next prompt"| D
     D -->|"Live profile and tracker state"| A
     A -->|"Poll approximately every 1.2 seconds"| U
     W -->|"Attempt outcome and answer review metadata"| D
@@ -472,11 +477,13 @@ flowchart TD
 | 2. Start one job | Provide HTTPS URL and optional company/job title; select LLM model from the account catalog (documented fallback if unavailable), page limit and opt-in settings. | Require fresh profile; create running attempt; start one worker. |
 | 3. Open form | START, confirm resume reuse, sign in or navigate in launched Chromium, CONTINUE. | Isolate browser; take fresh snapshot of observed controls. |
 | 4. Resolve | Answer directly or authorize joint semantic search; review the current question/answer and provenance in either branch. | Map evidence locally; for consented search, send the exact preview of cached resume and latest eligible Q&A to the selected model. The same model plans using opaque references and cannot issue browser mutations. |
-| 5. Approval 1 | APPROVE exact proposed page plan or cancel. | Call the shared `execute_approved_plan` tool to perform and verify offline Playwright fill/select/check/attach actions. |
-| 6. Approval 2 | Review actual Chromium form and confirm REVIEWED or cancel. | Accept reviewed answers only after verifying the executed controls. |
-| 7. Reuse / continue | Review the updated Common application questions table; NEXT or FINISH. | Publish canonical JSON and mirror changed answers and metadata before navigation or completion. Later searches see the updated bank; deterministic mapping uses the initial run bank. Repeat 3–7 on more pages as applicable. |
+| 5. Approval 1 | APPROVE exact proposed page plan, revise via written feedback, or cancel. | Preview a locally resolved correction, confirm it, and regenerate the plan before approval; then call the shared `execute_approved_plan` tool to perform and verify offline Playwright fill/select/check/attach actions. |
+| 6. Approval 2 | Review actual Chromium form and confirm REVIEWED or cancel. | Require review of verified controls before navigation; confirmed Q&A has already been saved. |
+| 7. Reuse / continue | Review the updated Common application questions table; NEXT or FINISH. | Canonical JSON and database mirror update at each answer confirmation, before the next question or draft. Later searches see the updated bank; deterministic mapping uses the initial run bank. Repeat 3–7 on more pages as applicable. |
 | 8. Final handoff | If exact same-host POST paths were configured, approve TRANSMIT, manually complete the reviewed form and close the tab. | Restrict permitted online requests; no automated Submit, sign-in, upload retry or submission verification. |
 | 9. Track and repeat | Mark submitted only after personally submitting; enter next job URL. | Write finished attempt status; stamp `applied_time` only on explicit human report. |
+
+At draft approval the user can enter local written feedback, such as "GitHub link is wrong, should be https://github.com/my-profile instead". The local resolver identifies one supported control and exact replacement (or skip); ambiguous text requires an explicit field and value. It previews the correction, awaits APPLY, updates the local permission mapping and applicable answer memory, and generates a fresh managed plan using only opaque references. BACK keeps the draft; CANCEL stops. Each revised draft needs independent APPROVE, and a page permits up to ten revisions. Raw feedback and corrected values are not sent to the managed planner or LangSmith. Existing conflicting saved answers are preserved.
 
 The dashboard defaults to seven pages (1–10 configurable), `gpt-6-luna` (unless `OPENAI_AGENT_MODEL` overrides it), and offering collective LLM semantic search. The model dropdown lists all IDs from the authenticated, paginated Models API, with explicit refresh and the documented Agents-model fallback if the catalog is unavailable. Catalog membership does not establish Agents API compatibility. The selected model is fixed for the attempt and reused on resume. Every semantic search still requires exact-input review and consent. The CLI uses its own defaults: one page and semantic-search opt-in. Offline Next is opt-in, after review and explicit CLICK NEXT, and cannot be combined with allowed online POST paths. Without online handoff, preparation closes the isolated browser; a local PDF attachment is not a verified server upload. Server-backed navigation and final submission require manual actions within the existing restricted online workflow. Optional upload receipt contracts and structural feedback capture remain CLI-only.
 
@@ -497,7 +504,7 @@ The default profile directory is `data/local-ui/` (ignored by Git). `resume.pdf`
 
 A stopped, interrupted or cancelled application can be resumed from the tracker after explicit reconciliation confirmation. The worker opens a fresh browser with the saved settings (including the model; old records without settings use offline-only defaults), reuses the current reviewed Seed User Profile, and the operator navigates to the saved/current form, manually selecting server-backed dropdown options before CONTINUE if needed. Discovery and approvals are fresh; no automated replay of prior actions, persisted credentials or unreviewed answers. The new run has its own trace ID and ledger run history, including previous trace IDs. Only the application row's status is reset; previously submitted or completed rows cannot be resumed.
 
-A byte-identical PDF with valid extraction cache retains its freshness timestamp. A new PDF re-extracts evidence and makes nonempty answers reviewed against the old digest stale; confirm each stale nonempty answer independently before starting another job. There is no fixed TTL, automatic answer inference, or immutable revision history. Import merges drafts into the existing bank and preserves confirmations of identical entries; changed/new nonempty entries remain unconfirmed. Each row has an independent confirm/save-unknown and remove action; the single-question confirmation endpoint compares the previous question/value and current resume digest before writing that row, and refreshes only its review stamp. An empty bank is also supported. Start/resume requires all nonempty answers to be current and confirmed. Newly learned answers are mirrored immediately after verified page review, before NEXT/FINISH, with no extra save prompt. The dashboard polls state approximately every 1.2 seconds, shows recent updates first and displays a snapshot timestamp. Later conflicting reviewed pages withdraw entries learned earlier in the same run while preserving the pre-run bank. Draft row edits remain local until that row is confirmed; importing a JSON file persists new or changed rows as drafts and does not implicitly confirm them. The UI shows the latest 200 applications and their execution history. Closing/restarting the server preserves the files/tables; orphan running attempts are marked interrupted, not automatically resumed.
+A byte-identical PDF with valid extraction cache retains its freshness timestamp. A new PDF re-extracts evidence and makes nonempty answers reviewed against the old digest stale; confirm each stale nonempty answer independently before starting another job. There is no fixed TTL, automatic answer inference, or immutable revision history. Import merges drafts into the existing bank and preserves confirmations of identical entries; changed/new nonempty entries remain unconfirmed. Each row has an independent confirm/save-unknown and remove action; the single-question confirmation endpoint compares the previous question/value and current resume digest before writing that row, and refreshes only its review stamp. An empty bank is also supported. Start/resume requires all nonempty answers to be current and confirmed. Newly learned eligible answers are mirrored immediately when entered or explicitly selected, including during the current page, with no extra save prompt. Written draft corrections are saved only after explicit correction confirmation. Confirmed eligible answers survive cancellation and execution failure independently of the browser review. The dashboard polls state approximately every 1.2 seconds, shows recent updates first and displays a snapshot timestamp. Later conflicting confirmed pages withdraw entries learned earlier in the same run while preserving the pre-run bank. Draft row edits remain local until that row is confirmed; importing a JSON file persists new or changed rows as drafts and does not implicitly confirm them. The UI shows the latest 200 applications and their execution history. Closing/restarting the server preserves the files/tables; orphan running attempts are marked interrupted, not automatically resumed.
 
 ### Optional local PostgreSQL
 

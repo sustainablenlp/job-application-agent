@@ -103,11 +103,11 @@ def confirm(prompt, positive, ask=input, show=print):
 
 
 def ask_questions(schema, permitted, *, ask=input, show=print, confirmed=None, evidence_tools=None,
-                  observe=None, include_optional=True, confirmed_fields=None):
+                  observe=None, include_optional=True, confirmed_fields=None, on_answer=None):
     from job_application_agent.human_evidence import resolve_required
     return resolve_required(schema, permitted, ask=ask, show=show, confirmed=confirmed,
                             evidence_tools=evidence_tools, observe=observe, include_optional=include_optional,
-                            confirmed_fields=confirmed_fields)
+                            confirmed_fields=confirmed_fields, on_answer=on_answer)
 
 
 def merge_reviewed_answers(pages):
@@ -120,9 +120,13 @@ def remember_answers(path, baseline, confirmed, *, ask=input, show=print, automa
     return run(path, baseline, confirmed, ask=ask, show=show, automatic=automatic)
 
 
-def publish_reviewed_snapshot(path, baseline, previous, pages, *, show=print):
-    from job_application_agent.answer_memory import publish_reviewed_snapshot as run
+def publish_confirmed_snapshot(path, baseline, previous, pages, *, show=print):
+    from job_application_agent.answer_memory import publish_confirmed_snapshot as run
     return run(path, baseline, previous, pages, show=show)
+
+
+def publish_reviewed_snapshot(path, baseline, previous, pages, *, show=print):
+    return publish_confirmed_snapshot(path, baseline, previous, pages, show=show)
 
 
 def inspect_form(url, *, headed=False, settle_ms=1500, human_login=False, ask=input, show=print):
@@ -294,7 +298,8 @@ TOOL_CATALOG = tuple(ToolSpec(*row) for row in (
     ("ask_questions", "human+local", "Collect input for unresolved controls, never infer."),
     ("merge_reviewed_answers", "local", "Exclude contradictory/nonportable confirmations."),
     ("remember_answers", "human+local", "Persist reviewed reusable answers with conflict checks."),
-    ("publish_reviewed_snapshot", "local", "Reconcile and atomically publish the latest reviewed answer bank."),
+    ("publish_confirmed_snapshot", "local", "Reconcile and atomically publish the latest explicitly confirmed answer bank."),
+    ("publish_reviewed_snapshot", "local", "Compatibility alias for publish_confirmed_snapshot."),
     ("inspect_form", "local", "Read-only authorized form inspection."),
     ("launch_chromium", "local", "Launch Playwright Chromium."),
     ("open_application", "human+local", "Open fresh context for human sign-in."),

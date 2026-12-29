@@ -12,6 +12,11 @@ class EvidenceTools:
         self._answers = answers
         self._semantic = semantic_search
 
+    def refresh_answers(self, answers):
+        self._answers = answers
+        if self._semantic is not None:
+            self._semantic.refresh_answers(answers)
+
     def call(self, name, arguments):
         if name not in {tool["name"] for tool in TOOL_SCHEMAS}:
             raise ValueError("Unknown evidence tool.")
