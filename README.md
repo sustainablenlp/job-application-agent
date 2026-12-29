@@ -50,14 +50,14 @@ Enter a job application URL, and optionally its company and job title. Expand **
 
 The account model catalog may include models incompatible with managed Agents sessions. The API reports incompatibility; the app does not silently switch models. `OPENAI_AGENT_MODEL` can override the initial default. The selected model drives both managed planning and authorized semantic search and is saved with the attempt.
 
-Select **Start application**, then **Prepare & open Chromium** when prompted. Choose **Reuse cache** for unchanged resume evidence or refresh extraction. Handle sign-in and initial navigation manually, then select **Continue**. Choose **Answer questions** when prompted to resolve unfamiliar controls.
+Select **Start application**, then **Prepare & open Chromium** when prompted. Choose **Reuse cache** for unchanged resume evidence or refresh extraction. Handle sign-in and initial navigation manually. Choose server-backed searchable dropdowns (e.g. the Workday phone country code) manually while the browser is online, then select **Continue**. Choose **Answer questions** when prompted to resolve unfamiliar controls.
 
 For each unresolved supported question:
 
 - **Answer directly:** enter your answer locally; no semantic-search request is made for that question.
 - **Authorize semantic search:** review the current question and exact outbound evidence preview. The selected LLM searches the cached resume and all eligible saved Q&A together. Review the cited suggestion and select `USE draft`, `USE <candidate ID>`, or type your own answer. Either branch displays the selected question, answer and source.
 
-Review the proposed page actions and select **Approve offline actions**. After the agent verifies the local form controls, inspect the actual form in Chromium and select **Reviewed in Chromium**. Each eligible answer you entered or explicitly accepted through semantic search is then saved automatically, with no separate save prompt.
+Review the proposed page actions and any manual searchable selectors, then select **Approve offline actions**. The executor checks approved controls for actionability before filling; a changed, uneditable or timed-out control stops with its local field ID/label and a sanitized reason, not raw Playwright logs. Workday select-input search boxes and other composite selectors are not treated as final text values; select their actual options yourself. After the agent verifies the local form controls, inspect the actual form in Chromium and select **Reviewed in Chromium**. Each eligible answer you entered or explicitly accepted through semantic search is then saved automatically, with no separate save prompt.
 
 ### 3. Reuse, resume and track
 
@@ -65,7 +65,7 @@ The **Common application questions** table displays the latest saved profile, wi
 
 Use **Next page** or **Finish preparation** as appropriate. For a configured online handoff, select **Authorize manual online** only after reviewing the exact permitted paths, then review and submit the form yourself. **Mark submitted** in the Application tracker only after actually submitting. Preparing or attaching a PDF locally does not prove submission or upload to a server.
 
-For a stopped, interrupted or cancelled attempt, select **Resume** on its existing tracker record. The agent reuses its saved model and workflow settings, opens a fresh browser and starts a new trace while retaining prior attempt history. Legacy records use offline-only defaults and the configured default model when no model was recorded. Sign in, reconcile any earlier persisted actions or submission, and navigate to the current form manually. Previous DOM, unapproved answers and approvals are not replayed; offline-only changes may need to be re-entered.
+For a stopped, interrupted or cancelled attempt, select **Resume** on its existing tracker record. The agent reuses its saved model and workflow settings, opens a fresh browser and starts a new trace while retaining prior attempt history. Legacy records use offline-only defaults and the configured default model when no model was recorded. Sign in, reconcile any earlier persisted actions or submission, and navigate to the current form manually. Previous DOM, unapproved answers and approvals are not replayed; offline-only changes may need to be re-entered. If a searchable selector needs online options, choose the actual dropdown option before **Continue** on resume. Only answers from previously executed, verified and reviewed pages are retained automatically.
 
 SQLite works out of the box. [Optional local PostgreSQL setup, data model and dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence) describe the ledger and run-history store and refresh policy.
 

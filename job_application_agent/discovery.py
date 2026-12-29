@@ -15,6 +15,20 @@ from job_application_agent.ats_adapters import GENERIC, select_adapter
 
 MAX_FIELDS = 200
 
+# A composite selector's internal search input is not its selected form value.
+# Reuse the same fixed marker test when validating a native fill in execution.
+COMPOSITE_TEXT_SELECTOR = (
+    '[role="combobox"],[role="listbox"],[aria-haspopup="listbox"],'
+    '[aria-autocomplete="list"],[aria-autocomplete="both"],'
+    '[data-uxi-widget-type="selectinput"],[data-uxi-multiselect-id]'
+)
+NATIVE_FILL_CONTROL = """(el, compositeSelector) =>
+    (el.tagName === 'TEXTAREA' ||
+        (el.tagName === 'INPUT' && ['text', 'email', 'url', 'tel'].includes(el.type)))
+    && !el.closest(compositeSelector)
+    && !el.readOnly && el.getAttribute('aria-readonly') !== 'true'
+"""
+
 # Evaluate only fixed discovery code; never use a model-generated selector or
 # inspect current input values, hidden inputs, cookies, storage, or page HTML.
 DISCOVER_FIELDS = r"""(preferredAttributes) => {
@@ -60,7 +74,11 @@ DISCOVER_FIELDS = r"""(preferredAttributes) => {
         const role = el.getAttribute('role');
         const controlled = el.getAttribute('aria-controls');
         const list = controlled ? document.getElementById(controlled) : null;
-        const kind = tag === 'button' && el.type === 'button' &&
+        const compositeText = (tag === 'textarea' ||
+            (tag === 'input' && ['text','email','url','tel','search'].includes(el.type))) &&
+            !!el.closest(__COMPOSITE_SELECTOR__);
+        const kind = compositeText ? 'combobox' :
+            tag === 'button' && el.type === 'button' &&
             list && list.getAttribute('role') === 'listbox' &&
             list.getAttribute('aria-multiselectable') !== 'true' &&
             (role === 'combobox' || el.getAttribute('aria-haspopup') === 'listbox') ? 'aria_listbox' :
@@ -79,7 +97,10 @@ DISCOVER_FIELDS = r"""(preferredAttributes) => {
         })) : tag === 'select' ? [...el.options].slice(0, 100)
             .map(option => ({label: clean(option.label), disabled: option.disabled ||
                 !!option.closest('optgroup[disabled]')})) : [];
-        fields.push({kind, label: label(el), group,
+        const fieldLabel = label(el);
+        const displayLabel = compositeText && /(?:^|--)countryPhoneCode$/i.test(el.id)
+            && (!fieldLabel || /^search$/i.test(fieldLabel)) ? 'Phone country code' : fieldLabel;
+        fields.push({kind, label: displayLabel, group,
             name: clean(el.getAttribute('name')),
             required: !!el.required || el.getAttribute('aria-required') === 'true',
             disabled: el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true'
@@ -89,7 +110,7 @@ DISCOVER_FIELDS = r"""(preferredAttributes) => {
     }
     return {fields: fields.slice(0, 200), truncated: fields.length > 200,
             auth, captcha, frames: frames.length};
-}"""
+}""".replace("__COMPOSITE_SELECTOR__", json.dumps(COMPOSITE_TEXT_SELECTOR))
 
 
 @dataclass(frozen=True)

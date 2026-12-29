@@ -322,6 +322,62 @@ class MultiPageIntegrationTests(unittest.TestCase):
 
 
 class ATSAdapterIntegrationTests(unittest.TestCase):
+    def test_workday_phone_code_search_input_is_not_a_native_fill(self):
+        import os
+        from playwright.sync_api import sync_playwright
+        from job_application_agent.discovery import snapshot_after_handoff
+        from job_application_agent.private_planning import private_mappings
+        from job_application_agent.discovered_planning import parse_discovered_plan
+        from job_application_agent.approved_executor import execute_offline
+        from job_application_agent.human_evidence import resolve_required
+
+        url = "https://tenant.wd1.myworkdayjobs.com/application"
+        fixture = """
+            <label>Phone number<input type="tel" id="phoneNumber" required></label>
+            <input id="phoneNumber--countryPhoneCode" placeholder="Search" autocomplete="off"
+                aria-required="true" data-uxi-widget-type="selectinput" data-uxi-multiselect-id="synthetic"
+                oninput="this.dataset.attempted='yes'; this.value=''">
+            <div role="combobox" aria-expanded="false">
+                <input id="country" aria-label="Country" aria-required="true">
+            </div>
+            <input id="company" aria-label="Company">
+        """
+        with sync_playwright() as pw:
+            options = {"headless": True}
+            if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+                options["executable_path"] = executable
+            browser = pw.chromium.launch(**options)
+            try:
+                context = browser.new_context(service_workers="block")
+                context.route("**/*", lambda route: route.fulfill(body=fixture, content_type="text/html"))
+                page = context.new_page()
+                page.goto(url)
+                schema = snapshot_after_handoff(context, page, "tenant.wd1.myworkdayjobs.com", url)
+                fields = {field.label: field for field in schema.fields if field.label}
+                self.assertEqual(fields["Phone country code"].kind, "combobox")
+                country_fields = [field for field in schema.fields if field.kind == "combobox"]
+                self.assertGreaterEqual(len(country_fields), 2)
+                permitted = private_mappings(schema, {"phone": ["5550100"]}, {
+                    "Phone country code": "1", "Country": "United States", "Search": "1", "Company": "Synthetic"})
+                self.assertEqual(set(permitted), {fields["Phone number"].id, fields["Company"].id})
+                ask = Mock(return_value="1")
+                self.assertEqual(resolve_required(schema, permitted, ask=ask, show=Mock(), include_optional=True), permitted)
+                ask.assert_not_called()
+                plan = parse_discovered_plan(json.dumps({"actions": [
+                    {"field": field.id,
+                     "action": permitted[field.id].action if field.id in permitted else "skip",
+                     "profile_key": permitted[field.id].profile_key if field.id in permitted else None}
+                    for field in schema.fields
+                ]}), schema, permitted=permitted)
+                self.assertEqual(execute_offline(page, schema, plan, permitted, b""), 2)
+                self.assertEqual(page.locator("#phoneNumber").input_value(), "5550100")
+                self.assertEqual(page.locator("#company").input_value(), "Synthetic")
+                country_code = page.locator('[id="phoneNumber--countryPhoneCode"]')
+                self.assertEqual(country_code.input_value(), "")
+                self.assertIsNone(country_code.get_attribute("data-attempted"))
+            finally:
+                browser.close()
+
     def test_workday_profile_prefers_unique_automation_id_and_verifies_local_file(self):
         import os
         from playwright.sync_api import sync_playwright

@@ -59,6 +59,18 @@ class MultiPageTests(unittest.TestCase):
                              {}, {}, b"pdf", max_pages=max_pages, online_paths=paths,
                              semantic_search=False, ask=ask, show=self.show)
 
+    def test_searchable_selector_is_manual_and_never_cached(self):
+        native = form("Additional experience")
+        selector = Field("f002", "combobox", "Phone country code", "", "", True, False,
+                         LocatorCandidate("input[id=country]", 0, 1), (), False)
+        schema = replace(native, fields=(*native.fields, selector))
+        reviewed = self.run_pages([schema], ["RESOLVE", "Built services", "APPROVE", "REVIEWED"], max_pages=1)
+        self.assertEqual(reviewed, [{"Additional experience": "Built services"}])
+        self.assertEqual(set(self.draft.call_args.kwargs["permitted"]), {"f001"})
+        self.assertIn("f002: 'Phone country code' (required)", [call.args[0] for call in self.show.call_args_list])
+        self.assertTrue(any("Searchable selectors left for manual" in call.args[0]
+                            for call in self.show.call_args_list))
+
     def test_fresh_snapshot_plan_and_typed_answers_on_each_page(self):
         first, second = form("Question one"), form("Question two")
         reviewed = self.run_pages([first, second], [

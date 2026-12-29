@@ -17,6 +17,7 @@ from job_application_agent import prompts
 from job_application_agent.tools import load_resume_evidence, load_common_answers, evidence_session, publish_reviewed_snapshot
 from job_application_agent.human_evidence import resolve_required
 from job_application_agent.local_ui import UIHTTPServer
+from job_application_agent.managed import ManagedError
 from job_application_agent.ui_runtime import LocalUI
 
 
@@ -356,6 +357,21 @@ class UIHTTPTests(unittest.TestCase):
         rows = {r["question"]: r for r in final["profile"]["answers"]}
         self.assertEqual(rows["Languages"]["answer"], "Python, SQL and Java")
         self.assertFalse(rows["Languages"]["needs_review"])
+
+    def test_execution_failure_reports_field_and_tracker_checkpoint(self):
+        self.profile()
+
+        def stopped(*args, show, **kwargs):
+            show("Executing approved offline actions; checking control actionability before filling.")
+            raise ManagedError("Offline fill failed for f002 ('Phone country code'): control is not editable.")
+
+        self.runner.side_effect = stopped
+        self.post("/api/applications", {"url": "https://jobs.example.com/app"})
+        state = self.wait(lambda s: s["run"] and not s["busy"])
+        self.assertEqual(state["run"]["status"], "failed")
+        self.assertEqual(state["applications"][0]["runs"][0]["stage"], "Offline execution")
+        self.assertIn("Phone country code", " ".join(event["text"] for event in state["run"]["events"]))
+        self.assertNotIn("Phone country code", load_common_answers(self.service.profile.answers))
 
     def test_global_cancel_releases_waiting_worker(self):
         self.profile()

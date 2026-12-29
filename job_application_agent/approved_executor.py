@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 
 from job_application_agent import prompts
-from job_application_agent.discovery import inspect_page
+from job_application_agent.discovery import COMPOSITE_TEXT_SELECTOR, NATIVE_FILL_CONTROL, inspect_page
 from job_application_agent.human_evidence import question_answer
 from job_application_agent.managed import ManagedError
 from job_application_agent.tools import (
@@ -63,31 +63,68 @@ def execute_offline(page, schema, plan, permitted, pdf, *, observe=None):
         if current.snapshot_id != schema.snapshot_id:
             raise ManagedError("Form changed; stopped. Restart discovery.")
 
-    def locate(field):
+    from playwright.sync_api import Error, TimeoutError
+
+    def field_error(field, action, reason):
+        # Local operator context only. Never include attempted values, raw
+        # Playwright error text, selectors, or page URLs in the error.
+        return ManagedError(
+            f"Offline {action.action} failed for {field.id} ({field.label or 'Unlabeled control'!r}): "
+            f"{reason}. Review this control manually before restarting or resuming; "
+            "no force-fill or automatic retry was performed."
+        )
+
+    def locate(field, action, *, for_action=False):
         loc = page.locator(field.locator.selector)
-        if loc.count() != 1 or not loc.is_visible() or not loc.is_enabled():
-            raise ManagedError("Approved control changed; stopped.")
+        if loc.count() != 1:
+            raise field_error(field, action, "approved control is missing or ambiguous")
+        if not loc.is_visible():
+            raise field_error(field, action, "approved control is not visible")
+        if not loc.is_enabled(timeout=3000):
+            raise field_error(field, action, "approved control is not enabled")
+        if for_action and action.action == "fill":
+            if not loc.evaluate(NATIVE_FILL_CONTROL, COMPOSITE_TEXT_SELECTOR, timeout=3000):
+                raise field_error(field, action, "control is not a supported native editable text field")
+            if not loc.is_editable(timeout=3000):
+                raise field_error(field, action, "control is not editable")
         return loc
+
+    def browser_failure(field, action, exc):
+        reason = ("Playwright timed out waiting for the selected control" if isinstance(exc, TimeoutError)
+                  else "Playwright could not complete the control operation")
+        return field_error(field, action, reason)
+
+    # Read-only preflight checks every approved control before the first
+    # mutation, so a known uneditable field does not leave a partial page.
+    check_snapshot()
+    for field, action in expected:
+        try:
+            locate(field, action, for_action=True)
+        except Error as exc:
+            raise browser_failure(field, action, exc) from None
 
     for field, action in expected:
         if observe is not None:
             observe(field.id, "attempted")
         check_snapshot()
-        loc = locate(field)
-        if action.action == "fill":
-            loc.fill(action.value, timeout=3000)
-        elif action.action == "select":
-            loc.select_option(label=action.value, timeout=3000)
-        elif action.action == "aria_select":
-            from job_application_agent.aria_controls import select_listbox
-            select_listbox(page, loc, action.value)
-        elif action.action == "check":
-            if not loc.evaluate("(el) => el.tagName === 'INPUT' && ['radio', 'checkbox'].includes(el.type)"):
-                raise ManagedError("Custom choice widgets are unsupported.")
-            loc.set_checked(action.value == "true", timeout=3000)
-        else:
-            loc.set_input_files({"name": "resume.pdf", "mimeType": "application/pdf",
-                                 "buffer": pdf}, timeout=3000)
+        try:
+            loc = locate(field, action, for_action=True)
+            if action.action == "fill":
+                loc.fill(action.value, timeout=3000)
+            elif action.action == "select":
+                loc.select_option(label=action.value, timeout=3000)
+            elif action.action == "aria_select":
+                from job_application_agent.aria_controls import select_listbox
+                select_listbox(page, loc, action.value)
+            elif action.action == "check":
+                if not loc.evaluate("(el) => el.tagName === 'INPUT' && ['radio', 'checkbox'].includes(el.type)"):
+                    raise field_error(field, action, "custom choice widgets are unsupported")
+                loc.set_checked(action.value == "true", timeout=3000)
+            else:
+                loc.set_input_files({"name": "resume.pdf", "mimeType": "application/pdf",
+                                     "buffer": pdf}, timeout=3000)
+        except Error as exc:
+            raise browser_failure(field, action, exc) from None
         if observe is not None:
             observe(field.id, "applied")
     with span("verification"):
@@ -95,21 +132,24 @@ def execute_offline(page, schema, plan, permitted, pdf, *, observe=None):
         for field, action in expected:
             if observe is not None:
                 observe(field.id, "verification_started")
-            loc = locate(field)
-            if action.action == "fill":
-                if loc.input_value(timeout=3000) != action.value:
-                    raise ManagedError("Field verification failed.")
-            elif action.action == "select":
-                if loc.evaluate("(el) => el.selectedOptions.length === 1 ? el.selectedOptions[0].label.replace(/\\s+/g, ' ').trim().slice(0, 200) : null") != action.value:
-                    raise ManagedError("Select verification failed.")
-            elif action.action == "aria_select":
-                from job_application_agent.aria_controls import verify_listbox
-                verify_listbox(page, loc, action.value)
-            elif action.action == "check":
-                if loc.is_checked(timeout=3000) != (action.value == "true"):
-                    raise ManagedError("Choice verification failed.")
-            elif not loc.evaluate("(el) => el.files.length === 1 && el.files[0].name === 'resume.pdf' && el.files[0].size === " + str(len(pdf))):
-                raise ManagedError("Resume selection verification failed.")
+            try:
+                loc = locate(field, action)
+                if action.action == "fill":
+                    if loc.input_value(timeout=3000) != action.value:
+                        raise field_error(field, action, "the observed value did not match the approved answer")
+                elif action.action == "select":
+                    if loc.evaluate(r"(el) => el.selectedOptions.length === 1 ? el.selectedOptions[0].label.replace(/\s+/g, ' ').trim().slice(0, 200) : null") != action.value:
+                        raise field_error(field, action, "the selected option did not match the approved answer")
+                elif action.action == "aria_select":
+                    from job_application_agent.aria_controls import verify_listbox
+                    verify_listbox(page, loc, action.value)
+                elif action.action == "check":
+                    if loc.is_checked(timeout=3000) != (action.value == "true"):
+                        raise field_error(field, action, "the checked state did not match the approved answer")
+                elif not loc.evaluate("(el) => el.files.length === 1 && el.files[0].name === 'resume.pdf' && el.files[0].size === " + str(len(pdf))):
+                    raise field_error(field, action, "the selected PDF did not match the approved attachment")
+            except Error as exc:
+                raise browser_failure(field, action, exc) from None
             if observe is not None:
                 observe(field.id, "verified")
     return len(expected)
@@ -128,6 +168,17 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
                   capture=None, cancelled=None, evidence_answers=None):
     """One schema, one fresh plan, one approval and one review."""
     confirmed, confirmed_fields = {}, {}
+    manual_selectors = [field for field in schema.fields if field.kind == "combobox"]
+
+    def show_manual_selectors():
+        if manual_selectors:
+            show("Searchable selectors left for manual selection (the agent cannot verify their selected values):")
+            for field in manual_selectors:
+                show(f"{field.id}: {field.label or 'Unlabeled searchable selector'!r}"
+                     + (" (required)" if field.required else " (optional)"))
+            show("Select the actual option in Chromium, not just search text. If choices need a server connection, "
+                 "set them during manual sign-in/navigation before CONTINUE on a fresh or resumed attempt. Do not submit.")
+
     feedback = capture.pages[-1] if capture is not None else None
     if capture is not None:
         capture.phase("mapping")
@@ -136,6 +187,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
     if feedback is not None:
         feedback.mapped(permitted)
     with span("human_resolution") as resolution:
+        show_manual_selectors()
         if needs_human_input(schema, permitted):
             if capture is not None:
                 capture.phase("resolution")
@@ -165,6 +217,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
         for field, question in confirmed_fields.items():
             disposition = "Planned for filling" if field in planned else "Skipped by the plan (not applied)"
             show(disposition + "\n" + question_answer(question, confirmed[question]))
+    show_manual_selectors()
     show(plan.as_json())
     show("Resume SHA-256: " + hashlib.sha256(pdf).hexdigest())
     with span("approval") as approval:
@@ -179,6 +232,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
         if feedback is not None:
             feedback.execution(field_id, phase)
 
+    show("Executing approved offline actions; checking control actionability before filling.")
     with span("execution"):
         count = execute_approved_plan(page, schema, plan, permitted, pdf, approved=True,
                                       **({"observe": observe_execution}
@@ -186,6 +240,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
     if capture is not None:
         capture.phase("review")
     show(f"Verified {count} approved controls locally. No server upload or submission verified.")
+    show_manual_selectors()
     if confirmed_fields:
         show("Reviewing this page also authorizes caching its reusable, non-conflicting resolved answers "
              "in the local Seed User Profile. Sensitive or application-specific questions are excluded.")
@@ -347,7 +402,8 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
             with span("browser_open"):
                 browser = launch_chromium(p, headless=False)
                 context, page = open_application(browser, url)
-            show("Sign in manually and navigate to the application. Do not fill or submit.")
+            show("Sign in manually and navigate to the application. Select any searchable dropdowns that need "
+                 "server-backed choices (for example, phone country code) before CONTINUE; do not submit.")
             with span("sign_in_confirmation") as sign_in:
                 if not _manual_decision(prompts.PREPARE_CONTINUE_PROMPT, "CONTINUE", ask, show):
                     sign_in.finish("cancelled")

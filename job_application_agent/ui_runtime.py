@@ -344,6 +344,8 @@ class LocalUI:
                 self.store.checkpoint(bridge.id, stage="Opening Chromium")
             elif message.startswith("Preparing application page "):
                 self.store.checkpoint(bridge.id, stage="Page discovery")
+            elif message.startswith("Executing approved offline actions"):
+                self.store.checkpoint(bridge.id, stage="Offline execution")
             bridge.show(message)
         def profile_updated(snapshot):
             with self._lock:
