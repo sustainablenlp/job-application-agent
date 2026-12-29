@@ -397,11 +397,13 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         expect(page.locator("#answer-count")).to_contain_text("Imported draft")
                         page.get_by_role("button", name="Save & confirm answers").click()
                         expect(page.locator("#profile-status")).to_have_text("Ready")
+                        expect(page.locator("#pages")).to_have_value("7")
+                        expect(page.locator("#semantic")).to_be_checked()
                         page.locator("#job-url").fill("https://jobs.example.com/app")
                         page.locator("#company").fill("Example")
                         page.locator("#job-title").fill("Engineer")
                         page.get_by_role("button", name="Start application").click()
-                        for label in ("Open Chromium", "Reuse cache", "Continue", "Answer questions"):
+                        for label in ("Prepare & open Chromium", "Reuse cache", "Continue", "Answer questions"):
                             page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                         page.get_by_role("textbox", name="Your answer").fill("English")
                         page.get_by_role("button", name="Send answer", exact=True).click()

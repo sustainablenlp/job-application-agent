@@ -192,3 +192,5 @@ Added sanitized LangSmith startup/finalization error classification for HTTP and
 Added safe tracker resume/reconciliation with persisted settings, stage and linked local trace history, dashboard defaults (7 pages, semantic offer enabled), consent-gated collective Q&A synthesis, and nested LangSmith parent-ID PATCH correction with expanded preflight. Prior browser state and approvals are not replayed.
 
 Fixed the managed no-environment session protocol: initial input is required in POST /agents/sessions; stream the same POST, capture the session ID, and do not send a duplicate input event. Added sanitized HTTP operation/parameter/code/request-ID diagnostics and synthetic make agents-check.
+
+Fixed browser CI regression: match the renamed Prepare & open Chromium button in the real UI fixture test and assert the new workflow defaults (7 pages and semantic search enabled).
