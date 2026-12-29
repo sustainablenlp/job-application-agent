@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from job_application_agent import prompts, tools
 from job_application_agent.approved_executor import validate_navigation_options
-from job_application_agent.managed import AgentsClient, DEFAULT_MODEL, ManagedError
+from job_application_agent.managed import AgentsClient, AGENT_MODEL_FALLBACK, DEFAULT_MODEL, ManagedError
 from job_application_agent.ui_profile import UIProfile
 from job_application_agent.ui_store import UIStore
 from job_application_agent.telemetry import TelemetryError
@@ -240,6 +240,21 @@ class LocalUI:
                     "run": self._run.state() if self._run else None, "busy": self._active(),
                     "database": self.store.backend, "model": self.default_model,
                     "submission_confirmation": prompts.UI_SUBMISSION_CONFIRM_PROMPT}
+
+    def fallback_models(self):
+        return list(dict.fromkeys((self.default_model, *AGENT_MODEL_FALLBACK)))
+
+    def available_models(self):
+        # Outside the run lock: a metadata lookup must not block prompt responses.
+        # Only IDs are returned; the API key remains in the local backend.
+        try:
+            models = self._client().list_models()
+            if not isinstance(models, (list, tuple)) or not models:
+                raise ValueError
+            models = sorted({_validate_model(model) for model in models})
+            return {"models": models, "source": "account", "default_model": self.default_model}
+        except Exception:
+            return {"models": self.fallback_models(), "source": "fallback", "default_model": self.default_model}
 
     def upload_resume(self, content):
         with self._lock:

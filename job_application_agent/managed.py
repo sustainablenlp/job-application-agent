@@ -16,14 +16,18 @@ from pathlib import Path
 from typing import Any
 from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from job_application_agent.telemetry import traced
 from job_application_agent import prompts
 
 API_URL = "https://api.openai.com/v1/agents/sessions"
+MODELS_URL = "https://api.openai.com/v1/models"
 DEFAULT_MODEL = "gpt-6-luna"
+# Documented Agents API GPT-6 models; fallback only if the account catalog is unavailable.
+AGENT_MODEL_FALLBACK = (DEFAULT_MODEL, "gpt-6-sol", "gpt-6-astra", "gpt-6.1-terra",
+                        "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra")
 RESUME_PATH = "/workspace/fixture-resume.txt"
 SYNTHETIC_PROFILE = {
     "first_name": "Alex",
@@ -178,6 +182,45 @@ class AgentsClient:
             raise ManagedError("Export OPENAI_API_KEY before running the managed agent.")
         self._key = api_key
         self._opener = build_opener(NoRedirect())
+
+    def list_models(self):
+        """Read the account catalog, including all pages, without creating a session."""
+        ids, cursors = set(), set()
+        after = None
+        try:
+            for _ in range(100):
+                params = {"limit": 1000, "order": "desc"}
+                if after is not None:
+                    params["after"] = after
+                request = Request(MODELS_URL + "?" + urlencode(params), method="GET",
+                                  headers={"Authorization": f"Bearer {self._key}", "Accept": "application/json"})
+                with self._opener.open(request, timeout=10) as response:
+                    body = response.read(4_000_001)
+                if len(body) > 4_000_000:
+                    raise ValueError
+                payload = json.loads(body)
+                if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                    raise ValueError
+                for row in payload["data"]:
+                    if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not re.fullmatch(
+                            r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", row["id"]):
+                        raise ValueError
+                    ids.add(row["id"])
+                has_more = payload.get("has_more", False)
+                if type(has_more) is not bool:
+                    raise ValueError
+                if not has_more:
+                    return sorted(ids)
+                after = payload.get("last_id")
+                if not isinstance(after, str) or not after or len(after) > 128 or after in cursors:
+                    raise ValueError
+                cursors.add(after)
+            raise ValueError
+        except HTTPError as exc:
+            exc.close()
+            raise ManagedError("OpenAI model catalog could not be loaded.") from None
+        except (URLError, OSError, ValueError, TypeError):
+            raise ManagedError("OpenAI model catalog could not be loaded.") from None
 
     def _open(self, method: str, path: str = "", body: dict | None = None, *, stream=False):
         request = Request(

@@ -115,9 +115,9 @@ def merge_reviewed_answers(pages):
     return run(pages)
 
 
-def remember_answers(path, baseline, confirmed, *, ask=input, show=print):
+def remember_answers(path, baseline, confirmed, *, ask=input, show=print, automatic=False):
     from job_application_agent.answer_memory import remember_answers as run
-    return run(path, baseline, confirmed, ask=ask, show=show)
+    return run(path, baseline, confirmed, ask=ask, show=show, automatic=automatic)
 
 
 def inspect_form(url, *, headed=False, settle_ms=1500, human_login=False, ask=input, show=print):
@@ -288,7 +288,7 @@ TOOL_CATALOG = tuple(ToolSpec(*row) for row in (
     ("confirm", "human", "Require a fixed approval or cancellation token."),
     ("ask_questions", "human+local", "Collect input for unresolved controls, never infer."),
     ("merge_reviewed_answers", "local", "Exclude contradictory/nonportable confirmations."),
-    ("remember_answers", "human+local", "Confirm and persist reusable answers."),
+    ("remember_answers", "human+local", "Persist reviewed reusable answers with conflict checks."),
     ("inspect_form", "local", "Read-only authorized form inspection."),
     ("launch_chromium", "local", "Launch Playwright Chromium."),
     ("open_application", "human+local", "Open fresh context for human sign-in."),

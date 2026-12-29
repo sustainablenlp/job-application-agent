@@ -1,11 +1,13 @@
 """Page-scoped planning, human navigation and bounded workflow checks."""
 from dataclasses import replace
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from job_application_agent import prompts
-from job_application_agent.approved_executor import prepare_pages, validate_page_limit
+from job_application_agent.approved_executor import prepare_offline, prepare_pages, validate_page_limit
 from job_application_agent.discovery import Field, FormSchema, LocatorCandidate
 from job_application_agent.discovered_planning import parse_discovered_plan
 from job_application_agent.managed import ManagedError
@@ -105,6 +107,40 @@ class MultiPageTests(unittest.TestCase):
         self.assertEqual(search.call_args.args[1]["agent"]["model"], selected_model)
         self.assertEqual(self.draft.call_args.args[2], selected_model)
         self.assertEqual(reviewed, [{"Describe your work": "Built services", "Additional skills": "Python and SQL"}])
+
+    def test_wrapper_caches_only_executed_and_reviewed_answers_even_if_later_page_cancelled(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel), TemporaryDirectory() as directory:
+                root = Path(directory)
+                resume, answers, cache = root / "resume.pdf", root / "answers.json", root / "cache.json"
+                resume.write_bytes(b"%PDF-synthetic")
+                answers.write_text('{"Database experience":"SQL"}')
+                self.snapshots.side_effect = [form("Describe your work"), form("Additional skills", url=URL + "/two")]
+                decisions = ["START", "CONTINUE", "RESOLVE", "ANSWER", "Built services",
+                             "APPROVE", "REVIEWED", "NEXT", "RESOLVE", "SEARCH", "USE draft"]
+                decisions.extend(["CANCEL"] if cancel else ["APPROVE", "REVIEWED"])
+                ask = Mock(side_effect=decisions)
+                with (
+                    patch("playwright.sync_api.sync_playwright", return_value=MagicMock()),
+                    patch("job_application_agent.approved_executor.launch_chromium", return_value=Mock()),
+                    patch("job_application_agent.approved_executor.open_application", return_value=(self.context, self.page)),
+                    patch("job_application_agent.approved_executor.cached_resume_candidates",
+                          return_value={"section_skills": ["Python"]}),
+                    patch("job_application_agent.semantic_evidence._run_turn", return_value=json.dumps({
+                        "resume": ["r001"], "answers": ["q001"],
+                        "suggestion": {"value": "Python and SQL", "sources": ["r001", "q001"]},
+                        "conflict": False
+                    })),
+                ):
+                    result = prepare_offline(self.client, URL, MODEL, resume, answers, cache,
+                                             max_pages=2, semantic_search=True, ask=ask, show=self.show)
+                self.assertEqual(result, not cancel)
+                saved = json.loads(answers.read_text())
+                expected = {"Database experience": "SQL", "Describe your work": "Built services"}
+                if not cancel:
+                    expected["Additional skills"] = "Python and SQL"
+                self.assertEqual(saved, expected)
+                self.assertNotIn(prompts.SAVE_ANSWER_PROMPT, [call.args[0] for call in ask.call_args_list])
 
     def test_cancel_new_page_approval_prevents_second_execution(self):
         self.assertIsNone(self.run_pages([form("First"), form("Second")], [

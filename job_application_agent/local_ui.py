@@ -1,4 +1,5 @@
 """Development-only, loopback HTTP UI. No collector, public hosting or CDN."""
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -113,12 +114,17 @@ class UIHandler(BaseHTTPRequestHandler):
                 content = (ASSETS / file).read_bytes()
                 if self.path == "/":
                     content = content.replace(b"__UI_TOKEN__", self.server.token.encode("ascii"))
-                    content = content.replace(b"__DEFAULT_MODEL__", self.server.service.default_model.encode("ascii"))
+                    default = self.server.service.default_model
+                    options = "".join(f'<option value="{escape(model)}"{" selected" if model == default else ""}>'
+                                      f'{escape(model)}</option>' for model in self.server.service.fallback_models())
+                    content = content.replace(b"__MODEL_OPTIONS__", options.encode("utf-8"))
                     content = content.replace(b"__DEFAULT_MAX_PAGES__", str(DEFAULT_MAX_PAGES).encode("ascii"))
                     content = content.replace(b"__DEFAULT_SEMANTIC__", b"checked" if DEFAULT_SEMANTIC_SEARCH else b"")
                 self._send(200, content, mime)
             elif self.path == "/api/state":
                 self._json(200, self.server.service.state())
+            elif self.path == "/api/models":
+                self._json(200, self.server.service.available_models())
             else:
                 self._json(404, {"error": "Not found."})
         except (BrokenPipeError, ConnectionResetError):

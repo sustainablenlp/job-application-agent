@@ -145,3 +145,5 @@ Added an explicit Answer directly choice at each semantic-search consent prompt.
 Show the current question alongside semantic drafts and the selected answer in both resolution paths, label saved Q&A and cached resume evidence, and re-display all resolved question/answer pairs at page approval. Combined source counts and tests verify the joint cached resume/answer-bank search.
 
 Exposed the per-application LLM model in dashboard Workflow settings, defaulting to gpt-6-luna unless OPENAI_AGENT_MODEL is configured. Validated and persisted the selection; the same model drives planning and semantic search, is displayed in activity and run history, and is reused when resuming.
+
+Changed the LLM picker to a dropdown populated by the authenticated, paginated account model catalog with documented Agents-model fallback. The Seed User Profile now automatically caches portable executed and reviewed user/semantic answers at run end, including previously reviewed pages of a stopped attempt; conflicts and sensitive/job-specific questions are excluded.

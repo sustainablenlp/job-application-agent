@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, DecodedStreamObject, NameObject
 from job_application_agent import prompts
-from job_application_agent.tools import load_resume_evidence, load_common_answers, evidence_session
+from job_application_agent.tools import load_resume_evidence, load_common_answers, evidence_session, remember_answers
 from job_application_agent.human_evidence import resolve_required
 from job_application_agent.local_ui import UIHTTPServer
 from job_application_agent.ui_runtime import LocalUI
@@ -49,9 +49,11 @@ def synthetic_runner(client, url, model, resume, answers, cache, *, ask, show, c
     evidence = None
     if options.get("semantic_search"):
         evidence = evidence_session(candidates, configured, client=client, model=model, ask=ask, show=show)
-    schema = NS(fields=[NS(id="f001", kind="text", label="Languages", required=True,
+    question = "Programming languages" if url.endswith("/another") else "Languages"
+    schema = NS(fields=[NS(id="f001", kind="text", label=question, required=True,
                            disabled=False, locator=NS(matches=1))])
-    resolved = resolve_required(schema, {}, ask=ask, show=show, evidence_tools=evidence)
+    confirmed = {}
+    resolved = resolve_required(schema, {}, ask=ask, show=show, evidence_tools=evidence, confirmed=confirmed)
     reply = resolved["f001"].value if "f001" in resolved else ""
     show(json.dumps({"actions": [{"field": "f001", "value": reply}]}))
     if ask(prompts.OFFLINE_APPROVAL_PROMPT) != "APPROVE":
@@ -59,10 +61,7 @@ def synthetic_runner(client, url, model, resume, answers, cache, *, ask, show, c
     show("Verified 1 approved control locally.")
     if ask(prompts.OFFLINE_REVIEW_PROMPT) != "REVIEWED":
         return False
-    if ask(prompts.SAVE_ANSWER_PROMPT) == "SAVE":
-        value = json.loads(answers.read_text())
-        value["Languages"] = reply
-        answers.write_text(json.dumps(value))
+    remember_answers(answers, configured, confirmed, automatic=True, show=show)
     return True
 
 
@@ -71,8 +70,9 @@ class UIHTTPTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.runner = Mock(wraps=synthetic_runner)
+        self.client = NS(list_models=Mock(return_value=["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-custom-model-2026"]))
         with patch.dict(os.environ, {"OPENAI_AGENT_MODEL": ""}):
-            self.service = LocalUI(Path(self.temp.name), runner=self.runner, client_factory=lambda: object())
+            self.service = LocalUI(Path(self.temp.name), runner=self.runner, client_factory=lambda: self.client)
         self.addCleanup(self.service.close)
         self.server = UIHTTPServer(self.service, 0)
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -140,7 +140,9 @@ class UIHTTPTests(unittest.TestCase):
         self.assertIn(self.server.token.encode(), html)
         self.assertIn(b"id=\"job-form\"", html)
         self.assertIn(b'value="7" required', html)
-        self.assertIn(b'id="model" list="llm-models" value="gpt-6-luna"', html)
+        self.assertIn(b'<select id="model" required><option value="gpt-6-luna" selected>', html)
+        self.assertIn(b'<option value="gpt-6.3-astra">', html)
+        self.assertNotIn(b'<datalist', html)
         self.assertEqual(self.state()["model"], "gpt-6-luna")
         self.assertIn(b'id="semantic" type="checkbox" checked', html)
         self.assertEqual(headers["Cache-Control"], "no-store")
@@ -198,13 +200,13 @@ class UIHTTPTests(unittest.TestCase):
         self.assertIn("Question: 'Languages'\nAnswer: 'English'\nSource: Entered by user",
                       " ".join(approval["context"]))
         self.answer("REVIEWED")
-        self.answer("SAVE")
         final = self.wait(lambda s: not s["busy"])
         record = final["applications"][0]
         self.assertEqual(record["status"], "prepared")
         self.assertEqual(record["runs"][0]["settings"]["model"], "gpt-6-luna")
         self.assertIsNone(record["applied_time"])
         self.assertIn("Languages", [r["question"] for r in final["profile"]["answers"]])
+        self.assertEqual(load_common_answers(self.service.profile.answers)["Languages"], "English")
         self.assertEqual(final["profile"]["needs_review"], 0)
         self.assertEqual(self.request("/api/submitted", {"run_id": run})[0], 400)
         self.post("/api/submitted", {"run_id": run, "confirmation": "I_SUBMITTED"})
@@ -252,11 +254,13 @@ class UIHTTPTests(unittest.TestCase):
         self.assertEqual(turn.call_args.args[1]["agent"]["model"], "gpt-6-astra")
         self.assertEqual(self.runner.call_args.args[2], "gpt-6-astra")
         self.answer("REVIEWED")
-        self.answer("SAVE")
         final = self.wait(lambda s: not s["busy"])
         self.assertEqual(final["applications"][0]["status"], "prepared")
         self.assertEqual(final["applications"][0]["runs"][0]["settings"]["model"], "gpt-6-astra")
         self.assertEqual(json.loads(self.service.profile.answers.read_text())["Languages"], "Python, SQL and Java")
+        rows = {r["question"]: r for r in final["profile"]["answers"]}
+        self.assertEqual(rows["Languages"]["answer"], "Python, SQL and Java")
+        self.assertFalse(rows["Languages"]["needs_review"])
 
     def test_global_cancel_releases_waiting_worker(self):
         self.profile()
@@ -304,6 +308,22 @@ class UIHTTPTests(unittest.TestCase):
             "semantic_search": True, "online_paths": [], "model": "gpt-6-luna"})
         self.answer("CANCEL")
         self.wait(lambda s: not s["busy"])
+
+    def test_model_catalog_requires_token_and_has_documented_fallback(self):
+        self.assertEqual(self.request("/api/models", token=False)[0], 403)
+        status, catalog, _ = self.request("/api/models")
+        self.assertEqual(status, 200)
+        self.assertEqual(catalog["source"], "account")
+        self.assertIn("gpt-6.3-astra", catalog["models"])
+        self.assertIn("gpt-custom-model-2026", catalog["models"])
+        self.client.list_models.assert_called_once()
+        self.client.list_models.side_effect = RuntimeError("secret diagnostic")
+        status, fallback, _ = self.request("/api/models")
+        self.assertEqual(status, 200)
+        self.assertEqual(fallback["source"], "fallback")
+        self.assertIn("gpt-6.3-astra", fallback["models"])
+        self.assertIn("gpt-6.1-terra", fallback["models"])
+        self.assertNotIn("secret diagnostic", str(fallback))
 
     def test_model_id_validation_and_explicit_custom_choice(self):
         self.profile()

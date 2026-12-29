@@ -65,6 +65,7 @@ function updateDisabled() {
   ["resume-file","answer-file","add-answer","save-answers","job-url","company","job-title","model","pages","auto-next","semantic","post-paths"].forEach(id => { el(id).disabled = busy; });
   el("answers").querySelectorAll("input,textarea,button").forEach(input => { input.disabled = busy; });
   el("start-job").disabled = busy || dirty || !state?.profile.ready;
+  el("refresh-models").disabled = busy || modelsLoading;
   document.querySelectorAll(".mark-submitted").forEach(button => { button.disabled = busy; });
   document.querySelectorAll(".resume-application").forEach(button => { button.disabled = busy || dirty || !state?.profile.ready; });
   el("cancel-job").disabled = actionPending || Boolean(state?.run?.cancel_requested);
@@ -260,7 +261,39 @@ function renderModelLabel() {
     ? "Active model: " + state.run.model
     : "New application model: " + (el("model").value.trim() || "Not selected");
 }
-el("model").addEventListener("input", renderModelLabel);
+el("model").addEventListener("change", renderModelLabel);
+let modelsLoading = false;
+async function refreshModelCatalog() {
+  if (modelsLoading) return;
+  modelsLoading = true;
+  el("model-catalog-status").textContent = "Loading available account models…";
+  updateDisabled();
+  try {
+    const data = await api("/api/models");
+    const selector = el("model");
+    const current = selector.value || data.default_model;
+    const models = [...new Set([data.default_model, ...data.models, current])];
+    selector.replaceChildren(...models.map(model => {
+      const option = node("option", model);
+      option.value = model;
+      if (data.source === "account" && !data.models.includes(model)) {
+        option.textContent += " (not returned by account)";
+      }
+      return option;
+    }));
+    selector.value = current;
+    el("model-catalog-status").textContent = data.source === "account"
+      ? data.models.length + " account models loaded. Some may not support the Agents API."
+      : "Account catalog unavailable; showing documented Agents API models and configured default.";
+    renderModelLabel();
+  } catch (_) {
+    el("model-catalog-status").textContent = "Unable to refresh model catalog; using the displayed choices.";
+  } finally {
+    modelsLoading = false;
+    updateDisabled();
+  }
+}
+el("refresh-models").addEventListener("click", refreshModelCatalog);
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
@@ -274,4 +307,5 @@ async function refresh() {
   finally { refreshing = false; }
 }
 refresh();
+refreshModelCatalog();
 setInterval(refresh, 1200);

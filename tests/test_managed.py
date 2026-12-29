@@ -36,6 +36,33 @@ def approval(origin="https://jobs.example.com"):
 
 
 class ManagedTests(unittest.TestCase):
+    def test_model_catalog_paginates_and_sends_no_applicant_data(self):
+        client = AgentsClient("synthetic-key")
+        client._opener = Mock()
+        client._opener.open.side_effect = [
+            io.BytesIO(json.dumps({"data": [{"id": "gpt-6.3-astra"}, {"id": "gpt-6-luna"}],
+                                   "has_more": True, "last_id": "gpt-6-luna"}).encode()),
+            io.BytesIO(json.dumps({"data": [{"id": "gpt-6.2-sol"}, {"id": "gpt-6-luna"}],
+                                   "has_more": False}).encode()),
+        ]
+        self.assertEqual(client.list_models(), ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"])
+        first, second = [call.args[0] for call in client._opener.open.call_args_list]
+        self.assertTrue(first.full_url.startswith("https://api.openai.com/v1/models?"))
+        self.assertIn("after=gpt-6-luna", second.full_url)
+        self.assertEqual(first.get_method(), "GET")
+        self.assertEqual(first.get_header("Authorization"), "Bearer synthetic-key")
+        self.assertIsNone(first.data)
+        self.assertIsNone(second.data)
+
+    def test_model_catalog_invalid_response_and_cursor_fail_safely(self):
+        client = AgentsClient("synthetic-key")
+        client._opener = Mock()
+        for response in ({"data": [{"id": "<script>private"}]},
+                         {"data": [], "has_more": True, "last_id": ""}):
+            client._opener.open.return_value = io.BytesIO(json.dumps(response).encode())
+            with self.assertRaisesRegex(ManagedError, r"^OpenAI model catalog could not be loaded\.$"):
+                client.list_models()
+
     def test_url_validation(self):
         self.assertEqual(validate_url(URL), "jobs.example.com")
         for url in ["http://jobs.example.com", "https://user@jobs.example.com",

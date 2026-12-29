@@ -185,6 +185,9 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
     if capture is not None:
         capture.phase("review")
     show(f"Verified {count} approved controls locally. No server upload or submission verified.")
+    if confirmed_fields:
+        show("Reviewing this page also authorizes caching its reusable, non-conflicting resolved answers "
+             "in the local Seed User Profile. Sensitive or application-specific questions are excluded.")
     with span("review") as review:
         if not _manual_decision(prompts.OFFLINE_REVIEW_PROMPT, "REVIEWED", ask, show):
             review.finish("cancelled")
@@ -206,7 +209,7 @@ def _next_page_decision(ask, show, *, auto_next=False):
 
 def prepare_pages(client, context, page, host, url, model, candidates, configured, pdf, *,
                   max_pages, online_paths, semantic_search, ask, show, upload_expectation=None, capture=None,
-                  auto_next=False, cancelled=None):
+                  auto_next=False, cancelled=None, reviewed_answers=None):
     """Prepare reviewed page snapshots in one isolated, temporary browser context.
 
     Returns page-local confirmed answers only on successful preparation; None
@@ -216,7 +219,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
     from job_application_agent.tools import manual_transition
     validate_navigation_options(max_pages, auto_next, online_paths)
     seen = set()
-    reviewed = []
+    reviewed = reviewed_answers if reviewed_answers is not None else []
     for number in range(1, max_pages + 1):
         with span("page") as page_trace:
             feedback = capture.start_page() if capture is not None else None
@@ -341,20 +344,39 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
                 if not _manual_decision(prompts.PREPARE_CONTINUE_PROMPT, "CONTINUE", ask, show):
                     sign_in.finish("cancelled")
                     return False
-            reviewed = prepare_pages(client, context, page, host, url, model, candidates, configured, pdf,
-                                     max_pages=max_pages, online_paths=online_paths,
-                                     semantic_search=semantic_search, ask=ask, show=show,
-                                     upload_expectation=upload_expectation, capture=capture, auto_next=auto_next, cancelled=cancelled)
+            reviewed_pages = []
+            reviewed = None
+            try:
+                reviewed = prepare_pages(client, context, page, host, url, model, candidates, configured, pdf,
+                                         max_pages=max_pages, online_paths=online_paths,
+                                         semantic_search=semantic_search, ask=ask, show=show,
+                                         upload_expectation=upload_expectation, capture=capture, auto_next=auto_next,
+                                         cancelled=cancelled, reviewed_answers=reviewed_pages)
+            finally:
+                # Keep prior, verified/reviewed pages even if a later page stops.
+                # Unapproved, unexecuted and contradictory answers never reach memory.
+                if reviewed is not None and capture is not None:
+                    capture.phase("answer_memory")
+                if reviewed_pages or reviewed is not None:
+                    with span("answer_memory"):
+                        confirmed = merge_reviewed_answers(reviewed_pages)
+                        if confirmed:
+                            if answers.resolve() in {resume.resolve(), cache.resolve()} or resume.read_bytes() != pdf:
+                                raise ManagedError("Profile changed during preparation; reviewed answers were not cached.")
+                            # Never prompt or access a cancelled UI bridge during cleanup.
+                            messages = []
+                            saved = remember_answers(answers, configured, confirmed, automatic=True, show=messages.append)
+                            if reviewed is not None and not (cancelled and cancelled()):
+                                for message in messages:
+                                    show(message)
+                                if saved:
+                                    show("Reusable reviewed answers added to the Seed User Profile.")
+                                else:
+                                    show("No new reusable answers cached (already saved or conflicting).")
+                        elif any(reviewed_pages) and reviewed is not None and not (cancelled and cancelled()):
+                            show("No eligible reusable reviewed answers to cache (nonportable or conflicting).")
             if reviewed is None:
                 return False
-            if capture is not None:
-                capture.phase("answer_memory")
-            with span("answer_memory"):
-                confirmed = merge_reviewed_answers(reviewed)
-                if confirmed:
-                    if answers.resolve() in {resume.resolve(), cache.resolve()}:
-                        raise ManagedError("Answer bank must be separate from resume and cache.")
-                    remember_answers(answers, configured, confirmed, ask=ask, show=show)
             if online_paths:
                 if capture is not None:
                     capture.phase("manual_handoff")

@@ -10,7 +10,7 @@ from job_application_agent.evidence_matching import exact_normalize, normalize, 
 REUSABLE = frozenset(ALIASES[0] + ALIASES[1])
 REFERRAL = frozenset(ALIASES[2])
 # Conservative exclusion of obvious sensitive or application-specific questions.
-# This is not a classifier: the operator must decide portability before SAVE.
+# This is not a classifier: only explicitly reviewed portable values may be remembered.
 _EXCLUDED = re.compile(
     r"\b(?:password|passcode|pin|otp|one time code|security question|ssn|social security|"
     r"passport|tax id|date of birth|birth date|driver license|driver s license|"
@@ -38,7 +38,7 @@ def _group(question):
 
 def _eligible_value(value):
     return (isinstance(value, str) and 0 < len(value.strip()) <= 4000
-            and all(ch.isprintable() for ch in value))
+            and all(ch.isprintable() or ch in "\n\r\t" for ch in value))
 
 
 def merge_reviewed_answers(pages):
@@ -54,19 +54,25 @@ def merge_reviewed_answers(pages):
             and len({value for _, value in matches}) == 1}
 
 
-def remember_answers(path, baseline, confirmed, *, ask=input, show=print):
+def remember_answers(path, baseline, confirmed, *, ask=input, show=print, automatic=False):
+    """Persist portable, reviewed answers; automatic mode never overwrites a conflicting value."""
     updated = dict(baseline)
     for question, value in merge_reviewed_answers([confirmed]).items():
         group = _group(question)
         matches = [key for key in updated if _group(key) == group]
         if any(updated[key] == value for key in matches) and all(updated[key] == value for key in matches):
             continue
-        show("Candidate reusable question: " + repr(question) + " = " + repr(value))
-        if matches:
-            show("Existing equivalent answers will be replaced: " + repr({key: updated[key] for key in matches}))
-        show("Save only if this answer is reusable across employers and still correct; otherwise skip.")
-        if ask(prompts.SAVE_ANSWER_PROMPT).strip() != "SAVE":
-            continue
+        if automatic:
+            if any(updated[key] is not None and updated[key].strip() and updated[key] != value for key in matches):
+                show("Not cached (conflicts with a saved answer): " + repr(question))
+                continue
+        else:
+            show("Candidate reusable question: " + repr(question) + " = " + repr(value))
+            if matches:
+                show("Existing equivalent answers will be replaced: " + repr({key: updated[key] for key in matches}))
+            show("Save only if this answer is reusable across employers and still correct; otherwise skip.")
+            if ask(prompts.SAVE_ANSWER_PROMPT).strip() != "SAVE":
+                continue
         for key in matches:
             del updated[key]
         updated[question] = value

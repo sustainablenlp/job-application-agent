@@ -18,6 +18,20 @@ class AnswerMemoryTests(unittest.TestCase):
                 {"Are you willing to relocate?": "Yes", "other": None})
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_automatic_memory_saves_new_and_null_questions_without_overwriting_conflicts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "answers.json"
+            baseline = {"willing to relocate": "No", "Languages": None}
+            path.write_text(json.dumps(baseline))
+            self.assertTrue(remember_answers(path, baseline, {
+                "Are you willing to relocate?": "Yes", "Languages": "English",
+                "Technical experience": "Python\nSQL", "Salary": "100",
+            }, automatic=True, ask=lambda _: self.fail("Unexpected SAVE prompt"), show=lambda _: None))
+            self.assertEqual(json.loads(path.read_text()), {
+                "willing to relocate": "No", "Languages": "English", "Technical experience": "Python\nSQL"
+            })
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
     def test_default_skip(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "answers.json"

@@ -374,7 +374,9 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
         from test_local_ui import synthetic_pdf, synthetic_runner
         with TemporaryDirectory() as directory:
             with patch.dict(os.environ, {"OPENAI_AGENT_MODEL": ""}):
-                service = LocalUI(Path(directory), runner=synthetic_runner, client_factory=lambda: object())
+                from types import SimpleNamespace
+                client = SimpleNamespace(list_models=lambda: ["gpt-6-luna", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.3-astra"])
+                service = LocalUI(Path(directory), runner=synthetic_runner, client_factory=lambda: client)
             server = UIHTTPServer(service, 0)
             worker = threading.Thread(target=server.serve_forever, daemon=True)
             worker.start()
@@ -402,7 +404,9 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         expect(page.locator("#pages")).to_have_value("7")
                         expect(page.locator("#semantic")).to_be_checked()
                         expect(page.get_by_label("LLM model")).to_have_value("gpt-6-luna")
-                        page.get_by_label("LLM model").fill("gpt-6-astra")
+                        expect(page.locator("#model-catalog-status")).to_contain_text("4 account models loaded")
+                        expect(page.locator("#model option[value='gpt-6.3-astra']")).to_have_count(1)
+                        page.get_by_label("LLM model").select_option("gpt-6-astra")
                         expect(page.locator("#model-label")).to_contain_text("gpt-6-astra")
                         page.locator("#job-url").fill("https://jobs.example.com/app")
                         page.locator("#company").fill("Example")
@@ -421,7 +425,7 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         expect(page.locator("#prompt-context")).to_contain_text("Question: 'Languages'")
                         expect(page.locator("#prompt-context")).to_contain_text("Answer: 'English'")
                         expect(page.locator("#prompt-context")).to_contain_text("Source: Entered by user")
-                        for label in ("Approve offline actions", "Reviewed in Chromium", "Save this answer"):
+                        for label in ("Approve offline actions", "Reviewed in Chromium"):
                             page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                         expect(page.locator("#history")).to_contain_text("Prepared offline")
                         expect(page.locator("#history")).to_contain_text("Model: gpt-6-astra")
@@ -429,7 +433,7 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         page.get_by_role("button", name="Mark submitted").click()
                         expect(page.locator("#history")).to_contain_text("Submitted (self-reported)")
                         page.locator("#job-url").fill("https://jobs.example.com/another")
-                        page.get_by_label("LLM model").fill("gpt-6.2-sol")
+                        page.get_by_label("LLM model").select_option("gpt-6.2-sol")
                         with patch("job_application_agent.semantic_evidence._run_turn", return_value=json.dumps({
                             "resume": ["r001"], "answers": ["q001", "q003"],
                             "suggestion": {"value": "Python, SQL and Java", "sources": ["r001", "q001", "q003"]},
@@ -442,21 +446,25 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                             expect(page.locator("#prompt-context")).to_contain_text("saved Q&A entries")
                             page.get_by_role("button", name="Authorize semantic search", exact=True).click()
                             expect(page.get_by_role("textbox", name="Your answer")).to_be_visible()
-                            expect(page.locator("#prompt-context")).to_contain_text("Question: 'Languages'")
+                            expect(page.locator("#prompt-context")).to_contain_text("Question: 'Programming languages'")
                             expect(page.locator("#prompt-context")).to_contain_text("Answer: 'Python, SQL and Java'")
                             expect(page.locator("#prompt-context")).to_contain_text("Saved Q&A source q001")
                             expect(page.locator("#prompt-context")).to_contain_text("Cached resume source r001")
                             page.get_by_role("textbox", name="Your answer").fill("USE draft")
                             page.get_by_role("button", name="Send answer", exact=True).click()
-                            expect(page.locator("#prompt-context")).to_contain_text("Question: 'Languages'")
+                            expect(page.locator("#prompt-context")).to_contain_text("Question: 'Programming languages'")
                             expect(page.locator("#prompt-context")).to_contain_text("Answer: 'Python, SQL and Java'")
                             expect(page.locator("#prompt-context")).to_contain_text("Source: Semantic search (draft)")
-                            for label in ("Approve offline actions", "Reviewed in Chromium", "Save this answer"):
+                            for label in ("Approve offline actions", "Reviewed in Chromium"):
                                 page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                             expect(page.locator("#history")).to_contain_text("Prepared offline")
                             search.assert_called_once()
                             self.assertEqual(search.call_args.args[1]["agent"]["model"], "gpt-6.2-sol")
+                            self.assertIn('"question": "Languages", "answer": "English"', search.call_args.args[2])
                             expect(page.locator("#history")).to_contain_text("Model: gpt-6.2-sol")
+                            saved = json.loads(service.profile.answers.read_text())
+                            self.assertEqual(saved["Languages"], "English")
+                            self.assertEqual(saved["Programming languages"], "Python, SQL and Java")
                         self.assertEqual(errors, [])
                     finally:
                         browser.close()
