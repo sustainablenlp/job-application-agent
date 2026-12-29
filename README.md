@@ -25,7 +25,7 @@ The optional `make agents-check` runs one real managed semantic search with synt
 
 Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromium.
 
-1. **User Profile Indexing:** Upload your text-based PDF resume. Import [common answers JSON](examples/common_answers.json) or enter your own answers; save and confirm the bank.
+1. **User Profile Indexing:** Upload your text-based PDF resume. Import [common answers JSON](examples/common_answers.json) as drafts or add questions manually. Use **Confirm answer** on each individual nonblank row (or **Save unknown** for a blank answer). Imports merge with the saved bank; changed imported answers require review, and unrelated or identical confirmed entries are retained. You can also choose **Use empty answer bank**. Start/resume is available once the resume and all nonblank answers are confirmed.
 2. Enter a job application URL (optionally company and job title). Start the agent, answer unfamiliar questions, approve each proposed page plan and review the actual filled form in Chromium.
 3. For a permitted online handoff, explicitly authorize exact POST paths, review the application and submit it yourself. Mark it submitted in the tracker only after you have actually submitted. Repeat with the next job URL.
 

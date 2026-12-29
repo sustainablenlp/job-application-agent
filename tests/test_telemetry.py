@@ -224,7 +224,8 @@ class RequiredTelemetryTests(unittest.TestCase):
             service = LocalUI(Path(folder), client_factory=lambda: Mock())
             try:
                 service.upload_resume(synthetic_pdf())
-                service.save_answers(b'{"First name":"Private applicant"}')
+                service.confirm_answer({"question": "First name", "answer": "Private applicant",
+                    "previous_question": None, "previous_answer": None, "resume_sha256": service.profile.digest()})
                 with self.fake_client(), patch("job_application_agent.approved_executor.prepare_offline",
                                                side_effect=fake_runner):
                     service.start({"url": "https://example.invalid/private", "company": "Private company"})
@@ -254,7 +255,8 @@ class RequiredTelemetryTests(unittest.TestCase):
             service = LocalUI(Path(folder), client_factory=lambda: Mock())
             try:
                 service.upload_resume(synthetic_pdf())
-                service.save_answers(b'{"First name":"Private applicant"}')
+                service.confirm_answer({"question": "First name", "answer": "Private applicant",
+                    "previous_question": None, "previous_answer": None, "resume_sha256": service.profile.digest()})
                 with self.fake_client(), patch("job_application_agent.approved_executor.prepare_offline") as run:
                     service.start({"url": "https://example.invalid/private"})
                     deadline = time.monotonic() + 5

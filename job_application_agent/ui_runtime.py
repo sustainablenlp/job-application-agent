@@ -271,6 +271,16 @@ class LocalUI:
             self._idle()
             return self.profile.save_answers(content)
 
+    def confirm_answer(self, data):
+        with self._lock:
+            self._idle()
+            return self.profile.confirm_answer(data)
+
+    def remove_answer(self, data):
+        with self._lock:
+            self._idle()
+            return self.profile.remove_answer(data)
+
     def start(self, data):
         url, company, title, options = _job_options(data, default_model=self.default_model)
         with self._lock:
@@ -278,7 +288,7 @@ class LocalUI:
             self.profile.refresh_metadata()
             profile = self.profile.status()
             if not profile["ready"]:
-                raise ValueError("Upload your resume, save an answer bank, and review any stale answers first.")
+                raise ValueError("Upload your resume and individually confirm each saved nonblank answer (or use an empty bank).")
             digest = profile["resume"]["sha256"]
             run_id = self.store.create_application(url, company, title, digest, options)
             return self._start_worker(run_id, run_id, url, options, digest)
@@ -291,7 +301,7 @@ class LocalUI:
             self.profile.refresh_metadata()
             profile = self.profile.status()
             if not profile["ready"]:
-                raise ValueError("Review and save your current profile before resuming.")
+                raise ValueError("Individually confirm any unreviewed answers in your current profile before resuming.")
             app = self.store.application(application_id)
             runs = app["runs"]
             # Legacy rows do not have saved settings. Fall back to offline-only defaults.

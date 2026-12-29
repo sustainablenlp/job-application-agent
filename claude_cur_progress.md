@@ -204,3 +204,5 @@ Exposed the per-application LLM model in dashboard Workflow settings, defaulting
 Changed the LLM picker to a dropdown populated by the authenticated, paginated account model catalog with documented Agents-model fallback. The Seed User Profile now automatically caches portable executed and reviewed user/semantic answers at run end, including previously reviewed pages of a stopped attempt; conflicts and sensitive/job-specific questions are excluded.
 
 The Common application questions table now mirrors each verified REVIEWED page immediately, before navigation or finish, with newest updates first and a snapshot timestamp. Later consented searches see the latest saved Q&A; conflicting newly learned entries are withdrawn without changing pre-existing answers.
+
+Replaced initial bulk Q&A confirmation with individual row confirmation/removal and draft import. Changed/new nonblank answers need explicit per-question review against the current PDF; preserved unchanged confirmations, unsaved edits to other rows, and empty/unknown answer support.

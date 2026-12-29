@@ -10,17 +10,20 @@ from job_application_agent.ui_store import UIStore, validate_database_url
 
 class StoreContract:
     def exercise_store(self, store):
-        store.sync_answers({"First name": "Alex", "Unanswered": None}, "sha-one", confirm_all=True)
+        store.sync_answers({"First name": "Alex", "Unanswered": None, "Second": "Draft"}, "sha-one",
+                           confirm_question="First name")
         rows = {r["question"]: r for r in store.answers("sha-one")}
         self.assertEqual(rows["First name"]["answer"], "Alex")
         self.assertFalse(rows["First name"]["needs_review"])
         self.assertFalse(rows["Unanswered"]["needs_review"])
         self.assertTrue(rows["First name"]["confirmed_at"])
+        self.assertTrue(rows["Second"]["needs_review"])
+        self.assertIsNone(rows["Second"]["confirmed_at"])
         self.assertTrue(store.answers("sha-two")[0]["needs_review"])
         old = rows["First name"]["updated_at"]
         store.sync_answers({"First name": "Alex", "Unanswered": None}, "sha-two")
         self.assertTrue(store.answers("sha-two")[0]["needs_review"])
-        store.sync_answers({"First name": "Alex", "Unanswered": None}, "sha-two", confirm_all=True)
+        store.sync_answers({"First name": "Alex", "Unanswered": None}, "sha-two", confirm_question="First name")
         self.assertFalse(store.answers("sha-two")[0]["needs_review"])
         self.assertEqual(store.answers("sha-two")[0]["updated_at"], old)
         store.sync_answers({"First name": "Alex", "New answer": "Python"}, "sha-two", confirm_changes=True)

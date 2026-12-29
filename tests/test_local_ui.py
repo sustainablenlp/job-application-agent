@@ -127,9 +127,15 @@ class UIHTTPTests(unittest.TestCase):
             time.sleep(.01)
         self.fail("Timed out waiting for UI state")
 
+    def confirm_answer(self, question, answer, *, previous_question=None, previous_answer=None):
+        return self.post("/api/answers/confirm", {"question": question, "answer": answer,
+            "previous_question": previous_question, "previous_answer": previous_answer,
+            "resume_sha256": self.state()["profile"]["resume"]["sha256"]})
+
     def profile(self):
         self.post("/api/resume", synthetic_pdf(), content_type="application/pdf")
-        return self.post("/api/answers", {"First name": "Alex", "Unknown": None})
+        self.post("/api/answers", {"First name": "Alex", "Unknown": None})
+        return self.confirm_answer("First name", "Alex", previous_question="First name", previous_answer="Alex")
 
     def answer(self, value):
         state = self.wait(lambda s: s["run"] and s["run"]["prompt"])
@@ -174,9 +180,76 @@ class UIHTTPTests(unittest.TestCase):
         self.assertNotEqual(self.service.profile.digest(), current)
         self.assertEqual(self.state()["profile"]["needs_review"], 1)
         self.assertEqual(self.request("/api/applications", {"url": "https://jobs.example.com/app"})[0], 400)
-        self.assertTrue(self.post("/api/answers", {"First name": "Alex", "Unknown": None})["ready"])
+        self.assertFalse(self.post("/api/answers", {"First name": "Alex", "Unknown": None})["ready"])
+        self.assertTrue(self.confirm_answer("First name", "Alex", previous_question="First name",
+                                            previous_answer="Alex")["ready"])
         self.assertEqual(self.request("/api/applications", {"url": "https://jobs.example.com/app",
             "max_pages": 2, "auto_next": True, "post_paths": ["/api/submit"]})[0], 400)
+
+    def test_individual_confirmation_drafts_and_edits(self):
+        self.post("/api/resume", synthetic_pdf(), content_type="application/pdf")
+        profile = self.post("/api/answers", {"A": "Yes", "B": "No", "Unknown": None})
+        self.assertFalse(profile["ready"])
+        self.assertEqual(profile["needs_review"], 2)
+        self.assertTrue(all(row["confirmed_at"] is None for row in profile["answers"]))
+        self.assertEqual(self.request("/api/answers/confirm", {"A": "Yes", "B": "No"})[0], 400)
+        profile = self.confirm_answer("A", "Yes", previous_question="A", previous_answer="Yes")
+        rows = {row["question"]: row for row in profile["answers"]}
+        self.assertTrue(rows["A"]["confirmed_at"])
+        self.assertIsNone(rows["B"]["confirmed_at"])
+        self.assertFalse(profile["ready"])
+        self.assertEqual(profile["needs_review"], 1)
+        self.assertEqual(self.request("/api/applications", {"url": "https://jobs.example.com/app"})[0], 400)
+        # Imported identical values don't reconfirm any row.
+        self.assertEqual(self.post("/api/answers", {"A": "Yes", "B": "No"})["needs_review"], 1)
+        profile = self.confirm_answer("B", "No", previous_question="B", previous_answer="No")
+        self.assertTrue(profile["ready"])
+        # Changing the resume requires separate re-confirmations too.
+        updated = self.post("/api/resume", synthetic_pdf("SQL"), content_type="application/pdf")
+        self.assertEqual(updated["needs_review"], 2)
+        profile = self.confirm_answer("A", "Yes", previous_question="A", previous_answer="Yes")
+        rows = {row["question"]: row for row in profile["answers"]}
+        self.assertFalse(rows["A"]["needs_review"])
+        self.assertTrue(rows["B"]["needs_review"])
+        self.assertFalse(profile["ready"])
+        profile = self.confirm_answer("B", "No", previous_question="B", previous_answer="No")
+        self.assertTrue(profile["ready"])
+        old_a = rows["A"]["confirmed_at"]
+        profile = self.confirm_answer("B renamed", "New", previous_question="B", previous_answer="No")
+        rows = {row["question"]: row for row in profile["answers"]}
+        self.assertNotIn("B", rows)
+        self.assertEqual(rows["A"]["confirmed_at"], old_a)
+        self.assertEqual(rows["B renamed"]["answer"], "New")
+        self.assertTrue(rows["B renamed"]["confirmed_at"])
+        self.assertTrue(profile["ready"])
+        self.assertEqual(load_common_answers(self.service.profile.answers), {"A": "Yes", "B renamed": "New", "Unknown": None})
+        stale = {"question": "A", "answer": "changed", "previous_question": "A",
+                 "previous_answer": "wrong", "resume_sha256": profile["resume"]["sha256"]}
+        self.assertEqual(self.request("/api/answers/confirm", stale)[0], 400)
+        stale.update(previous_answer="Yes", resume_sha256="stale resume")
+        self.assertEqual(self.request("/api/answers/confirm", stale)[0], 400)
+        self.assertEqual(self.request("/api/answers/confirm", {**stale, "resume_sha256": profile["resume"]["sha256"],
+            "question": "B renamed"})[0], 400)
+        profile = self.post("/api/answers", {"A": "Updated"})
+        rows = {row["question"]: row for row in profile["answers"]}
+        self.assertEqual(profile["needs_review"], 1)
+        self.assertIsNone(rows["A"]["confirmed_at"])
+        self.assertTrue(rows["B renamed"]["confirmed_at"])
+        profile = self.post("/api/answers/remove", {"previous_question": "A", "previous_answer": "Updated"})
+        self.assertTrue(profile["ready"])
+        self.assertEqual({row["question"] for row in profile["answers"]}, {"B renamed", "Unknown"})
+
+    def test_manual_add_unknown_and_empty_bank(self):
+        self.post("/api/resume", synthetic_pdf(), content_type="application/pdf")
+        self.assertFalse(self.state()["profile"]["ready"])
+        self.assertTrue(self.post("/api/answers", {})["ready"])
+        self.assertTrue(self.confirm_answer("Unknown", None)["ready"])
+        profile = self.confirm_answer("Manual", "Typed")
+        self.assertTrue(profile["ready"])
+        rows = {row["question"]: row for row in profile["answers"]}
+        self.assertEqual(rows["Manual"]["answer"], "Typed")
+        self.assertTrue(rows["Manual"]["confirmed_at"])
+        self.assertIsNone(rows["Unknown"]["confirmed_at"])
 
     def assert_live_reviewed_answer(self, question, answer):
         self.assertNotIn(question, [r["question"] for r in self.state()["profile"]["answers"]])
@@ -200,6 +273,9 @@ class UIHTTPTests(unittest.TestCase):
         self.assertEqual(self.runner.call_args.args[2], "gpt-6-luna")
         self.assertEqual(self.request("/api/applications", {"url": "https://other.example.com/app"})[0], 400)
         self.assertEqual(self.request("/api/answers", {})[0], 400)
+        self.assertEqual(self.request("/api/answers/confirm", {"question": "A", "answer": "Yes",
+            "previous_question": None, "previous_answer": None,
+            "resume_sha256": self.state()["profile"]["resume"]["sha256"]})[0], 400)
         self.assertEqual(self.request("/api/respond", {"run_id": run, "prompt_id": "stale", "value": "START"})[0], 400)
         self.assertEqual(self.request("/api/respond", {"run_id": run, "prompt_id": pending["id"], "value": "APPROVE"})[0], 400)
         self.answer("START")
@@ -240,9 +316,11 @@ class UIHTTPTests(unittest.TestCase):
         "suggestion": {"value": "Python, SQL and Java", "sources": ["r001", "q001", "q002"]},
         "conflict": False}))
     def test_semantic_search_combines_cached_resume_and_saved_answers_and_reviews_pair(self, turn):
-        self.profile()
+        self.post("/api/resume", synthetic_pdf(), content_type="application/pdf")
         saved = {"Database experience": "SQL", "Other programming languages": "Java"}
         self.post("/api/answers", saved)
+        for question, answer in saved.items():
+            self.confirm_answer(question, answer, previous_question=question, previous_answer=answer)
         self.post("/api/applications", {"url": "https://jobs.example.com/app", "model": "gpt-6-astra", "max_pages": 2})
         for reply in ("START", "y", "CONTINUE", "RESOLVE"):
             self.answer(reply)
@@ -363,7 +441,8 @@ class UIHTTPTests(unittest.TestCase):
             service = LocalUI(Path(directory), runner=runner, client_factory=lambda: object())
             try:
                 service.upload_resume(synthetic_pdf())
-                service.save_answers(b'{"First name":"Alex"}')
+                service.confirm_answer({"question": "First name", "answer": "Alex",
+                    "previous_question": None, "previous_answer": None, "resume_sha256": service.profile.digest()})
                 app_id = service.store.create_application("https://jobs.example.com/old", "", "",
                     service.profile.digest(), {"max_pages": 4, "semantic_search": False, "auto_next": False, "online_paths": []})
                 service.store.finish_application(app_id, "failed", attempt_id=app_id)

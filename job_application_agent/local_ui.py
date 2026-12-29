@@ -90,7 +90,7 @@ class UIHandler(BaseHTTPRequestHandler):
             raise ValueError("Incomplete request.")
         return data
 
-    def _object(self):
+    def _object(self, maximum=32_000):
         def unique(pairs):
             result = {}
             for key, value in pairs:
@@ -98,7 +98,7 @@ class UIHandler(BaseHTTPRequestHandler):
                     raise ValueError("Duplicate JSON request key.")
                 result[key] = value
             return result
-        data = json.loads(self._body(32_000, "application/json"), object_pairs_hook=unique)
+        data = json.loads(self._body(maximum, "application/json"), object_pairs_hook=unique)
         if not isinstance(data, dict):
             raise ValueError("Expected a JSON object.")
         return data
@@ -144,6 +144,10 @@ class UIHandler(BaseHTTPRequestHandler):
                 result = service.preview_answers(self._body(MAX_ANSWERS_BYTES, "application/json"))
             elif self.path == "/api/answers":
                 result = service.save_answers(self._body(MAX_ANSWERS_BYTES, "application/json"))
+            elif self.path == "/api/answers/confirm":
+                result = service.confirm_answer(self._object(128_000))
+            elif self.path == "/api/answers/remove":
+                result = service.remove_answer(self._object(128_000))
             elif self.path == "/api/applications":
                 result = {"id": service.start(self._object())}
             elif self.path == "/api/resume-application":

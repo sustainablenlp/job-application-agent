@@ -16,7 +16,7 @@ const decisionLabels = {
   "": "Skip"
 };
 let state = null, dirty = false, bankSignature = null, historySignature = null;
-let promptId = null, eventSignature = "", refreshing = false, actionPending = false;
+let promptId = null, eventSignature = "", refreshing = false, actionPending = false, mutationEpoch = 0;
 
 function node(tag, text = "", className = "") {
   const value = document.createElement(tag);
@@ -52,7 +52,7 @@ async function api(path, body, contentType = "application/json") {
 }
 async function action(callback) {
   if (actionPending) return;
-  actionPending = true;
+  actionPending = true; mutationEpoch++;
   error("");
   updateDisabled();
   try { await callback(); }
@@ -61,37 +61,100 @@ async function action(callback) {
 }
 
 function updateDisabled() {
-  const busy = Boolean(state?.busy || actionPending);
-  ["resume-file","answer-file","add-answer","save-answers","job-url","company","job-title","model","pages","auto-next","semantic","post-paths"].forEach(id => { el(id).disabled = busy; });
+  const busy = Boolean(!state || state.busy || actionPending);
+  ["resume-file","answer-file","add-answer","empty-answers","job-url","company","job-title","model","pages","auto-next","semantic","post-paths"].forEach(id => { el(id).disabled = busy; });
+  el("answer-file").disabled = busy || dirty;
+  el("empty-answers").hidden = Boolean(state?.profile.answers_present || el("answers").children.length);
   el("answers").querySelectorAll("input,textarea,button").forEach(input => { input.disabled = busy; });
+  el("answers").querySelectorAll("tr").forEach(row => row.updateConfirm());
   el("start-job").disabled = busy || dirty || !state?.profile.ready;
   el("refresh-models").disabled = busy || modelsLoading;
   document.querySelectorAll(".mark-submitted").forEach(button => { button.disabled = busy; });
   document.querySelectorAll(".resume-application").forEach(button => { button.disabled = busy || dirty || !state?.profile.ready; });
   el("cancel-job").disabled = actionPending || Boolean(state?.run?.cancel_requested);
 }
+function syncDirty() {
+  dirty = [...el("answers").children].some(row => row.dataset.pending === "true");
+}
+function profileResult(profile) {
+  state.profile = profile;
+  syncDirty();
+  bankSignature = null;
+  renderProfile(profile);
+  updateDisabled();
+}
 function addAnswerRow(question = "", answer = null, review = null) {
   const row = node("tr");
+  let saved = review;
   const questionCell = node("td"), answerCell = node("td"), reviewCell = node("td"), removeCell = node("td");
   const q = node("input"); q.type = "text"; q.value = question; q.maxLength = 500; q.placeholder = "Question"; q.setAttribute("aria-label", "Application question");
   const a = node("textarea"); a.value = answer ?? ""; a.maxLength = 4000; a.rows = 1; a.placeholder = "Leave blank if unknown"; a.setAttribute("aria-label", "Answer");
-  const reviewLabel = review?.needs_review ? "Review required" : review?.confirmed_at ? "Confirmed" : "Unconfirmed";
-  reviewCell.append(node("span", reviewLabel, "review" + (review?.needs_review ? " stale" : "")));
-  if (review?.confirmed_at) reviewCell.append(node("div", date(review.confirmed_at), "muted"));
+  const label = node("span", "", "review"), reviewedAt = node("div", "", "muted");
+  const confirm = node("button", "Confirm", "button primary confirm-answer"); confirm.type = "button";
   const remove = node("button", "×", "remove"); remove.type = "button"; remove.setAttribute("aria-label", "Remove question");
-  const changed = () => { dirty = true; updateDisabled(); el("answer-count").textContent = "Unsaved changes"; };
+  const value = () => a.value.trim() ? a.value : null;
+  const previous = () => ({previous_question: saved?.question ?? null, previous_answer: saved?.answer ?? null});
+  function updateReview() {
+    const pending = row.dataset.pending === "true";
+    const unknown = saved && !saved.answer?.trim();
+    const confirmed = saved && !saved.needs_review && saved.confirmed_at;
+    label.textContent = pending ? "Unsaved edits" : unknown ? "Unknown" : confirmed ? "Confirmed" : "Review required";
+    label.className = "review" + (pending || saved?.needs_review ? " stale" : "");
+    reviewedAt.textContent = !pending && confirmed ? date(saved.confirmed_at) : "";
+    confirm.hidden = !pending && ((confirmed && !unknown) || unknown);
+    confirm.textContent = value() === null ? "Save unknown" : "Confirm answer";
+    row.updateConfirm();
+  }
+  row.updateConfirm = () => {
+    confirm.disabled = Boolean(state?.busy || actionPending || !q.value.trim() ||
+      (value() !== null && state?.profile.resume.status !== "unchanged"));
+  };
+  row.dataset.pending = saved ? "false" : "true";
+  const changed = () => {
+    row.dataset.pending = (!saved || q.value !== saved.question || value() !== saved.answer) ? "true" : "false";
+    syncDirty(); updateReview(); renderProfile(state.profile); updateDisabled();
+  };
   q.addEventListener("input", changed); a.addEventListener("input", changed);
-  remove.addEventListener("click", () => { row.remove(); changed(); el("answer-empty").hidden = el("answers").children.length > 0; });
+  confirm.addEventListener("click", () => action(async () => {
+    const profile = await api("/api/answers/confirm", {question: q.value, answer: value(), ...previous(),
+      resume_sha256: state.profile.resume.sha256});
+    saved = profile.answers.find(item => item.question === q.value);
+    row.dataset.pending = "false";
+    updateReview();
+    profileResult(profile);
+  }));
+  remove.addEventListener("click", () => action(async () => {
+    const profile = saved ? await api("/api/answers/remove", previous()) : state.profile;
+    row.remove();
+    profileResult(profile);
+  }));
+  // Resume review metadata can change while another row has unsaved edits.
+  row.refreshReview = profile => {
+    if (row.dataset.pending !== "true" && saved) {
+      const current = profile.answers.find(item => item.question === saved.question);
+      if (current) {
+        saved = current; q.value = current.question; a.value = current.answer ?? ""; updateReview();
+      }
+    }
+  };
+  reviewCell.append(label, reviewedAt, confirm);
   questionCell.append(q); answerCell.append(a); removeCell.append(remove);
   row.append(questionCell, answerCell, reviewCell, removeCell);
   el("answers").append(row); el("answer-empty").hidden = true;
+  updateReview();
+}
+function renderProfileCount(profile) {
+  const count = profile.answers.length + " saved question" + (profile.answers.length === 1 ? "" : "s");
+  el("answer-count").textContent = count + (profile.needs_review ? " · " + profile.needs_review + " need confirmation" : "")
+    + (dirty ? " · Unsaved edits" : state.busy ? " · Live snapshot" : "")
+    + (profile.answers_updated_at ? " · Updated " + date(profile.answers_updated_at) : "");
 }
 function renderProfile(profile) {
   const resume = profile.resume;
   el("resume-name").textContent = resume.present ? "Resume.pdf" : "No resume uploaded";
   el("resume-date").textContent = resume.present ? "Updated " + date(resume.updated_at) : "Text-based PDF, up to 10 MB";
   el("resume-cache").textContent = resume.present ? (resume.status === "unchanged" ? "Cache ready · " + resume.sha256.slice(0, 12) + "…" : "Cache refresh needed · upload the PDF again") : "";
-  pill(el("profile-status"), profile.ready ? "Ready" : profile.needs_review ? "Review required" : "Setup needed", profile.ready ? "good" : "warn");
+  pill(el("profile-status"), dirty ? "Unsaved edits" : profile.ready ? "Ready" : profile.needs_review ? "Review required" : "Setup needed", profile.ready && !dirty ? "good" : "warn");
   el("stale-warning").hidden = !profile.needs_review;
   const signature = JSON.stringify(profile.answers);
   if (!dirty && signature !== bankSignature) {
@@ -99,25 +162,12 @@ function renderProfile(profile) {
     const latestFirst = [...profile.answers].sort((a, b) =>
       (b.updated_at || "").localeCompare(a.updated_at || "") || a.question.localeCompare(b.question));
     latestFirst.forEach(row => addAnswerRow(row.question, row.answer, row));
-    el("answer-empty").hidden = profile.answers.length > 0;
     bankSignature = signature;
+  } else if (dirty) {
+    [...el("answers").children].forEach(row => row.refreshReview(profile));
   }
-  if (!dirty) {
-    const count = profile.answers.length + " saved question" + (profile.answers.length === 1 ? "" : "s");
-    el("answer-count").textContent = count + (state.busy ? " · Live snapshot" : "")
-      + (profile.answers_updated_at ? " · Updated " + date(profile.answers_updated_at) : "");
-  }
-}
-function collectAnswers() {
-  const result = Object.create(null);
-  for (const row of el("answers").children) {
-    const q = row.querySelector("input").value;
-    const a = row.querySelector("textarea").value;
-    if (!q.trim()) throw new Error("Every question needs nonblank text.");
-    if (Object.hasOwn(result, q)) throw new Error("Duplicate question. Remove or edit it before saving.");
-    result[q] = a.trim() ? a : null;
-  }
-  return result;
+  el("answer-empty").hidden = el("answers").children.length > 0;
+  renderProfileCount(profile);
 }
 el("resume-file").addEventListener("change", () => {
   const file = el("resume-file").files[0];
@@ -134,16 +184,18 @@ el("answer-file").addEventListener("change", () => {
   action(async () => {
     if (file.size > 1000000) throw new Error("JSON must be no larger than 1 MB.");
     const loaded = await api("/api/answers/preview", await file.text());
-    el("answers").replaceChildren();
-    Object.entries(loaded).forEach(([question, answer]) => addAnswerRow(question, answer));
-    dirty = true; el("answer-empty").hidden = Object.keys(loaded).length > 0;
-    el("answer-count").textContent = "Imported draft — review and save";
+    const existing = new Map(state.profile.answers.map(row => [row.question, row.answer]));
+    if (Object.entries(loaded).some(([question, answer]) => existing.has(question) && existing.get(question) !== answer)
+      && !window.confirm("Import updates matching questions as unconfirmed drafts and preserves other saved questions. Continue?")) return;
+    profileResult(await api("/api/answers", loaded));
   }).finally(() => { el("answer-file").value = ""; });
 });
-el("add-answer").addEventListener("click", () => { addAnswerRow(); dirty = true; el("answer-count").textContent = "Unsaved changes"; updateDisabled(); });
-el("save-answers").addEventListener("click", () => action(async () => {
-  await api("/api/answers", collectAnswers());
-  dirty = false; bankSignature = null;
+el("add-answer").addEventListener("click", () => {
+  addAnswerRow(); syncDirty(); renderProfile(state.profile); updateDisabled();
+  el("answers").lastElementChild.querySelector("input").focus();
+});
+el("empty-answers").addEventListener("click", () => action(async () => {
+  profileResult(await api("/api/answers", {}));
 }));
 el("job-form").addEventListener("submit", event => {
   event.preventDefault();
@@ -301,10 +353,13 @@ async function refreshModelCatalog() {
 }
 el("refresh-models").addEventListener("click", refreshModelCatalog);
 async function refresh() {
-  if (refreshing) return;
+  if (refreshing || actionPending) return;
   refreshing = true;
+  const epoch = mutationEpoch;
   try {
-    state = await api("/api/state");
+    const next = await api("/api/state");
+    if (actionPending || epoch !== mutationEpoch) return;
+    state = next;
     el("database").textContent = state.database === "postgresql" ? "Local PostgreSQL" : "Local SQLite";
     renderModelLabel();
     renderProfile(state.profile); renderRun(state.run, state.busy); renderHistory(state.applications, state.busy);

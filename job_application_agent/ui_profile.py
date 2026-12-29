@@ -88,16 +88,68 @@ class UIProfile:
             raise ValueError("Questions and answers must be valid Unicode text without NUL characters.") from None
         return answers
 
-    def save_answers(self, data):
-        answers = self.preview_answers(data)
-        with tempfile.TemporaryDirectory(dir=self.directory) as folder:
-            path = Path(folder) / "answers.json"
-            path.write_text(json.dumps(answers, indent=2, ensure_ascii=False) + "\n")
-            path.chmod(0o600)
-            os.replace(path, self.answers)
-        self.store.sync_answers(answers, self.digest(), confirm_all=True)
+    def _current_answers(self):
+        return load_common_answers(self.answers) if self.answers.exists() else {}
+
+    def _write_answers(self, answers, *, confirm_question=None):
+        try:
+            encoded = (json.dumps(answers, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        except UnicodeError:
+            raise ValueError("Questions and answers must be valid Unicode text.") from None
+        self.preview_answers(encoded)
+        if not self.answers.exists() or self._current_answers() != answers:
+            with tempfile.TemporaryDirectory(dir=self.directory) as folder:
+                path = Path(folder) / "answers.json"
+                path.write_bytes(encoded)
+                path.chmod(0o600)
+                os.replace(path, self.answers)
+        self.store.sync_answers(answers, self.digest(), confirm_question=confirm_question)
         self._answers_updated_at = _mtime(self.answers)
         return self.status()
+
+    def save_answers(self, data):
+        """Import drafts; preserve unrelated entries and unchanged confirmations."""
+        imported = self.preview_answers(data)
+        return self._write_answers({**self._current_answers(), **imported})
+
+    def _validate_previous(self, data, answers):
+        previous, value = data["previous_question"], data["previous_answer"]
+        if previous is None:
+            if value is not None:
+                raise ValueError("Invalid prior answer.")
+        elif not isinstance(previous, str) or previous not in answers or answers[previous] != value:
+            raise ValueError("This question changed; refresh the profile before editing it.")
+
+    def confirm_answer(self, data):
+        if set(data) != {"question", "answer", "previous_question", "previous_answer", "resume_sha256"}:
+            raise ValueError("Confirm exactly one question and answer.")
+        question, answer = data["question"], data["answer"]
+        if not isinstance(question, str) or not question.strip() or (answer is not None and not isinstance(answer, str)):
+            raise ValueError("Enter a question and a text answer, or leave the answer blank if unknown.")
+        digest = self.digest()
+        if data["resume_sha256"] != digest:
+            raise ValueError("The resume changed; refresh before confirming this answer.")
+        if answer is not None and not answer.strip():
+            answer = None
+        if answer is not None and (not digest or resume_status(self.resume, self.cache) != "unchanged"):
+            raise ValueError("Upload a valid resume before confirming an answer.")
+        answers = self._current_answers()
+        self._validate_previous(data, answers)
+        previous = data["previous_question"]
+        if question in answers and previous != question:
+            raise ValueError("A question with this text already exists.")
+        if previous is not None and previous != question:
+            del answers[previous]
+        answers[question] = answer
+        return self._write_answers(answers, confirm_question=question)
+
+    def remove_answer(self, data):
+        if set(data) != {"previous_question", "previous_answer"} or data["previous_question"] is None:
+            raise ValueError("Remove exactly one saved question.")
+        answers = self._current_answers()
+        self._validate_previous(data, answers)
+        del answers[data["previous_question"]]
+        return self._write_answers(answers)
 
     def refresh_metadata(self):
         if self.answers.exists():

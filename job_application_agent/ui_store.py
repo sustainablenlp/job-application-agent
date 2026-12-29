@@ -97,7 +97,7 @@ class UIStore:
     def _exec(self, conn, sql, args=()):
         return conn.execute(sql.replace("?", "%s") if self.database_url else sql, args)
 
-    def sync_answers(self, answers, digest, *, confirm_all=False, confirm_changes=False):
+    def sync_answers(self, answers, digest, *, confirm_question=None, confirm_changes=False):
         """Mirror current answers; never refresh untouched confirmations implicitly."""
         stamp = now()
         with self._connect() as conn:
@@ -106,7 +106,7 @@ class UIStore:
                 old = previous.pop(question, None)
                 changed = old is None or old["answer"] != value
                 confirmed = value is not None and bool(value.strip()) and (
-                    confirm_all or (changed and confirm_changes))
+                    question == confirm_question or (changed and confirm_changes))
                 confirmed_at = stamp if confirmed else (old["confirmed_at"] if old and not changed else None)
                 reviewed_digest = digest if confirmed else (old["resume_sha256"] if old and not changed else None)
                 if old is None:
