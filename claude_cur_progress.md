@@ -1,5 +1,9 @@
 # Session progress
 
+## Latest state — Dec 29, 2026
+
+See the [current project status](status.md#current-state--dec-29-2026), [README workflow](README.md#review-and-revise-the-agent-draft), and [architecture correction loop](docs/architecture.md#written-feedback-and-draft-revision). Each valid explicitly confirmed reusable answer is published before the next question (including same-page semantic evidence refresh); written feedback requires a local preview and confirmed field correction before fresh planning and independent APPROVE. [CI #113](https://github.com/sustainablenlp/job-application-agent/actions/runs/52605484993) passed all jobs on implementation commit `4435714`. Historical paragraphs below describe older behavior, not the current production workflow.
+
 ## Progress
 
 - Bootstrapped project metadata, the Python module entry point, and Make targets for environment setup, dependency resolution, testing, and launching.
@@ -203,7 +207,7 @@ Exposed the per-application LLM model in dashboard Workflow settings, defaulting
 
 Changed the LLM picker to a dropdown populated by the authenticated, paginated account model catalog with documented Agents-model fallback. At that stage, the Seed User Profile cached portable executed and reviewed user/semantic answers at run end (superseded by per-page publication below), including previously reviewed pages of a stopped attempt; conflicts and sensitive/job-specific questions are excluded.
 
-The Common application questions table now mirrors each verified REVIEWED page immediately, before navigation or finish, with newest updates first and a snapshot timestamp. Later consented searches see the latest saved Q&A; conflicting newly learned entries are withdrawn without changing pre-existing answers.
+Earlier milestone (superseded by per-question publication below): the Common application questions table mirrored each verified REVIEWED page immediately, before navigation or finish, with newest updates first and a snapshot timestamp. Later consented searches see the latest saved Q&A; conflicting newly learned entries are withdrawn without changing pre-existing answers.
 
 Replaced initial bulk Q&A confirmation with individual row confirmation/removal and draft import. Changed/new nonblank answers need explicit per-question review against the current PDF; preserved unchanged confirmations, unsaved edits to other rows, and empty/unknown answer support.
 
@@ -212,3 +216,5 @@ Documentation synchronized: expanded dashboard lifecycle, individual profile con
 Workday country-phone-code search-input fix: classify native-looking composite selector inputs as manual, omit their mappings/questions/cache entries, and expose them at plan/review gates. Before executing any approved page actions, preflight unique, visible, enabled controls and check native-fill eligibility/editability. A Playwright control timeout/failure now reports local field ID/label and sanitized reason, with an Offline execution checkpoint. No force-fill, automatic mutation retry, broader network permissions or automated final submission.
 
 Per-question live profile publication supersedes per-page publication: each valid direct answer or explicitly accepted semantic answer updates the canonical answer bank and existing dashboard database immediately, before the next question or draft review, including on attempts that later stop. Later separately consented semantic searches on the same page use the latest bank. Draft approval now offers local written feedback, a preview and explicit confirmation of one supported field correction at a time, followed by fresh reference-only planning and independent approval. Ambiguous feedback requests the exact field and value. Sensitive, application-specific and conflicting pre-run entries remain protected; raw feedback is not transmitted to the planner or telemetry.
+
+Documentation follow-up: corrected the top-level runtime diagram and stale post-execution caching text, documented the per-question publication callback, correction state machine, UI and CLI decisions, conflict handling and separate JSON/database writes. Preserved the canonical compact diagram and historical reference. No runtime code changes.

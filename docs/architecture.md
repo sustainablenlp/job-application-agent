@@ -16,13 +16,19 @@ flowchart LR
       D --> E
       E --> P["Permitted actions with private values"]
       P --> T["Opaque mapping adapter"]
-      V["Local plan validator"] --> A{"Approval 1: APPROVE?"}
+      E -->|"Each explicit eligible answer confirmation"| C["publish_confirmed_snapshot"]
+      C -->|"Canonical Q&A update"| R
+      C -->|"Dashboard only: synchronize common_answers before next prompt"| DB
+      V["Local plan validator"] --> A{"Approval 1: APPROVE / REVISE / CANCEL?"}
+      A -->|Revise| F["Local feedback resolver + correction preview"]
+      F -->|"Confirm replacement or skip; refresh permissions"| P
+      F -->|"Confirm eligible replacement"| C
+      F -->|"Keep existing draft"| A
       O <--> A
-      A -->|Yes| X["tools.execute_approved_plan"]
+      A -->|Approve| X["tools.execute_approved_plan"]
       X --> B["Playwright / Chromium: fill, select, check, attach"]
       B --> Q{"Approval 2: REVIEWED?"}
       Q <-->|"Review actual form"| U
-      Q -->|"Executed + REVIEWED: publish immediately"| R
       U -->|"Dashboard: profile metadata and attempt ledger"| DB[("SQLite / optional local PostgreSQL")]
       O -->|"Dashboard worker: attempt outcome"| DB
       Q -->|"Finish + explicit TRANSMIT when configured"| H["Restricted manual online handoff"]
@@ -39,7 +45,7 @@ flowchart LR
     O -.->|"Required structural traces"| LS["LangSmith project (metadata only)"]
 ```
 
-Both the localhost dashboard and CLI call the same public orchestration function, `tools.prepare_application`. The dashboard adds cached User Profile Indexing, a prompt bridge, one worker and persistent metadata; it does not add a new planner or browser implementation. Live preparation requires a separate, metadata-only LangSmith trace, without relaxing application-browser isolation. The orchestrator owns local evidence, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, eligible resume excerpts and saved question-answer pairs after per-search consent; it has no tools and can propose a source-cited draft for human review. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
+Both the localhost dashboard and CLI call the same public orchestration function, `tools.prepare_application`. The dashboard adds cached User Profile Indexing, a prompt bridge, one worker and persistent metadata; it does not add a new planner or browser implementation. Live preparation requires a separate, metadata-only LangSmith trace, without relaxing application-browser isolation. The orchestrator owns local evidence, immediate per-question memory publication, written draft corrections, deterministic decisions, native function responses, approvals and browser state; the managed session owns reasoning/tool selection for the action plan. The production planner sees sanitized action types, required flags and opaque field/profile references. An independent, optional managed semantic-search session receives only the exact previewed query, eligible resume excerpts and saved question-answer pairs after per-search consent; it has no tools and can propose a source-cited draft for human review. The browser, filesystem, answer memory, resume and general network tools are **not** registered with the managed agent. No Python planning loop or MCP server is required. The native protocol still needs live validation with real Agents API credentials.
 
 ### Managed OpenAI Agents API entry point
 
@@ -304,9 +310,9 @@ flowchart TD
 | 2 | **User Profile Indexing**: load common answers; load PDF and cache. A matching current cache is reused only on confirmation. | y/yes to reuse; otherwise re-extract |
 | 3 | Open fresh headed Chromium. Human handles authentication, finds the intended form and selects any server-backed searchable dropdowns manually before offline isolation. | CONTINUE or CANCEL |
 | 4 | Disable networking, discover supported visible controls, block incomplete/repeated snapshots. | — |
-| 5 | Match initial local evidence; for unresolved supported controls, offer direct entry or consented LLM search over cached resume and latest saved Q&A together. Display the selected question, answer and source. | RESOLVE or CANCEL; ANSWER (or Enter) / SEARCH; USE draft, USE candidate ID, typed answer or blank |
+| 5 | Match initial local evidence; for unresolved supported controls, offer direct entry or consented LLM search over cached resume and latest saved Q&A together. Display the selected question, answer and source. Immediately publish each eligible confirmed answer, even before the next question; refresh the available semantic evidence. | RESOLVE or CANCEL; ANSWER (or Enter) / SEARCH; USE draft, USE candidate ID, typed answer or blank |
 | 6 | Create a fresh Agents API session for this page, environment none. Native tool calls return permitted action/reference only. Validate the final proposal against snapshot and permissions. | — |
-| 7 | Show the exact local plan and PDF digest, plus all resolved question/answer pairs and provenance (including explicitly marked plan skips); require approval. | APPROVE or CANCEL |
+| 7 | Show the exact local plan and PDF digest, plus all resolved question/answer pairs and provenance (including explicitly marked plan skips); require approval. With REVISE, preview a locally resolved field correction; confirm it, update local permissions and eligible memory, then repeat steps 6–7. | APPROVE / REVISE / CANCEL; APPLY / BACK / CANCEL on correction preview |
 | 8 | Call `execute_approved_plan`: execute and verify permitted Playwright form actions (including local PDF attachment) offline. Human reviews the actual form; no server-side success claim. | REVIEWED or CANCEL |
 | 9 | Reusable answers have already been published individually at answer confirmation, including confirmed draft corrections; keep them after a stop and reconcile later conflicts against the original bank. | REVIEWED authorizes navigation; no extra save prompt |
 | 10 | Stop at the page limit or navigate. Default is human navigation. With auto-next, require one more explicit confirmation. | NEXT / FINISH / CANCEL; CLICK NEXT or CANCEL when enabled |
@@ -356,7 +362,7 @@ flowchart TD
 - PDF support: text-extractable, unencrypted, up to 10 MB and 30 pages. No OCR or inferred identity/employment facts. Resume candidates remain evidence; ambiguous values do not automatically map. LinkedIn auto-mapping requires a unique recognized profile URL. Cache version 3 refreshes older extractions; digest and confirmation guard reuse, not the truthfulness of the resume contents.
 - Standard question matching uses exact case/whitespace normalization (punctuation preserved), or a small list of deliberately curated aliases. Neither LLM relevance nor a proposed question equivalence authorizes a value. A human must explicitly select a source or type the answer. Review freshness and correctness of configured answers before each application.
 - Local prompts support uniquely located text, textarea, URL, email, phone, native and supported ARIA selections, checkboxes and unambiguous named native radio groups. Unsupported, duplicate, disabled or ambiguous controls stay unresolved. Known choices and configured answers do not need a second question, but all actions require plan approval. Native-looking searchable selectors (including Workday `data-uxi-widget-type="selectinput"` inputs, multi-select search descendants and ARIA combobox search inputs) are classified as unsupported composite controls, not ordinary text. Their actual option selection is manual; the user should choose server-backed options before CONTINUE while networking is still available. They are never mapped, prompted for as plain text, used as semantic-search answer targets, or cached as entered search strings. Existing supported native selects and pre-rendered ARIA button listboxes are unchanged.
-- User-entered or explicitly source-confirmed answers are local to the current snapshot until successful execution and review. Conflicting confirmations are excluded. Page review authorizes reuse. Existing nonempty conflicting answers are not overwritten automatically. The privacy/portability filter excludes obvious sensitive and application-specific categories (e.g. salary, sponsorship, referral, consent, demographic, secrets). It is a conservative heuristic, not a guarantee. Review the cached bank and remove nonportable entries; configure sensitive common answers explicitly when appropriate and review them each time. The answer bank is atomically replaced with owner-only permissions; concurrent modifications are checked, not locked.
+- A valid user-entered, explicitly source-confirmed or explicitly corrected answer is eligible for immediate reusable memory. Neither plan approval nor successful browser execution is required for caching. Conflicting confirmations are excluded; cancellation or failure does not undo already persisted eligible answers. Page review authorizes navigation, not reuse. Existing nonempty conflicting answers are not overwritten automatically. The privacy/portability filter excludes obvious sensitive and application-specific categories (e.g. salary, sponsorship, referral, consent, demographic, secrets). It is a conservative heuristic, not a guarantee. Review the cached bank and remove nonportable entries; configure sensitive common answers explicitly when appropriate and review them each time. The answer bank is atomically replaced with owner-only permissions; concurrent modifications are checked, not locked.
 
 ### LLM semantic retrieval
 
@@ -388,6 +394,39 @@ flowchart TD
 - The model sees the unresolved question, bounded recognized resume section excerpts and all eligible non-null/non-conflicting saved question-answer pairs jointly, including their answer values. Each later search, including on the same page, sees the latest published bank, not a set of isolated per-question retrieval calls. Dedicated contact fields and browser state (cookies, selectors and application-page URLs) are not included as fields. Source text can contain personal information; inspect the exact serialized JSON preview before each `SEARCH`. Choose **Answer directly** (CLI ANSWER or Enter) to keep that question local; declining sends nothing to semantic search. The LLM cannot search arbitrary files, generate application actions or change the answer bank.
 - Each authorized search uses the same selected Agents API model as page planning in a fresh session with environment `none` and no native tools. At most 300 candidate rows and 64 KB of serialized input; larger inputs skip search without sending data. The JSON output contains up to five resume IDs and five question IDs, an optional bounded answer draft citing selected source IDs, and a conflict flag. Unknown, duplicated, cross-kind, invented or malformed references stop the search/workflow without retry. Conflicts suppress draft acceptance. The model is instructed to avoid unsupported facts; the operator verifies all content.
 - Resolve references against local source records, display the verbatim excerpt or configured value and any source-cited draft, then type `USE draft` or `USE <candidate ID>` to confirm its use, enter an independent answer, or leave blank. Both branches display the final question/answer pair and source; all resolved pairs are shown again at page approval, including plan-skipped values. Exact select/radio/checkbox option validation still applies. Only explicitly confirmed portable answers are cached immediately, even if the plan later skips the field or execution stops; unselected suggestions and blank answers do not become memory. Treat LLM matching as a suggestion, never a proof of equivalence or eligibility.
+
+### Written feedback and draft revision
+
+The UI and CLI use the same bounded correction loop in `approved_executor._prepare_page`. `draft_feedback.choose_correction` interprets written feedback locally; `human_evidence.correction_targets` and `correction_mapping` constrain the target and value to the observed supported controls. It is not a general-purpose LLM instruction interpreter.
+
+```mermaid
+flowchart TD
+    A["Exact draft + field labels + resolved Q&A + PDF digest"] --> B{"Approval decision"}
+    B -->|APPROVE| X["Execute and verify authorized offline actions"]
+    B -->|CANCEL| Z["Stop; confirmed reusable memory remains"]
+    B -->|REVISE| L{"Fewer than ten confirmed revisions?"}
+    L -->|No| A
+    L -->|Yes| C["Local text interpretation"]
+    C --> D{"Unique supported field and exact value or skip?"}
+    D -->|No| E["Ask for field ID or exact question and replacement"]
+    E --> F{"Valid supported correction?"}
+    D -->|Yes| F
+    F -->|No or blank| A
+    F -->|Yes| G{"Preview; APPLY / BACK / CANCEL"}
+    G -->|BACK| A
+    G -->|CANCEL| Z
+    G -->|APPLY replacement| H["Update permission mapping and confirmed Q&A"]
+    G -->|APPLY skip| I["Remove permitted action; retain saved Q&A"]
+    H --> J["Reconcile and publish eligible confirmed answer"]
+    J --> K["Fresh managed reference-only plan; validate"]
+    I --> K
+    K --> A
+```
+
+- **Inputs:** one explicit field/value edit, e.g. `GitHub link is wrong, should be https://github.com/my-profile instead`, `f001 = new value`, or `skip GitHub URL`. If the text is ambiguous, the local UI asks for the exact field and answer; invalid or unsupported corrections return to the existing draft. Native radio groups and select/checkbox options still require exact supported values.
+- **Confirmation:** the preview displays the question and exact replacement or skipped field. `APPLY` changes only current-page local permissions and, for an eligible replacement, the cached answer snapshot; `BACK` leaves the current draft unchanged and `CANCEL` ends preparation. Up to ten confirmed revisions are permitted per page. A skip does not delete a previously saved Q&A pair. A corrected value that conflicts with a nonempty pre-run answer can be used for this plan, but does not replace that saved answer automatically.
+- **Planning boundary:** after a confirmed revision, generate and validate a fresh managed plan using opaque field/action references. No raw feedback or replacement values are transmitted to the managed planner or LangSmith. The next separately authorized semantic search may include newly persisted eligible Q&A in its exact consent preview. Neither writing feedback nor confirming a correction authorizes browser mutations; the new draft requires its own APPROVE.
+- **Persistence boundary:** the worker accumulates explicitly confirmed Q&A per page (including the current page) and reconciles them against the pre-run bank with `publish_confirmed_snapshot`. An in-page correction replaces that page's earlier confirmation; contradictory cross-page confirmations withdraw only newly learned entries and restore the original bank. The workflow atomically replaces the JSON file, synchronizes changed rows and confirmation metadata through `profile_updated` / `UIProfile.sync_confirmed_answers`, and refreshes the semantic evidence session via `refresh_answers` before proceeding. The JSON and SQL updates are separate operations; failures stop the workflow for local review. The dashboard polls the current snapshot rather than inferring answers from browser execution or draft text.
 
 ## 5. Browser and network policies
 
@@ -476,7 +515,7 @@ flowchart TD
 | 1. User Profile Indexing | Upload text-based PDF, import drafts or enter questions, and confirm each nonblank answer independently. | Extract the PDF locally; cache evidence by SHA-256 and persist the answer bank/review metadata as the Seed User Profile for reuse across jobs. |
 | 2. Start one job | Provide HTTPS URL and optional company/job title; select LLM model from the account catalog (documented fallback if unavailable), page limit and opt-in settings. | Require fresh profile; create running attempt; start one worker. |
 | 3. Open form | START, confirm resume reuse, sign in or navigate in launched Chromium, CONTINUE. | Isolate browser; take fresh snapshot of observed controls. |
-| 4. Resolve | Answer directly or authorize joint semantic search; review the current question/answer and provenance in either branch. | Map evidence locally; for consented search, send the exact preview of cached resume and latest eligible Q&A to the selected model. The same model plans using opaque references and cannot issue browser mutations. |
+| 4. Resolve | Answer directly or authorize joint semantic search; review the current question/answer and provenance in either branch. | Map evidence locally; for consented search, send the exact preview of cached resume and latest eligible Q&A to the selected model. The same model plans using opaque references and cannot issue browser mutations. Each eligible answer immediately updates the canonical bank, database mirror and next semantic-search evidence. |
 | 5. Approval 1 | APPROVE exact proposed page plan, revise via written feedback, or cancel. | Preview a locally resolved correction, confirm it, and regenerate the plan before approval; then call the shared `execute_approved_plan` tool to perform and verify offline Playwright fill/select/check/attach actions. |
 | 6. Approval 2 | Review actual Chromium form and confirm REVIEWED or cancel. | Require review of verified controls before navigation; confirmed Q&A has already been saved. |
 | 7. Reuse / continue | Review the updated Common application questions table; NEXT or FINISH. | Canonical JSON and database mirror update at each answer confirmation, before the next question or draft. Later searches see the updated bank; deterministic mapping uses the initial run bank. Repeat 3–7 on more pages as applicable. |
@@ -525,7 +564,7 @@ Run `make tests-postgres` with `JOB_AGENT_TEST_DATABASE_URL` set to an isolated 
 
 - The server binds to 127.0.0.1 only, with exact Host/Origin checks, per-server API token, no browser cross-origin access, no external frontend dependencies, no request logging, restrictive CSP, and no public deployment. It is designed for a trusted single operator on macOS/Linux, not a multi-tenant or remotely exposed server.
 - Profile directory permissions must be owner-only; one server locks each directory. Do not edit these private files directly during a run or point multiple profiles at the same PostgreSQL database. File and database updates are separate operations; interrupted or failed updates may require review. Data is not encrypted by the application; use local disk encryption and private backups. URLs (including query parameters) and supplied job metadata are stored locally. Never commit applicant files or credentials.
-- Prompt responses use unique IDs tied to the active job; stale or repeated responses are rejected. The profile cannot be changed while the worker runs. Cancellation is cooperative, not retroactive: an in-flight managed/browser operation may finish before stopping and already-authorized network changes may persist.
+- Prompt responses use unique IDs tied to the active job; stale or repeated responses are rejected. Manual profile edits are disabled while the worker runs; its validated per-question publication callback may still update the profile. Cancellation is cooperative, not retroactive: an in-flight managed/browser operation may finish before stopping and already-authorized network changes may persist.
 - The session activity and exact review context are in-memory only. The API key stays in the backend environment. The optional semantic-search flow still requires per-query consent to send previewed evidence to OpenAI.
 - This is a local development UI and fixture-tested workflow, not a guarantee of compatibility with real hiring sites. Live Agents API and real ATS behavior still need validation.
 

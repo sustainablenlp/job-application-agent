@@ -55,13 +55,25 @@ Select **Start application**, then **Prepare & open Chromium** when prompted. Ch
 For each unresolved supported question:
 
 - **Answer directly:** enter your answer locally; no semantic-search request is made for that question.
-- **Authorize semantic search:** review the current question and exact outbound evidence preview. The selected LLM searches the cached resume and all eligible saved Q&A together. Review the cited suggestion and select `USE draft`, `USE <candidate ID>`, or type your own answer. Either branch displays the selected question, answer and source. A valid answer you enter or explicitly accept is immediately saved if reusable; unselected suggestions are not saved.
+- **Authorize semantic search:** review the current question and exact outbound evidence preview. The selected LLM searches the cached resume and all eligible saved Q&A together. Review the cited suggestion and select `USE draft`, `USE <candidate ID>`, or type your own answer.
+- Both branches display the selected question, answer and source. A valid answer you enter or explicitly accept is immediately saved if reusable and appears in **Common application questions** on the next refresh, without waiting for the next page, draft approval or browser execution. Blank answers and unselected suggestions are not saved.
 
-Review the proposed page actions and any manual searchable selectors. To correct a draft, enter written feedback (e.g. “GitHub link is wrong, should be https://github.com/my-profile instead”), select **Revise draft**, and confirm the displayed correction. Ambiguous feedback prompts you for the exact field and replacement. The agent creates a new draft for review; no browser action occurs until you select **Approve offline actions**. Feedback and corrected values stay local to the reference-only planning workflow. The executor checks approved controls for actionability before filling; a changed, uneditable or timed-out control stops with its local field ID/label and a sanitized reason, not raw Playwright logs. Workday select-input search boxes and other composite selectors are not treated as final text values; select their actual options yourself. After the agent verifies the local form controls, inspect the actual form in Chromium and select **Reviewed in Chromium**. Browser review is independent of saving confirmed reusable answers.
+#### Review and revise the agent draft
+
+Review the proposed page actions, exact field labels, resolved Q&A and any manual searchable selectors.
+
+1. If a proposed action is wrong, enter written feedback in **Feedback on draft**, for example: `GitHub link is wrong, should be https://github.com/my-profile instead` or `Skip GitHub URL`.
+2. Select **Revise draft**. The local resolver handles one supported, uniquely identified field at a time; ambiguous feedback prompts you for the field ID or exact question and replacement value.
+3. Inspect the proposed change. Select **Confirm correction** to apply it (and cache a reusable replacement immediately), **Keep current draft** to discard it, or **Cancel** to stop. A skip removes the action from the new plan but does not delete an already confirmed answer from your profile.
+4. Review the newly generated draft. You may revise it again (up to ten confirmed revisions per page), or select **Approve offline actions** to authorize execution. Confirming a correction is not approval to fill the form.
+
+Raw feedback and corrected values are not sent to the reference-only managed planner or LangSmith; a later semantic search may include saved values only after its separate evidence-preview consent.
+
+The executor checks approved controls for actionability before filling; a changed, uneditable or timed-out control stops with its local field ID/label and a sanitized reason, not raw Playwright logs. Workday select-input search boxes and other composite selectors are not treated as final text values; select their actual options yourself. After the agent verifies the local form controls, inspect the actual form in Chromium and select **Reviewed in Chromium**. Browser review is independent of saving confirmed reusable answers.
 
 ### 3. Reuse, resume and track
 
-The **Common application questions** table displays the latest saved profile, with recent updates first and an update timestamp. It refreshes automatically (approximately every 1.2 seconds). Each eligible question/answer is saved immediately at confirmation, even while the next question is being asked and before plan approval or browser execution. The canonical bank and the same SQLite/PostgreSQL table are updated together in the running workflow; later consented searches, including on the same page, include the latest bank alongside the cached resume. Deterministic mapping for the current run still uses its initial bank. Confirmed reusable answers survive a later cancellation or execution failure, including on the current page; conflicting newly learned values are withdrawn and pre-run confirmed answers are preserved. Sensitive, nonportable and application-specific answers are not automatically added.
+The **Common application questions** table displays the latest saved profile, with recent updates first and an update timestamp. It refreshes automatically (approximately every 1.2 seconds). Each eligible question/answer is saved immediately at confirmation, even while the next question is being asked and before plan approval or browser execution. The canonical `answers.json` bank is updated, then the existing SQLite/PostgreSQL `common_answers` table is synchronized before the next prompt; the file and database writes are separate operations, not a single cross-store transaction. Later consented searches, including on the same page, include the latest bank alongside the cached resume. Deterministic mapping for the current run still uses its initial bank. Confirmed reusable answers survive a later cancellation or execution failure, including on the current page; conflicting newly learned values are withdrawn and pre-run confirmed answers are preserved. Sensitive, nonportable and application-specific answers are not automatically added. A conflicting pre-run saved answer is not overwritten by a draft correction; edit and confirm that saved row in the profile after the attempt if it should change for future jobs.
 
 Use **Next page** or **Finish preparation** as appropriate. For a configured online handoff, select **Authorize manual online** only after reviewing the exact permitted paths, then review and submit the form yourself. **Mark submitted** in the Application tracker only after actually submitting. Preparing or attaching a PDF locally does not prove submission or upload to a server.
 
@@ -77,7 +89,7 @@ Place your PDF and JSON answer bank in the ignored `data/` directory.
 make prepare-offline ARGS='https://jobs.example.com/application --resume data/resume.pdf --answers data/answers.json'
 ```
 
-Set `OPENAI_AGENT_MODEL` to override the default managed model or pass `--model` for a CLI invocation. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces. The CLI retains its own defaults (one page, semantic search opt-in) and uses the supplied local answer JSON directly; the per-row dashboard review gate applies to the dashboard.
+Set `OPENAI_AGENT_MODEL` to override the default managed model or pass `--model` for a CLI invocation. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces. At plan approval, type `REVISE` and your feedback (or `REVISE <feedback>`), then `APPLY`, `BACK` or `CANCEL`; a revised plan still needs `APPROVE`. The CLI retains its own defaults (one page, semantic search opt-in) and uses the supplied local answer JSON directly; the per-row dashboard review gate applies to the dashboard.
 
 ## Required telemetry and observability
 
@@ -102,7 +114,7 @@ Use [tools.py](tools.py) from the checkout or `job_application_agent.tools` as t
 | Tool group | Capabilities | Owner |
 | --- | --- | --- |
 | Resume & answer evidence | Read/extract PDF, freshness/cache, load common answers, exact/curated lookup and keyword search; opt-in LLM semantic retrieval | Local + optional managed |
-| Human input & memory | Confirm, detect new questions, ask, merge and cache explicitly confirmed reusable answers | Human + local |
+| Human input & memory | Confirm, detect new questions, ask, resolve written corrections locally, merge and cache explicitly confirmed reusable answers | Human + local |
 | Browser | `launch_chromium`, `open_application`, `snapshot_form`: launch and discover | Local + human |
 | Form execution | `execute_approved_plan`: approved Playwright fill/select/check/attach and verification; `click_next_offline` for reviewed navigation | Local + human approval |
 | Planning | Bind native mapping function and draft/validate each page | Managed Agents API + local |

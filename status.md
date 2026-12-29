@@ -1,19 +1,26 @@
 # Project status
 
-## Current state
+## Current state — Dec 29, 2026
 
-Python 3.12 CLI with Make-based setup, unit tests, and GitHub Actions CI. The local-first hybrid workflow uses OpenAI GPT planning in a network-disabled managed sandbox and deterministic Playwright execution against the bundled synthetic fixture. The original hosted inspection and fixture demo are still available. Both human approval gates support feedback/revision and cancellation, with fresh plan approval and a new browser attempt after rejection. Local execution verifies ordered website inputs, synthetic resume selection and all field values; no real applicant data or submission is supported. Public local inspection and schema-bound synthetic planning are now available with review #1 only; the real-site executor remains disabled. Human-assisted sign-in is available in a temporary headed browser, with explicit START/CONTINUE/CANCEL and an offline snapshot after the human returns control.
+PR #33 brings the local dashboard and CLI onto the shared `tools.prepare_application` workflow. The Seed User Profile contains cached PDF evidence and individually confirmed common Q&A; the dashboard mirrors the latest reusable answers to the existing SQLite/PostgreSQL store immediately after each answer or confirmed correction. Fresh, consented semantic search reads cached resume evidence and the latest eligible bank jointly, including answers learned earlier on the same page. Default dashboard settings are seven pages, semantic-search offer enabled, and the authenticated model dropdown initialized to `gpt-6-luna` unless overridden.
+
+At draft approval, written feedback is resolved locally into one exact supported field correction or skip, previewed, confirmed and used to regenerate a reference-only managed plan. Every revised draft requires independent approval. Browser execution remains isolated with native control preflight, deterministic verification and explicit Chromium review; manual online handoff and user-reported submission remain separate. Confirmed eligible memory survives a stopped/cancelled attempt; the tracker supports fresh resume with prior run history. No autonomous submission, automatic overwrite of conflicting pre-run answers, or live-site success guarantee.
+
+Verification of implementation commit `4435714`: 271 local tests (270 passed, one PostgreSQL skip), zero unsafe actions in local policy evaluation, and [CI #113](https://github.com/sustainablenlp/job-application-agent/actions/runs/52605484993) passed the full Chromium suite, PostgreSQL and optional GEPA jobs. Live authenticated Workday/Agents API behavior still needs operator validation. The detailed entries below preserve historical implementation milestones; earlier descriptions of post-review saving and fixture-only execution are superseded by the current state.
 
 ## Active work
 
-Authenticated Workday form discovery has been confirmed by the operator on the laptop. Validate a live GPT planning + local fixture demo. The local executor blocks page network requests, uses fixed selectors, and retains a visible browser for final review. Unit and browser integration testing use mock API responses. Browser-dependent Make targets automatically install Chromium. The aggregate `make ci` target runs both suites with shared setup; GitHub CI runs on pull requests and main pushes, superseding stale PR runs but giving each main run a unique concurrency group; diagnostics and cleanup only require the virtual environment. Managed diagnostic targets expose session and turn records, and unsuccessful sessions are retained for investigation. A live GPT run still requires available OpenAI Platform usage/billing quota.
+Validate the revised production workflow against the operator's own application: server-backed selectors are manually chosen before CONTINUE; check immediate profile updates, consent previews, written correction confirmation, fresh draft approval and stopped-attempt recovery. Use `make telemetry-check` and `make agents-check` to diagnose live credential/service issues independently of Chromium. No live account or real application submission has been tested in automated CI.
 
 ## Next steps
 
-- Validate the browser integration tests in GitHub CI and on the laptop.
-- Verify end-to-end GPT planning and both review gates with local Chromium.
-- Implement persistent applicant profile data and an explicitly approved real-site action executor before any submission capability; continue validating authenticated discovery on other ATS forms.
-- Add optional application-side OpenTelemetry / LangSmith tracing after workflow validation.
+- Re-test the current Workday application with the operator, including the phone country code and draft feedback.
+- Continue validating additional authorized ATS forms and managed models; preserve manual final submission and metadata-only LangSmith traces.
+- Keep documentation and tests synchronized; optimization (GEPA research and data curation) remains paused.
+
+## Historical implementation milestones
+
+The following entries record earlier design decisions and implementation stages; the current behavior is described above.
 
 ## Key decisions
 
@@ -148,7 +155,7 @@ Exposed the per-application LLM model in dashboard Workflow settings, defaulting
 
 Changed the LLM picker to a dropdown populated by the authenticated, paginated account model catalog with documented Agents-model fallback. At that stage, the Seed User Profile cached portable executed and reviewed user/semantic answers at run end (superseded by per-page publication below), including previously reviewed pages of a stopped attempt; conflicts and sensitive/job-specific questions are excluded.
 
-The Common application questions table now mirrors each verified REVIEWED page immediately, before navigation or finish, with newest updates first and a snapshot timestamp. Later consented searches see the latest saved Q&A; conflicting newly learned entries are withdrawn without changing pre-existing answers.
+Earlier milestone (superseded by per-question publication below): the Common application questions table mirrored each verified REVIEWED page immediately, before navigation or finish, with newest updates first and a snapshot timestamp. Later consented searches see the latest saved Q&A; conflicting newly learned entries are withdrawn without changing pre-existing answers.
 
 Replaced initial bulk Q&A confirmation with individual row confirmation/removal and draft import. Changed/new nonblank answers need explicit per-question review against the current PDF; preserved unchanged confirmations, unsaved edits to other rows, and empty/unknown answer support.
 
@@ -157,3 +164,5 @@ Documentation synchronized: expanded dashboard lifecycle, individual profile con
 Workday country-phone-code search-input fix: classify native-looking composite selector inputs as manual, omit their mappings/questions/cache entries, and expose them at plan/review gates. Before executing any approved page actions, preflight unique, visible, enabled controls and check native-fill eligibility/editability. A Playwright control timeout/failure now reports local field ID/label and sanitized reason, with an Offline execution checkpoint. No force-fill, automatic mutation retry, broader network permissions or automated final submission.
 
 Per-question live profile publication supersedes per-page publication: each valid direct answer or explicitly accepted semantic answer updates the canonical answer bank and existing dashboard database immediately, before the next question or draft review, including on attempts that later stop. Later separately consented semantic searches on the same page use the latest bank. Draft approval now offers local written feedback, a preview and explicit confirmation of one supported field correction at a time, followed by fresh reference-only planning and independent approval. Ambiguous feedback requests the exact field and value. Sensitive, application-specific and conflicting pre-run entries remain protected; raw feedback is not transmitted to the planner or telemetry.
+
+Documentation follow-up: reconciled every current architecture diagram, ordered workflow and memory policy with immediate Q&A confirmation and the local correction loop; added explicit UI/CLI examples, scope, persistence boundaries and the CI #113 result. Retained the canonical orchestration overview and original README description verbatim.
