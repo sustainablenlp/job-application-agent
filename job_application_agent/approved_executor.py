@@ -4,6 +4,7 @@ from pathlib import Path
 
 from job_application_agent import prompts
 from job_application_agent.discovery import inspect_page
+from job_application_agent.human_evidence import question_answer
 from job_application_agent.managed import ManagedError
 from job_application_agent.tools import (
     snapshot_form as snapshot_after_handoff, confirm as _manual_decision,
@@ -155,6 +156,14 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
     if feedback is not None:
         feedback.planned(plan)
         capture.phase("approval")
+    # Each ask consumes the UI prompt context. Review every resolved question
+    # again with the final per-page plan, not just the last entered answer.
+    planned = {a.field for a in plan.actions if a.action != "skip"}
+    if confirmed_fields:
+        show("Review resolved questions for this page:")
+        for field, question in confirmed_fields.items():
+            disposition = "Planned for filling" if field in planned else "Skipped by the plan (not applied)"
+            show(disposition + "\n" + question_answer(question, confirmed[question]))
     show(plan.as_json())
     show("Resume SHA-256: " + hashlib.sha256(pdf).hexdigest())
     with span("approval") as approval:
@@ -183,8 +192,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
     if capture is not None:
         capture.reviewed()
     # A typed answer skipped by the managed plan was not executed/reviewed.
-    executed = {a.field for a in plan.actions if a.action != "skip"}
-    return {question: confirmed[question] for field, question in confirmed_fields.items() if field in executed}
+    return {question: confirmed[question] for field, question in confirmed_fields.items() if field in planned}
 
 
 def _next_page_decision(ask, show, *, auto_next=False):

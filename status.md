@@ -141,3 +141,5 @@ Fixed the managed no-environment session protocol: initial input is required in 
 Fixed browser CI regression: match the renamed Prepare & open Chromium button in the real UI fixture test and assert the new workflow defaults (7 pages and semantic search enabled).
 
 Added an explicit Answer directly choice at each semantic-search consent prompt. Declining the search keeps input local, restores question/allowed-answer context for the manual answer prompt, and preserves existing validation, approval and optional save behavior.
+
+Show the current question alongside semantic drafts and the selected answer in both resolution paths, label saved Q&A and cached resume evidence, and re-display all resolved question/answer pairs at page approval. Combined source counts and tests verify the joint cached resume/answer-bank search.

@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 
+from job_application_agent import prompts
 from job_application_agent.approved_executor import prepare_pages, validate_page_limit
 from job_application_agent.discovery import Field, FormSchema, LocatorCandidate
 from job_application_agent.discovered_planning import parse_discovered_plan
@@ -75,6 +76,32 @@ class MultiPageTests(unittest.TestCase):
         self.assertEqual(second_exec[3]["f001"].value, "two")
         self.page.click.assert_not_called()
         self.page.goto.assert_not_called()
+
+    def test_page_approval_restores_both_resolved_pairs_after_separate_prompts(self):
+        first = form("Describe your work")
+        second = replace(first.fields[0], id="f002", name="other", label="Additional skills")
+        self.snapshots.side_effect = [replace(first, fields=(*first.fields, second))]
+        context = []
+        decisions = iter(["RESOLVE", "ANSWER", "Built services", "SEARCH", "USE draft", "APPROVE", "REVIEWED"])
+
+        def ask(prompt):
+            if prompt == prompts.OFFLINE_APPROVAL_PROMPT:
+                visible = "\n".join(context)
+                self.assertIn("Review resolved questions for this page:", visible)
+                self.assertIn("Planned for filling\nQuestion: 'Describe your work'\nAnswer: 'Built services'", visible)
+                self.assertIn("Planned for filling\nQuestion: 'Additional skills'\nAnswer: 'Python and SQL'", visible)
+            context.clear()
+            return next(decisions)
+
+        with patch("job_application_agent.semantic_evidence._run_turn", return_value=json.dumps({
+            "resume": ["r001"], "answers": ["q001"],
+            "suggestion": {"value": "Python and SQL", "sources": ["r001", "q001"]}, "conflict": False
+        })) as search:
+            reviewed = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
+                {"section_skills": ["Python"]}, {"Database experience": "SQL"}, b"pdf", max_pages=1,
+                online_paths=(), semantic_search=True, ask=ask, show=context.append)
+        search.assert_called_once()
+        self.assertEqual(reviewed, [{"Describe your work": "Built services", "Additional skills": "Python and SQL"}])
 
     def test_cancel_new_page_approval_prevents_second_execution(self):
         self.assertIsNone(self.run_pages([form("First"), form("Second")], [
@@ -150,6 +177,8 @@ class MultiPageTests(unittest.TestCase):
         self.draft.side_effect = skip
         self.assertEqual(self.run_pages([form("Question")],
             ["RESOLVE", "typed", "APPROVE", "REVIEWED"], max_pages=1), [{}])
+        self.assertIn("Skipped by the plan (not applied)\nQuestion: 'Question'\nAnswer: 'typed'",
+                      [call.args[0] for call in self.show.call_args_list])
 
     def test_auto_next_uses_click_tool_not_manual_transition(self):
         self.snapshots.side_effect = [form("First"), form("Second")]

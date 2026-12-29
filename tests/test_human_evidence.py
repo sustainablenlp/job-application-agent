@@ -68,7 +68,7 @@ class HumanEvidenceTests(unittest.TestCase):
 
     def test_collective_draft_requires_explicit_review_and_conflicts_block_use(self):
         tools = Mock()
-        tools.call.return_value = {"resume": [], "answers": [{"id": "q001", "value": "Python"}],
+        tools.call.return_value = {"resume": [], "answers": [{"id": "q001", "source_question": "What language?", "value": "Python"}],
             "suggestion": {"id": "draft", "value": "Python and SQL", "sources": ["q001"]}}
         schema = NS(fields=[field("f1", "Describe your skills")])
         self.assertEqual(resolve_required(schema, {}, ask=lambda _: "", show=Mock(), evidence_tools=tools), {})
@@ -99,7 +99,7 @@ class HumanEvidenceTests(unittest.TestCase):
 
     def test_explicit_use_resolves_source_value_but_never_bypasses_control_options(self):
         tools = Mock()
-        tools.call.return_value = {"resume": [{"id": "r001", "text": "Python"}],
+        tools.call.return_value = {"resume": [{"id": "r001", "section": "section_skills", "text": "Python"}],
                                    "answers": [{"id": "q001", "source_question": "Other", "value": "No"}]}
         schema = NS(fields=[field("f1", "Current question")])
         confirmed = {}

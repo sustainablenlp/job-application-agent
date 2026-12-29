@@ -113,6 +113,9 @@ class SemanticEvidenceSearch:
         self._show("Optional managed semantic search. The exact JSON below would be sent to OpenAI; "
                    "it contains eligible resume excerpts and saved question/answer values together. "
                    "Review before authorizing, or answer directly without sending this input. Search output is only a suggestion.")
+        resume_count = sum(row["kind"] == "resume" for row in self._rows)
+        self._show(f"Combined source corpus: {resume_count} cached resume excerpts and "
+                   f"{len(self._rows) - resume_count} saved Q&A entries.")
         self._show(message)
         if self._ask(SEMANTIC_SEARCH_CONFIRM).strip() != "SEARCH":
             return empty

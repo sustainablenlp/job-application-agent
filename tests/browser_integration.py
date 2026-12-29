@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from job_application_agent.local_browser import LOCAL_FIXTURE_URL, local_execution
 from job_application_agent.managed import ApprovedPlan, ManagedError, parse_plan, run_demo
@@ -393,7 +393,7 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         expect(page.locator("#resume-name")).to_have_text("Resume.pdf")
                         page.locator("#answer-file").set_input_files(
                             {"name": "answers.json", "mimeType": "application/json",
-                             "buffer": b'{"First name":"Alex"}'})
+                             "buffer": b'{"Database experience":"SQL","Other programming languages":"Java"}'})
                         expect(page.locator("#answer-count")).to_contain_text("Imported draft")
                         page.get_by_role("button", name="Save & confirm answers").click()
                         expect(page.locator("#profile-status")).to_have_text("Ready")
@@ -411,13 +411,41 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         expect(page.locator("#prompt-context")).to_contain_text("Languages")
                         page.get_by_role("textbox", name="Your answer").fill("English")
                         page.get_by_role("button", name="Send answer", exact=True).click()
-                        expect(page.locator("#prompt-context")).to_contain_text("English")
+                        expect(page.locator("#prompt-context")).to_contain_text("Question: 'Languages'")
+                        expect(page.locator("#prompt-context")).to_contain_text("Answer: 'English'")
+                        expect(page.locator("#prompt-context")).to_contain_text("Source: Entered by user")
                         for label in ("Approve offline actions", "Reviewed in Chromium", "Save this answer"):
                             page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                         expect(page.locator("#history")).to_contain_text("Prepared offline")
                         page.once("dialog", lambda dialog: dialog.accept())
                         page.get_by_role("button", name="Mark submitted").click()
                         expect(page.locator("#history")).to_contain_text("Submitted (self-reported)")
+                        page.locator("#job-url").fill("https://jobs.example.com/another")
+                        with patch("job_application_agent.semantic_evidence._run_turn", return_value=json.dumps({
+                            "resume": ["r001"], "answers": ["q001", "q003"],
+                            "suggestion": {"value": "Python, SQL and Java", "sources": ["r001", "q001", "q003"]},
+                            "conflict": False
+                        })) as search:
+                            page.get_by_role("button", name="Start application").click()
+                            for label in ("Prepare & open Chromium", "Reuse cache", "Continue", "Answer questions"):
+                                page.get_by_role("button", name=label, exact=True).click(timeout=15000)
+                            expect(page.locator("#prompt-context")).to_contain_text("cached resume excerpts")
+                            expect(page.locator("#prompt-context")).to_contain_text("saved Q&A entries")
+                            page.get_by_role("button", name="Authorize semantic search", exact=True).click()
+                            expect(page.get_by_role("textbox", name="Your answer")).to_be_visible()
+                            expect(page.locator("#prompt-context")).to_contain_text("Question: 'Languages'")
+                            expect(page.locator("#prompt-context")).to_contain_text("Answer: 'Python, SQL and Java'")
+                            expect(page.locator("#prompt-context")).to_contain_text("Saved Q&A source q001")
+                            expect(page.locator("#prompt-context")).to_contain_text("Cached resume source r001")
+                            page.get_by_role("textbox", name="Your answer").fill("USE draft")
+                            page.get_by_role("button", name="Send answer", exact=True).click()
+                            expect(page.locator("#prompt-context")).to_contain_text("Question: 'Languages'")
+                            expect(page.locator("#prompt-context")).to_contain_text("Answer: 'Python, SQL and Java'")
+                            expect(page.locator("#prompt-context")).to_contain_text("Source: Semantic search (draft)")
+                            for label in ("Approve offline actions", "Reviewed in Chromium", "Save this answer"):
+                                page.get_by_role("button", name=label, exact=True).click(timeout=15000)
+                            expect(page.locator("#history")).to_contain_text("Prepared offline")
+                            search.assert_called_once()
                         self.assertEqual(errors, [])
                     finally:
                         browser.close()

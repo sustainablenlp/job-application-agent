@@ -8,14 +8,14 @@ import threading
 import time
 from types import SimpleNamespace as NS
 import unittest
+from unittest.mock import patch
 
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, DecodedStreamObject, NameObject
 from job_application_agent import prompts
-from job_application_agent.evidence_tools import EvidenceTools
+from job_application_agent.tools import load_resume_evidence, load_common_answers, evidence_session
 from job_application_agent.human_evidence import resolve_required
 from job_application_agent.local_ui import UIHTTPServer
-from job_application_agent.semantic_evidence import SemanticEvidenceSearch
 from job_application_agent.ui_runtime import LocalUI
 
 
@@ -38,18 +38,16 @@ def synthetic_pdf(skill="Python"):
 def synthetic_runner(client, url, model, resume, answers, cache, *, ask, show, cancelled, **options):
     if ask(prompts.PREPARE_START_PROMPT) != "START":
         return False
-    if ask(prompts.RESUME_REUSE_PROMPT) not in {"y", "n"}:
-        return False
+    candidates = load_resume_evidence(resume, cache, ask=ask)
+    configured = load_common_answers(answers)
     show("Sign in manually and navigate.")
     if ask(prompts.PREPARE_CONTINUE_PROMPT) != "CONTINUE":
         return False
     if ask(prompts.RESOLVE_QUESTIONS_PROMPT) != "RESOLVE":
         return False
-    candidates = {"section_skills": ["Python"]}
     evidence = None
     if options.get("semantic_search"):
-        search = SemanticEvidenceSearch(candidates, {}, client=client, model=model, ask=ask, show=show)
-        evidence = EvidenceTools(candidates, {}, semantic_search=search)
+        evidence = evidence_session(candidates, configured, client=client, model=model, ask=ask, show=show)
     schema = NS(fields=[NS(id="f001", kind="text", label="Languages", required=True,
                            disabled=False, locator=NS(matches=1))])
     resolved = resolve_required(schema, {}, ask=ask, show=show, evidence_tools=evidence)
@@ -190,7 +188,8 @@ class UIHTTPTests(unittest.TestCase):
         self.assertEqual(prompt["text"], prompts.ANSWER_ENTRY)
         self.assertIn("Languages", " ".join(prompt["context"]))
         approval = self.answer("APPROVE")
-        self.assertIn("English", " ".join(approval["context"]))
+        self.assertIn("Question: 'Languages'\nAnswer: 'English'\nSource: Entered by user",
+                      " ".join(approval["context"]))
         self.answer("REVIEWED")
         self.answer("SAVE")
         final = self.wait(lambda s: not s["busy"])
@@ -208,6 +207,45 @@ class UIHTTPTests(unittest.TestCase):
         self.answer("CANCEL")
         self.wait(lambda s: not s["busy"])
         self.assertEqual(len(self.state()["applications"]), 2)
+
+    @patch("job_application_agent.semantic_evidence._run_turn", return_value=json.dumps({
+        "resume": ["r001"], "answers": ["q001", "q002"],
+        "suggestion": {"value": "Python, SQL and Java", "sources": ["r001", "q001", "q002"]},
+        "conflict": False}))
+    def test_semantic_search_combines_cached_resume_and_saved_answers_and_reviews_pair(self, turn):
+        self.profile()
+        saved = {"Database experience": "SQL", "Other programming languages": "Java"}
+        self.post("/api/answers", saved)
+        self.post("/api/applications", {"url": "https://jobs.example.com/app"})
+        for reply in ("START", "y", "CONTINUE", "RESOLVE"):
+            self.answer(reply)
+        consent = self.answer("SEARCH")
+        preview = next(text for text in consent["context"] if text.startswith('{"query":'))
+        data = json.loads(preview)
+        self.assertEqual(data["query"], "Languages")
+        self.assertEqual(data["candidates"], [
+            {"id": "r001", "kind": "resume", "section": "section_skills", "text": "Python"},
+            {"id": "q001", "kind": "answer", "question": "Database experience", "answer": "SQL"},
+            {"id": "q002", "kind": "answer", "question": "Other programming languages", "answer": "Java"},
+        ])
+        self.assertIn("1 cached resume excerpts and 2 saved Q&A entries", " ".join(consent["context"]))
+        prompt = self.answer("USE draft")
+        self.assertEqual(prompt["text"], prompts.ANSWER_ENTRY_WITH_SUGGESTIONS)
+        context = " ".join(prompt["context"])
+        pair = "Question: 'Languages'\nAnswer: 'Python, SQL and Java'"
+        self.assertIn(pair, context)
+        self.assertIn("Sources: r001, q001, q002", context)
+        self.assertIn("Saved Q&A source q001", context)
+        self.assertIn("Cached resume source r001", context)
+        approval = self.answer("APPROVE")
+        self.assertIn(pair + "\nSource: Semantic search (draft)", " ".join(approval["context"]))
+        turn.assert_called_once()
+        self.assertEqual(turn.call_args.args[2], preview)
+        self.answer("REVIEWED")
+        self.answer("SAVE")
+        final = self.wait(lambda s: not s["busy"])
+        self.assertEqual(final["applications"][0]["status"], "prepared")
+        self.assertEqual(json.loads(self.service.profile.answers.read_text())["Languages"], "Python, SQL and Java")
 
     def test_global_cancel_releases_waiting_worker(self):
         self.profile()

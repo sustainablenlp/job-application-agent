@@ -69,6 +69,11 @@ def needs_human_input(schema, permitted, *, include_optional=True):
     return False
 
 
+def question_answer(question, value):
+    """Display a local Q&A pair; repr also escapes untrusted terminal controls."""
+    return f"Question: {question!r}\nAnswer: {value!r}"
+
+
 def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None, evidence_tools=None,
                      observe=None, include_optional=False, confirmed_fields=None):
     """Ask for exact human answers; blank skips. Never infer or transmit values."""
@@ -102,7 +107,12 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
                 show(line)
             if any(suggestions.values()):
                 show("LLM-retrieved local evidence suggestions (not verified equivalent answers; check relevance and currency):")
-                show(repr(suggestions))
+                for candidate in suggestions["answers"]:
+                    show(f"Saved Q&A source {candidate['id']}:\n"
+                         + question_answer(candidate["source_question"], candidate["value"]))
+                for candidate in suggestions["resume"]:
+                    show(f"Cached resume source {candidate['id']} ({candidate['section']}):\n"
+                         + repr(candidate["text"]))
                 if suggestions.get("conflict"):
                     show("Potential conflicting evidence; type your own verified answer.")
                 else:
@@ -112,11 +122,15 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
                         choices[candidate["id"]] = candidate["text"]
                     if draft := suggestions.get("suggestion"):
                         choices[draft["id"]] = draft["value"]
-                        show("Proposed combined answer (verify cited evidence; USE draft to confirm): " + repr(draft["value"]))
+                        show("Proposed combined answer (verify cited evidence; USE draft to confirm):\n"
+                             + question_answer(question, draft["value"])
+                             + "\nSources: " + ", ".join(draft["sources"]))
         value = ask(ANSWER_ENTRY_WITH_SUGGESTIONS if choices else ANSWER_ENTRY).strip()
+        source = "Entered by user"
         if value.startswith("USE "):
             ref = value.removeprefix("USE ").strip()
             value = choices.get(ref, "")
+            source = f"Semantic search ({ref})"
             if not value:
                 show("Unknown evidence reference; skipped.")
                 if observe is not None:
@@ -140,4 +154,6 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
             confirmed[question] = value
         if confirmed_fields is not None:
             confirmed_fields[selected.id] = question
+        show("Selected answer (pending page approval):\n" + question_answer(question, value)
+             + "\nSource: " + source)
     return result
