@@ -362,12 +362,61 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
 
 
 def _next_page_decision(ask, show, *, auto_next=False):
+    prompt = (prompts.NEXT_PAGE_PROMPT.format(navigation="offer an offline Next click")
+              if auto_next else prompts.NEXT_PAGE_MANUAL_PROMPT)
+    allowed = {"NEXT", "FINISH", "CANCEL"} if auto_next else {"ONLINE", "NEXT", "FINISH", "CANCEL"}
     while True:
-        navigation = "offer an offline Next click" if auto_next else "navigate manually"
-        decision = ask(prompts.NEXT_PAGE_PROMPT.format(navigation=navigation)).strip().upper()
-        if decision in {"NEXT", "FINISH", "CANCEL"}:
+        decision = ask(prompt).strip().upper()
+        if decision in allowed:
             return decision
-        show("Enter NEXT, FINISH or CANCEL.")
+        show("Choose one of the displayed page navigation decisions.")
+
+
+def _configure_transition_paths(current, observed, upload_expectation, *, ask, show):
+    """Review proposed paths while still offline; never authorize requests here."""
+    show("Only exact verified same-host POST paths are permitted; no queries, redirects "
+         "or unrestricted networking. Authorized requests may autosave applicant data. "
+         "This selection is for manual page transitions in this attempt only, not final handoff.")
+    if current:
+        show("Current proposed transition allowlist (review before reuse):")
+        for path in sorted(current):
+            show(path)
+    if observed:
+        show("Observed additional exact POST path candidates from the last manual navigation attempt "
+             "(unverified; authorize only endpoints you trust):")
+        for path in sorted(observed):
+            show(path)
+    elif not current:
+        show("No eligible POST paths have been observed for this page. Enter verified exact endpoint "
+             "paths only, or go back and choose offline navigation to diagnose an unknown endpoint. Do not guess.")
+    if current:
+        while True:
+            decision = ask(prompts.NAVIGATION_PATHS_REUSE_PROMPT).strip().upper()
+            if decision == "BACK":
+                return None
+            if decision == "USE PATHS":
+                raw = "\n".join(sorted(current))
+                break
+            if decision == "EDIT PATHS":
+                raw = ask(prompts.NAVIGATION_PATHS_PROMPT).strip()
+                break
+            show("Choose USE PATHS, EDIT PATHS or BACK.")
+    else:
+        raw = ask(prompts.NAVIGATION_PATHS_PROMPT).strip()
+    if not raw:
+        return None
+    paths = [path.strip() for path in raw.splitlines() if path.strip()]
+    try:
+        if not paths or len(raw) > 4000 or len(paths) > 20 or any(len(p) > 500 for p in paths):
+            raise ValueError
+        checked = validate_post_paths(paths)
+        if upload_expectation is not None and upload_expectation.contract.path not in checked:
+            raise ValueError
+    except ValueError:
+        show("Invalid or incomplete endpoint allowlist. Use exact absolute paths only; "
+             "include any configured receipt endpoint. Networking remains disabled.")
+        return None
+    return checked
 
 
 def prepare_pages(client, context, page, host, url, model, candidates, configured, pdf, *,
@@ -424,7 +473,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                      "Check validation messages and navigate to the next step in Chromium before continuing. "
                      "Server-backed transitions may require separately authorized online requests.")
                 with span("navigation", mode="recovery", page_number=number, retry_count=retries,
-                          authorized_post_path_count=len(navigation_paths)) as navigation:
+                          available_post_path_count=len(navigation_paths)) as navigation:
                     while True:
                         limited = retries >= MAX_NAVIGATION_RETRIES
                         prompt = (prompts.NAVIGATION_RECOVERY_LIMIT_PROMPT if limited else
@@ -442,52 +491,33 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                             page_trace.finish("cancelled")
                             return None
                         if not limited and decision == "RETRY":
+                            transition_paths = ()
                             break
                         if not limited and not auto_next and decision == "ONLINE":
-                            show("Only exact verified same-host POST paths are permitted; no queries, redirects "
-                                 "or unrestricted networking. Authorized requests may autosave applicant data. "
-                                 "This allowlist is for manual page transitions in this attempt only, not final handoff.")
-                            if navigation_paths:
-                                show("Current transition allowlist: " + repr(sorted(navigation_paths)))
-                            if observed_posts:
-                                show("Observed exact POST path candidates from the offline navigation attempt "
-                                     "(unverified; authorize only endpoints you trust):")
-                                for path in sorted(observed_posts):
-                                    show(path)
-                            else:
-                                show("No eligible POST paths were observed during offline navigation. "
-                                     "Use the site's verified exact endpoint paths; do not guess.")
-                            raw = ask(prompts.NAVIGATION_PATHS_PROMPT).strip()
-                            if not raw:
+                            checked = _configure_transition_paths(
+                                navigation_paths, observed_posts, upload_expectation, ask=ask, show=show)
+                            if checked is None:
                                 continue
-                            paths = [path.strip() for path in raw.splitlines() if path.strip()]
-                            try:
-                                if not paths or len(raw) > 4000 or len(paths) > 20 or any(len(p) > 500 for p in paths):
-                                    raise ValueError
-                                checked = validate_post_paths(paths)
-                                if upload_expectation is not None and upload_expectation.contract.path not in checked:
-                                    raise ValueError
-                            except ValueError:
-                                show("Invalid or incomplete endpoint allowlist. Use exact absolute paths only; "
-                                     "include any configured receipt endpoint. Networking remains disabled.")
-                                continue
-                            navigation_paths = checked
+                            navigation_paths = transition_paths = checked
                             break
                         show("Choose one of the displayed navigation recovery decisions.")
                     retries += 1
                     page_trace.record(navigation_retry_count=retries)
                     navigation.record(decision=decision.lower(), retry_count=retries,
-                                      authorized_post_path_count=len(navigation_paths))
+                                      selected_post_path_count=len(transition_paths), online_authorized=False, authorized_post_path_count=0,
+                                      network_mode="restricted_online" if transition_paths else "offline")
                     # A recovery attempt is always human navigation, never an
                     # automatic replay of the earlier click. TRANSMIT remains
                     # mandatory if any network endpoints are authorized.
-                    moved = manual_transition(context, page, host, navigation_paths, ask=ask, show=show,
+                    moved = manual_transition(context, page, host, transition_paths, ask=ask, show=show,
                                               upload_expectation=upload_expectation, observed_posts=observed_posts)
-                    navigation.record(transition_confirmed=moved, observed_post_path_count=len(observed_posts))
+                    navigation.record(discovery_requested=moved, observed_post_path_count=len(observed_posts))
                     if not moved:
                         navigation.finish("cancelled")
                         page_trace.finish("cancelled")
                         return None
+            # Observations belong to the previous page, not the newly discovered form.
+            observed_posts.clear()
             feedback = capture.start_page() if capture is not None else None
             seen.add(signature)
             if feedback is not None:
@@ -511,8 +541,18 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
             if capture is not None:
                 capture.phase("page_navigation")
             with span("navigation", mode="offline_next" if auto_next else "manual", page_number=number,
-                      retry_count=retries, authorized_post_path_count=len(navigation_paths)) as navigation:
-                decision = _next_page_decision(ask, show, auto_next=auto_next)
+                      retry_count=retries, available_post_path_count=len(navigation_paths)) as navigation:
+                while True:
+                    decision = _next_page_decision(ask, show, auto_next=auto_next)
+                    if decision == "ONLINE":
+                        checked = _configure_transition_paths(
+                            navigation_paths, observed_posts, upload_expectation, ask=ask, show=show)
+                        if checked is None:
+                            continue
+                        navigation_paths = transition_paths = checked
+                    else:
+                        transition_paths = ()
+                    break
                 navigation.record(decision=decision.lower(), transition_confirmed=False)
                 if decision == "CANCEL":
                     navigation.finish("cancelled")
@@ -520,12 +560,16 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                     return None
                 if decision == "FINISH":
                     break
+                navigation.record(selected_post_path_count=len(transition_paths), online_authorized=False, authorized_post_path_count=0,
+                                  network_mode="offline_next" if auto_next else
+                                  "restricted_online" if transition_paths else "offline")
                 if auto_next:
                     moved = click_next_offline(context, page, host, schema, ask=ask, show=show)
+                    navigation.record(transition_confirmed=moved)
                 else:
-                    moved = manual_transition(context, page, host, navigation_paths, ask=ask, show=show,
+                    moved = manual_transition(context, page, host, transition_paths, ask=ask, show=show,
                                               upload_expectation=upload_expectation, observed_posts=observed_posts)
-                navigation.record(transition_confirmed=moved, observed_post_path_count=len(observed_posts))
+                navigation.record(discovery_requested=moved, observed_post_path_count=len(observed_posts))
                 if not moved:
                     navigation.finish("cancelled")
                     page_trace.finish("cancelled")

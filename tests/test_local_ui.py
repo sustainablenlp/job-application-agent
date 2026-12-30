@@ -91,7 +91,7 @@ def synthetic_runner(client, url, model, resume, answers, cache, *, ask, show, c
     if ask(prompts.OFFLINE_REVIEW_PROMPT) != "REVIEWED":
         return False
     if options.get("max_pages") == 2:
-        return ask(prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually")) == "FINISH"
+        return ask(prompts.NEXT_PAGE_MANUAL_PROMPT) == "FINISH"
     return True
 
 
@@ -283,7 +283,7 @@ class UIHTTPTests(unittest.TestCase):
     def assert_live_reviewed_answer(self, question, answer):
         self.assertEqual({r["question"]: r["answer"] for r in self.state()["profile"]["answers"]}[question], answer)
         self.answer("REVIEWED")
-        expected = prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually")
+        expected = prompts.NEXT_PAGE_MANUAL_PROMPT
         state = self.wait(lambda s: s["run"]["prompt"] and s["run"]["prompt"]["text"] == expected)
         self.assertTrue(state["busy"])
         rows = {r["question"]: r for r in state["profile"]["answers"]}
@@ -408,6 +408,34 @@ class UIHTTPTests(unittest.TestCase):
         self.answer("CANCEL")
         final = self.wait(lambda s: not s["busy"])
         self.assertEqual({row["question"]: row["answer"] for row in final["profile"]["answers"]}["Languages"], "French")
+
+    def test_page_navigation_proactively_offers_online_review_and_failure_check(self):
+        self.profile()
+
+        def proactive(*args, ask, show, **kwargs):
+            self.assertEqual(ask(prompts.NEXT_PAGE_MANUAL_PROMPT), "ONLINE")
+            self.assertEqual(ask(prompts.NAVIGATION_PATHS_PROMPT), "/api/next")
+            self.assertEqual(ask(prompts.TRANSMIT_PROMPT), "TRANSMIT")
+            self.assertEqual(ask(prompts.TRANSITION_PROMPT), "CHECK")
+            return ask(prompts.NAVIGATION_RECOVERY_PROMPT) == "FINISH"
+
+        self.runner.side_effect = proactive
+        run_id = self.post("/api/applications", {"url": "https://jobs.example.com/app"})["id"]
+        state = self.wait(lambda s: s["run"]["prompt"] is not None)
+        prompt = state["run"]["prompt"]
+        self.assertEqual(prompt["choices"], ["ONLINE", "NEXT", "FINISH", "CANCEL"])
+        self.assertEqual(state["applications"][0]["runs"][0]["stage"], "Page navigation choice")
+        self.assertEqual(self.request("/api/respond", {
+            "run_id": run_id, "prompt_id": prompt["id"], "value": "TRANSMIT"})[0], 400)
+        self.answer("ONLINE")
+        self.answer("/api/next")
+        self.answer("TRANSMIT")
+        state = self.wait(lambda s: s["run"]["prompt"] and s["run"]["prompt"]["text"] == prompts.TRANSITION_PROMPT)
+        self.assertEqual(state["run"]["prompt"]["choices"], ["CONTINUE", "CHECK", "CANCEL"])
+        self.answer("CHECK")
+        self.answer("FINISH")
+        final = self.wait(lambda s: not s["busy"])
+        self.assertEqual(final["run"]["status"], "prepared")
 
     def test_navigation_recovery_choices_and_checkpoint(self):
         self.profile()

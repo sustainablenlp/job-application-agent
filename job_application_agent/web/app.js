@@ -14,8 +14,9 @@ const statuses = {
 const decisionLabels = {
   START: "Prepare & open browser", CONTINUE: "Continue", RESOLVE: "Answer questions",
   APPROVE: "Approve offline actions", REVISE: "Revise draft", APPLY: "Confirm correction", BACK: "Keep current draft", REVIEWED: "Reviewed in browser",
-  NEXT: "Next page", RETRY: "Retry manual navigation", ONLINE: "Configure restricted online navigation", FINISH: "Finish preparation", CANCEL: "Cancel",
+  NEXT: "Next page", RETRY: "Retry offline navigation", ONLINE: "Configure restricted online navigation", FINISH: "Finish preparation", CANCEL: "Cancel",
   "CLICK NEXT": "Approve Next click", TRANSMIT: "Authorize manual online",
+  CHECK: "Navigation failed / check page", "USE PATHS": "Review these paths", "EDIT PATHS": "Edit paths",
   SEARCH: "Authorize semantic search", ANSWER: "Answer directly", SAVE: "Save this answer", y: "Reuse cache", n: "Refresh extraction",
   "": "Skip"
 };
@@ -238,7 +239,9 @@ function renderPrompt(run) {
   if (prompt.choices) {
     prompt.choices.filter(value => value !== "REVISE").forEach((value, index) => controls.append(responseButton(
       value === "CONTINUE" && prompt.text.startsWith("CONTINUE when the next application page")
-        ? "Next page is visible" : decisionLabels[value] ?? value,
+        ? "Next page is visible" : value === "NEXT" && prompt.choices.includes("ONLINE")
+          ? "Navigate offline" : value === "BACK" && prompt.choices.includes("USE PATHS")
+          ? "Back" : decisionLabels[value] ?? value,
       value === "CANCEL" ? "danger" : index === 0 ? "primary" : "secondary",
       () => submit(value))));
     if (prompt.choices.includes("REVISE")) {

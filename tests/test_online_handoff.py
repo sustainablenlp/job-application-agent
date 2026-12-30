@@ -78,6 +78,27 @@ class OnlineHandoffTests(unittest.TestCase):
         page.remove_listener.assert_called_once_with("request", page.on.call_args.args[1])
         self.assertEqual(context.mock_calls, [])
 
+    def test_restricted_transition_observes_unknown_paths_without_authorizing_them(self):
+        context, page = Mock(), Mock()
+        page.is_closed.return_value = False
+        page.url = "https://example.com/form"
+        observed = {"/old"}
+
+        def wait(current, **kwargs):
+            observer = page.on.call_args.args[1]
+            observer(Mock(method="POST", url="https://example.com/api/next"))
+            observer(Mock(method="POST", url="https://example.com/api/additional"))
+            observer(Mock(method="POST", url="https://example.com/api/unknown?private=1"))
+            return True
+
+        with patch("job_application_agent.online_handoff._wait_for_transition", side_effect=wait):
+            self.assertTrue(manual_transition(context, page, "example.com", ["/api/next"],
+                                              ask=lambda _: "TRANSMIT", show=Mock(), observed_posts=observed))
+        self.assertEqual(observed, {"/api/additional"})
+        self.assertFalse(permitted_request("POST", "https://example.com/api/additional", "example.com", ["/api/next"]))
+        page.remove_listener.assert_called_once_with("request", page.on.call_args.args[1])
+        self.assertEqual(context.set_offline.call_args_list, [call(False), call(True)])
+
     def test_online_transition_requires_authorization_and_restores_deny_all(self):
         context, page = Mock(), Mock()
         page.is_closed.return_value = False
@@ -147,6 +168,28 @@ class OnlineHandoffTests(unittest.TestCase):
         page.wait_for_timeout.side_effect = wait
         self.assertTrue(_wait_for_transition(page, ask=ask, show=Mock()))
         page.wait_for_timeout.assert_called()
+
+    def test_check_reported_navigation_failure_returns_to_isolated_discovery(self):
+        context, page = Mock(), Mock()
+        page.is_closed.return_value = False
+        page.url = "https://example.com/form"
+        decisions = iter(["TRANSMIT", "CHECK"])
+        from job_application_agent.telemetry import required_trace, span
+        client = Mock()
+        with patch("job_application_agent.telemetry._new_client", return_value=(client, "test")):
+            with required_trace("application"):
+                with span("navigation", mode="manual"):
+                    self.assertTrue(manual_transition(context, page, "example.com", ["/api/next"],
+                                                      ask=lambda _: next(decisions), show=Mock()))
+        nav_id = next(c.kwargs["id"] for c in client.create_run.call_args_list if c.kwargs["name"] == "navigation")
+        nav = next(c.kwargs["outputs"] for c in client.update_run.call_args_list if c.args[0] == nav_id)
+        self.assertTrue(nav["online_authorized"])
+        self.assertEqual(nav["authorized_post_path_count"], 1)
+        self.assertEqual(nav["transition_response"], "check")
+        self.assertFalse(nav["transition_confirmed"])
+        self.assertNotIn("/api/next", str(client.mock_calls))
+        self.assertEqual(context.set_offline.call_args_list, [call(False), call(True)])
+        page.click.assert_not_called()
 
     def test_manual_online_cooperative_cancel_reisolates_without_clicks(self):
         context, page = Mock(), Mock()

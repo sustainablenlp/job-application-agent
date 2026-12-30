@@ -117,7 +117,7 @@ class MultiPageTests(unittest.TestCase):
     def test_fresh_snapshot_plan_and_typed_answers_on_each_page(self):
         first, second = form("Question one"), form("Question two")
         reviewed = self.run_pages([first, second], [
-            "RESOLVE", "one", "APPROVE", "REVIEWED", "NEXT",
+            "RESOLVE", "one", "APPROVE", "REVIEWED", "ONLINE", "USE PATHS",
             "RESOLVE", "two", "APPROVE", "REVIEWED",
         ], paths=("/api/save",))
         self.assertEqual(reviewed, [{"Question one": "one"}, {"Question two": "two"}])
@@ -126,7 +126,7 @@ class MultiPageTests(unittest.TestCase):
         self.assertFalse(self.snapshots.call_args_list[0].kwargs["already_isolated"])
         self.assertTrue(self.snapshots.call_args_list[1].kwargs["already_isolated"])
         self.assertEqual(self.transition.call_args.args[:4],
-                         (self.context, self.page, "jobs.example.com", ("/api/save",)))
+                         (self.context, self.page, "jobs.example.com", frozenset({"/api/save"})))
         first_exec, second_exec = [call.args for call in self.execute.call_args_list]
         self.assertNotEqual(first_exec[2].snapshot_id, second_exec[2].snapshot_id)
         self.assertEqual(first_exec[3]["f001"].value, "one")
@@ -196,7 +196,7 @@ class MultiPageTests(unittest.TestCase):
                     if prompt == prompts.OFFLINE_APPROVAL_PROMPT:
                         self.assertIn(json.loads(answers.read_text()), [first, expected])
                         self.assertTrue(published)
-                    if prompt == prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually"):
+                    if prompt == prompts.NEXT_PAGE_MANUAL_PROMPT:
                         self.assertEqual(published, [first])
                         self.assertEqual(json.loads(answers.read_text()), first)
                     return next(replies)
@@ -329,6 +329,62 @@ class MultiPageTests(unittest.TestCase):
         ]), [{"First": "first"}])
         self.draft.assert_called_once()
         self.execute.assert_called_once()
+
+    def test_proactive_online_navigation_before_any_failed_page(self):
+        first, second = form("First"), form("Second")
+        from job_application_agent.telemetry import required_trace
+        trace_client = Mock()
+        with patch("job_application_agent.telemetry._new_client", return_value=(trace_client, "test")):
+            with required_trace("application"):
+                reviewed = self.run_pages([first, second], [
+                    "RESOLVE", "one", "APPROVE", "REVIEWED", "ONLINE", "/api/PRIVATE_NEXT",
+                    "RESOLVE", "two", "APPROVE", "REVIEWED",
+                ])
+        self.assertEqual(reviewed, [{"First": "one"}, {"Second": "two"}])
+        self.assertEqual([call[0] for call in self.stage.mock_calls],
+                         ["snapshot", "draft", "execute", "transition", "snapshot", "draft", "execute"])
+        self.assertEqual(self.transition.call_args.args[3], frozenset({"/api/PRIVATE_NEXT"}))
+        self.assertTrue(self.snapshots.call_args_list[1].kwargs["already_isolated"])
+        nav_id = next(c.kwargs["id"] for c in trace_client.create_run.call_args_list if c.kwargs["name"] == "navigation")
+        nav = next(c.kwargs["outputs"] for c in trace_client.update_run.call_args_list if c.args[0] == nav_id)
+        self.assertEqual(nav["decision"], "online")
+        self.assertEqual(nav["network_mode"], "restricted_online")
+        self.assertEqual(nav["selected_post_path_count"], 1)
+        self.assertEqual(nav["authorized_post_path_count"], 0)  # transition mocked; no live consent
+        self.assertNotIn("PRIVATE_NEXT", str(trace_client.mock_calls))
+
+    def test_offline_choice_does_not_use_preconfigured_paths(self):
+        self.run_pages([form("First"), form("Second")], [
+            "RESOLVE", "one", "APPROVE", "REVIEWED", "NEXT",
+            "RESOLVE", "two", "APPROVE", "REVIEWED",
+        ], paths=("/api/save",))
+        self.assertEqual(self.transition.call_args.args[3], ())
+
+    def test_proactive_paths_can_be_reused_or_edited_per_page(self):
+        self.run_pages([form("First"), form("Second"), form("Third"), form("Fourth")], [
+            "RESOLVE", "one", "APPROVE", "REVIEWED", "ONLINE", "/api/next",
+            "RESOLVE", "two", "APPROVE", "REVIEWED", "ONLINE", "USE PATHS",
+            "RESOLVE", "three", "APPROVE", "REVIEWED", "ONLINE", "EDIT PATHS", "/api/another",
+            "RESOLVE", "four", "APPROVE", "REVIEWED",
+        ], max_pages=4)
+        self.assertEqual([c.args[3] for c in self.transition.call_args_list],
+                         [frozenset({"/api/next"}), frozenset({"/api/next"}), frozenset({"/api/another"})])
+
+    def test_proactive_invalid_paths_or_back_never_trigger_transition(self):
+        self.assertEqual(self.run_pages([form("First")], [
+            "RESOLVE", "one", "APPROVE", "REVIEWED", "ONLINE", "https://other.example/api",
+            "ONLINE", "", "FINISH",
+        ]), [{"First": "one"}])
+        self.transition.assert_not_called()
+
+    def test_online_recovery_retry_offline_does_not_reuse_paths(self):
+        first, second = form("First"), form("Second")
+        self.run_pages([first, first, second], [
+            "RESOLVE", "one", "APPROVE", "REVIEWED", "ONLINE", "/api/next", "RETRY",
+            "RESOLVE", "two", "APPROVE", "REVIEWED",
+        ])
+        self.assertEqual([c.args[3] for c in self.transition.call_args_list],
+                         [frozenset({"/api/next"}), ()])
 
     def test_repeated_page_can_authorize_exact_paths_for_manual_retry(self):
         first, second = form("First"), form("Second")

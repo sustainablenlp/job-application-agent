@@ -23,10 +23,11 @@ CHOICES = {
     prompts.OFFLINE_APPROVAL_PROMPT: ("APPROVE", "REVISE", "CANCEL"),
     prompts.DRAFT_CORRECTION_CONFIRM: ("APPLY", "BACK", "CANCEL"),
     prompts.OFFLINE_REVIEW_PROMPT: ("REVIEWED", "CANCEL"),
-    prompts.NEXT_PAGE_PROMPT.format(navigation="navigate manually"): ("NEXT", "FINISH", "CANCEL"),
+    prompts.NEXT_PAGE_MANUAL_PROMPT: ("ONLINE", "NEXT", "FINISH", "CANCEL"),
     prompts.NEXT_PAGE_PROMPT.format(navigation="offer an offline Next click"): ("NEXT", "FINISH", "CANCEL"),
     prompts.CLICK_NEXT_PROMPT: ("CLICK NEXT", "CANCEL"),
-    prompts.TRANSITION_PROMPT: ("CONTINUE", "CANCEL"),
+    prompts.TRANSITION_PROMPT: ("CONTINUE", "CHECK", "CANCEL"),
+    prompts.NAVIGATION_PATHS_REUSE_PROMPT: ("USE PATHS", "EDIT PATHS", "BACK"),
     prompts.NAVIGATION_RECOVERY_PROMPT: ("RETRY", "ONLINE", "FINISH", "CANCEL"),
     prompts.NAVIGATION_RECOVERY_OFFLINE_PROMPT: ("RETRY", "FINISH", "CANCEL"),
     prompts.NAVIGATION_RECOVERY_LIMIT_PROMPT: ("FINISH", "CANCEL"),
@@ -57,6 +58,9 @@ CHECKPOINTS = {
     prompts.NAVIGATION_RECOVERY_OFFLINE_PROMPT: "Navigation recovery",
     prompts.NAVIGATION_RECOVERY_LIMIT_PROMPT: "Navigation recovery",
     prompts.NAVIGATION_PATHS_PROMPT: "Navigation allowlist",
+    prompts.NAVIGATION_PATHS_REUSE_PROMPT: "Navigation allowlist",
+    prompts.NEXT_PAGE_MANUAL_PROMPT: "Page navigation choice",
+    prompts.NEXT_PAGE_PROMPT.format(navigation="offer an offline Next click"): "Page navigation choice",
     prompts.CLICK_NEXT_PROMPT: "Offline navigation approval",
 }
 

@@ -251,7 +251,10 @@ class MultiPageIntegrationTests(unittest.TestCase):
     def test_server_backed_next_recovers_with_separate_exact_path_consent(self):
         self._same_url_steps(auto_next=False, server_backed=True)
 
-    def _same_url_steps(self, *, auto_next, retry_first=False, server_backed=False):
+    def test_server_backed_next_can_be_authorized_proactively_before_first_click(self):
+        self._same_url_steps(auto_next=False, server_backed=True, proactive=True)
+
+    def _same_url_steps(self, *, auto_next, retry_first=False, server_backed=False, proactive=False):
         import os
         from unittest.mock import patch
         from playwright.sync_api import sync_playwright
@@ -273,8 +276,10 @@ class MultiPageIntegrationTests(unittest.TestCase):
                 "window.transitionDone=false;fetch('/api/next',{method:'POST'}).then(r=>{if(r.ok){"
                 "document.getElementById('step1').hidden=true;document.getElementById('step2').hidden=false"
                 "}}).catch(()=>{}).finally(()=>window.transitionDone=true)")
-        recovery = (["ONLINE", "/api/next", "TRANSMIT"] if server_backed else ["RETRY"] if retry_first else [])
-        decisions = iter(["APPROVE", "REVIEWED", "NEXT"] + (["CLICK NEXT"] if auto_next else [])
+        first_navigation = (["ONLINE", "/api/next", "TRANSMIT"] if proactive else ["NEXT"])
+        recovery = (["ONLINE", "/api/next", "TRANSMIT"] if server_backed and not proactive else
+                    ["RETRY"] if retry_first else [])
+        decisions = iter(["APPROVE", "REVIEWED"] + first_navigation + (["CLICK NEXT"] if auto_next else [])
                          + recovery + ["APPROVE", "REVIEWED"])
         handoffs = []
         requests = []
@@ -303,7 +308,7 @@ class MultiPageIntegrationTests(unittest.TestCase):
                     self.assertIs(current, page)
                     online = bool(page.evaluate("navigator.onLine"))
                     handoffs.append(online)
-                    self.assertEqual(online, server_backed and len(handoffs) == 2)
+                    self.assertEqual(online, server_backed and (proactive or len(handoffs) == 2))
                     self.assertEqual(page.locator("#first").input_value(), "Alex")
                     self.assertTrue(page.locator("#step2").is_hidden())
                     self.assertEqual(len(plans), 1)  # no duplicate draft on retry
@@ -348,7 +353,7 @@ class MultiPageIntegrationTests(unittest.TestCase):
                 if auto_next:
                     handoff.assert_not_called()
                 else:
-                    self.assertEqual(handoff.call_count, 2 if retry_first or server_backed else 1)
+                    self.assertEqual(handoff.call_count, 2 if retry_first or (server_backed and not proactive) else 1)
                 self.assertEqual(requests, ["POST"] if server_backed else [])
                 self.assertEqual(len(plans), 2)
                 self.assertNotEqual(plans[0].snapshot_id, plans[1].snapshot_id)

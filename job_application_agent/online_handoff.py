@@ -9,6 +9,7 @@ from job_application_agent.network_diagnostics import NetworkDiagnostics
 from job_application_agent.managed import ManagedError
 from job_application_agent.discovery import allowed_request, _manual_decision
 from job_application_agent.upload_receipt import UploadReceiptVerifier
+from job_application_agent.telemetry import record_current
 
 
 def validate_paths(paths):
@@ -77,8 +78,10 @@ def _restricted_online(context, page, host, paths, *, ask, show, upload_expectat
     show("Same-host GET/HEAD requests are also allowed. Endpoint rules cannot distinguish upload from submission within a shared API.")
     if upload_expectation is not None:
         show("Opt-in local receipt verification on the configured upload endpoint. Only a matching status, attachment ID and expected PDF SHA-256 count; no receipt values are reported.")
-    if not _manual_decision(prompts.TRANSMIT_PROMPT,
-                            "TRANSMIT", ask, show):
+    approved = _manual_decision(prompts.TRANSMIT_PROMPT, "TRANSMIT", ask, show)
+    record_current("navigation", online_authorized=approved,
+                   authorized_post_path_count=len(paths) if approved else 0)
+    if not approved:
         yield False
         return
     _check_tab(page, host)
@@ -115,10 +118,14 @@ def _wait_for_transition(page, *, ask, show):
 
     def read_decision():
         try:
-            decisions.put(_manual_decision(
-                prompts.TRANSITION_PROMPT,
-                "CONTINUE", ask, show,
-            ))
+            while True:
+                decision = ask(prompts.TRANSITION_PROMPT).strip().upper()
+                if decision in {"CONTINUE", "CHECK", "CANCEL"}:
+                    # Both acknowledgments permit isolated discovery, not a
+                    # claim that the server actually advanced the application.
+                    decisions.put(decision)
+                    return
+                show("Choose CONTINUE, CHECK or CANCEL.")
         except BaseException as exc:
             decisions.put(exc)
 
@@ -139,7 +146,9 @@ def _wait_for_transition(page, *, ask, show):
         else:
             if isinstance(decision, BaseException):
                 raise decision
-            return decision
+            record_current("navigation", transition_response=decision.lower(),
+                           transition_confirmed=decision == "CONTINUE")
+            return decision != "CANCEL"
     return False
 
 
@@ -147,9 +156,9 @@ def manual_transition(context, page, host, paths, *, ask=input, show=print, uplo
                       observed_posts=None):
     """Human-only next-page navigation; return with networking isolated.
 
-    During an offline attempt, optionally record bounded query-free same-host
-    POST path candidates in caller-owned memory. This is not authorization.
-    Never capture body/header/query values, forward requests, or persist paths.
+    During a manual attempt, optionally record bounded query-free same-host
+    POST path candidates not already in the selected allowlist. This is not
+    authorization. Never capture body/header/query values or persist paths.
     """
     _check_tab(page, host)
 
@@ -159,7 +168,7 @@ def manual_transition(context, page, host, paths, *, ask=input, show=print, uplo
         if not allowed_request("GET", request.url, host):
             return
         parts = urlsplit(request.url)
-        if parts.query or parts.fragment or not parts.path or len(parts.path) > 500:
+        if parts.query or parts.fragment or not parts.path or len(parts.path) > 500 or parts.path in paths:
             return
         try:
             validate_paths([parts.path])
@@ -167,22 +176,22 @@ def manual_transition(context, page, host, paths, *, ask=input, show=print, uplo
             return
         observed_posts.add(parts.path)
 
-    if not paths:
-        show("In Chromium, click Next or Save and Continue on the application form. Wait until the next page is fully visible before choosing Continue here. Networking is disabled; server-backed transitions may fail. If the form stays unchanged, the dashboard will offer navigation recovery. Do not submit.")
-        if observed_posts is not None:
-            observed_posts.clear()
-            page.on("request", observe)
-        try:
+    if observed_posts is not None:
+        observed_posts.clear()
+        page.on("request", observe)
+    try:
+        if not paths:
+            show("In Chromium, click Next or Save and Continue on the application form. Wait until the next page is fully visible before choosing Continue here. Networking is disabled; server-backed transitions may fail. If the form stays unchanged or reports a network error, choose CHECK to inspect it and offer recovery. Do not submit.")
             return _wait_for_transition(page, ask=ask, show=show)
-        finally:
-            if observed_posts is not None:
-                page.remove_listener("request", observe)
-    with _restricted_online(context, page, host, paths, ask=ask, show=show,
-                            upload_expectation=upload_expectation) as authorized:
-        if not authorized:
-            return False
-        show("Navigate manually to the next application step in this tab. Do not submit. Wait for the new form to finish loading before CONTINUE.")
-        return _wait_for_transition(page, ask=ask, show=show)
+        with _restricted_online(context, page, host, paths, ask=ask, show=show,
+                                upload_expectation=upload_expectation) as authorized:
+            if not authorized:
+                return False
+            show("Navigate manually to the next application step in this tab. Do not submit. Wait for the new form to finish loading before CONTINUE. If navigation fails or the form stays unchanged, choose CHECK to return offline and inspect it.")
+            return _wait_for_transition(page, ask=ask, show=show)
+    finally:
+        if observed_posts is not None:
+            page.remove_listener("request", observe)
 
 
 def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None, cancelled=None):
