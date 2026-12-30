@@ -12,6 +12,7 @@ from job_application_agent.tools import (
     draft_form_plan as draft_discovered_plan, map_fields as private_mappings,
     load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers,
     launch_chromium, open_application, validate_application_url as validate_url,
+    DEFAULT_BROWSER, BROWSER_LABELS, validate_browser,
     validate_post_paths, load_upload_receipt_contract, upload_expectation as make_upload_expectation,
     publish_confirmed_snapshot, execute_approved_plan, click_next_offline,
     ask_questions, evidence_session, needs_human_input,
@@ -469,12 +470,12 @@ def validate_navigation_options(max_pages, auto_next, online_paths):
 
 def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(),
                     semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
-                    auto_next=False, ask=input, show=print, cancelled=None, profile_updated=None):
+                    auto_next=False, ask=input, show=print, cancelled=None, profile_updated=None, browser=DEFAULT_BROWSER):
     if not capture_feedback:
         return _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                                 semantic_search=semantic_search, max_pages=max_pages,
                                 upload_receipt=upload_receipt, auto_next=auto_next, ask=ask, show=show,
-                                cancelled=cancelled, profile_updated=profile_updated)
+                                cancelled=cancelled, profile_updated=profile_updated, browser_choice=browser)
     from job_application_agent.feedback_capture import FeedbackCapture, review_and_save
     capture = FeedbackCapture()
     outcome = "failed"
@@ -482,7 +483,7 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
         result = _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                                   semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
                                   ask=ask, show=show, capture=capture, auto_next=auto_next, cancelled=cancelled,
-                                  profile_updated=profile_updated)
+                                  profile_updated=profile_updated, browser_choice=browser)
         outcome = "completed" if result else "cancelled"
         return result
     except (KeyboardInterrupt, EOFError):
@@ -497,9 +498,10 @@ def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path
 
 def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths, semantic_search,
                      max_pages, upload_receipt, ask, show, capture=None, auto_next=False, cancelled=None,
-                     profile_updated=None):
+                     profile_updated=None, browser_choice=DEFAULT_BROWSER):
     from playwright.sync_api import sync_playwright, Error
     from job_application_agent.tools import manual_online
+    browser_choice = validate_browser(browser_choice)
     online_paths = validate_post_paths(online_paths)
     validate_navigation_options(max_pages, auto_next, online_paths)
     host = validate_url(url)
@@ -512,7 +514,7 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
             return False
     # User Profile Indexing: load confirmed answers and reuse/refresh the
     # digest-bound resume cache once per application, not once per page.
-    show("Preparing Seed User Profile; Chromium opens after any cache confirmation.")
+    show(f"Preparing Seed User Profile; {BROWSER_LABELS[browser_choice]} opens after any cache confirmation.")
     with span("user_profile_indexing"):
         with span("answer_load"):
             configured = load_answers(answers)
@@ -524,12 +526,12 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
             if resume.read_bytes() != pdf:
                 raise ManagedError("Resume changed during extraction.")
     upload_expectation = make_upload_expectation(contract, hashlib.sha256(pdf).hexdigest()) if contract is not None else None
-    show("Launching Chromium for manual sign-in...")
+    show(f"Launching application browser: {BROWSER_LABELS[browser_choice]} for manual sign-in...")
     with sync_playwright() as p:
         browser = None
         try:
             with span("browser_open"):
-                browser = launch_chromium(p, headless=False)
+                browser = launch_chromium(p, headless=False, browser=browser_choice)
                 context, page = open_application(browser, url)
             show("Sign in manually and navigate to the application. Select any searchable dropdowns that need "
                  "server-backed choices (for example, phone country code) before CONTINUE; do not submit.")
@@ -586,7 +588,9 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
             return True
         except Error:
             if browser is None:
-                raise ManagedError("Chromium could not launch in the application worker; check Playwright installation and executable configuration.") from None
+                if browser_choice == "chrome":
+                    raise ManagedError("Google Chrome could not launch; install Google Chrome locally or select Chrome for Testing.") from None
+                raise ManagedError("Chrome for Testing could not launch; check Playwright installation and executable configuration.") from None
             raise ManagedError("Browser preparation stopped; any authorized online changes may persist.") from None
         finally:
             if browser is not None:

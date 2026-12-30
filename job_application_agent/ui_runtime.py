@@ -181,7 +181,7 @@ def _validate_model(model):
 
 def _job_options(data, *, default_model=DEFAULT_MODEL):
     if not isinstance(data, dict) or set(data) - {"url", "company", "job_title", "max_pages",
-                                                   "auto_next", "semantic_search", "post_paths", "model"}:
+                                                   "auto_next", "semantic_search", "post_paths", "model", "browser"}:
         raise ValueError("Invalid job settings.")
     url = data.get("url", "")
     if not isinstance(url, str) or len(url) > 4000:
@@ -194,6 +194,7 @@ def _job_options(data, *, default_model=DEFAULT_MODEL):
             raise ValueError("Company and job title must be at most 200 characters.")
         metadata.append(value.strip())
     model = _validate_model(data.get("model", default_model))
+    browser = tools.validate_browser(data.get("browser", tools.DEFAULT_BROWSER))
     max_pages = data.get("max_pages", DEFAULT_MAX_PAGES)
     auto_next, semantic_search = data.get("auto_next", False), data.get("semantic_search", DEFAULT_SEMANTIC_SEARCH)
     post_paths = data.get("post_paths", [])
@@ -205,7 +206,7 @@ def _job_options(data, *, default_model=DEFAULT_MODEL):
     authorized = tools.validate_post_paths(post_paths)
     validate_navigation_options(max_pages, auto_next, authorized)
     return url, *metadata, {"max_pages": max_pages, "auto_next": auto_next, "model": model,
-                            "semantic_search": semantic_search, "online_paths": authorized}
+                            "semantic_search": semantic_search, "online_paths": authorized, "browser": browser}
 
 
 class LocalUI:
@@ -331,6 +332,7 @@ class LocalUI:
     def _start_worker(self, run_id, application_id, url, options, digest, *, previous=None, resumed=False):
         bridge = self._run = RunBridge(run_id, options["model"])
         bridge.show("LLM model: " + bridge.model)
+        bridge.show("Browser: " + tools.BROWSER_LABELS[options["browser"]])
         if resumed:
             bridge.show("Resuming existing application. The previous browser is closed; sign in and navigate to the current saved page. Check for any prior submission or persisted changes before continuing. No previous browser actions or approvals will be replayed.")
             if previous:
@@ -354,8 +356,8 @@ class LocalUI:
 
         def show(message):
             message = str(message)
-            if message.startswith("Launching Chromium"):
-                self.store.checkpoint(bridge.id, stage="Opening Chromium")
+            if message.startswith("Launching application browser:"):
+                self.store.checkpoint(bridge.id, stage="Opening browser")
             elif message.startswith("Preparing application page "):
                 self.store.checkpoint(bridge.id, stage="Page discovery")
             elif message.startswith("Executing approved offline actions"):

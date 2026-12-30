@@ -8,7 +8,7 @@ import sys
 
 from job_application_agent import prompts
 from job_application_agent.local_browser import LOCAL_FIXTURE_URL
-from job_application_agent.tools import inspect_form as inspect_local
+from job_application_agent.tools import BROWSER_LABELS, DEFAULT_BROWSER, inspect_form as inspect_local
 from job_application_agent.discovered_planning import review_discovered_plan
 from job_application_agent.managed import (
     AgentsClient, DEFAULT_MODEL, ManagedError, draft_plan, run_browser, run_demo, validate_url,
@@ -84,6 +84,8 @@ def _main() -> int:
     prep.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
     prep.add_argument("--semantic-search", action="store_true", help="Offer managed LLM evidence search with an exact input preview and per-query consent.")
     prep.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
+    prep.add_argument("--browser", choices=BROWSER_LABELS, default=DEFAULT_BROWSER,
+                      help="Use Playwright Chrome for Testing (default) or locally installed Google Chrome.")
     prep.add_argument("--max-pages", type=int, default=1, metavar="N",
                       help="Opt into up to N separately reviewed application pages (1-10).")
     prep.add_argument("--auto-next", action="store_true",
@@ -230,7 +232,7 @@ def _dispatch(args, parser):
                                     args.answers, args.resume_cache, online_paths=args.allow_post_path,
                                     semantic_search=args.semantic_search, max_pages=args.max_pages,
                                     upload_receipt=args.upload_receipt,
-                                    capture_feedback=args.capture_feedback, auto_next=args.auto_next) else 1
+                                    capture_feedback=args.capture_feedback, auto_next=args.auto_next, browser=args.browser) else 1
     if args.command == "applicant-evidence":
         if (args.query is not None) != args.semantic_search:
             parser.error("Semantic search requires both --query and --semantic-search.")

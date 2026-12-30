@@ -523,6 +523,11 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         expect(page.locator("#pages")).to_have_value("7")
                         page.locator("#pages").fill("2")
                         expect(page.locator("#semantic")).to_be_checked()
+                        expect(page.locator("#browser")).to_have_value("chrome-for-testing")
+                        page.locator(".help-tip").hover()
+                        expect(page.get_by_role("tooltip")).to_contain_text("reproducible automation")
+                        expect(page.get_by_role("tooltip")).to_contain_text("compatibility checks")
+                        page.locator("#browser").select_option("chrome")
                         expect(page.get_by_label("LLM model")).to_have_value("gpt-6-luna")
                         expect(page.locator("#model-catalog-status")).to_contain_text("4 account models loaded")
                         expect(page.locator("#model option[value='gpt-6.3-astra']")).to_have_count(1)
@@ -533,8 +538,9 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         page.locator("#job-title").fill("Engineer")
                         page.get_by_role("button", name="Start application").click()
                         expect(page.get_by_label("LLM model")).to_be_disabled()
+                        expect(page.locator("#browser")).to_be_disabled()
                         expect(page.locator("#model-label")).to_have_text("Active model: gpt-6-astra")
-                        for label in ("Prepare & open Chromium", "Reuse cache", "Continue", "Answer questions"):
+                        for label in ("Prepare & open browser", "Reuse cache", "Continue", "Answer questions"):
                             page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                         expect(page.get_by_role("button", name="Authorize semantic search", exact=True)).to_be_visible()
                         page.get_by_role("button", name="Answer directly", exact=True).click(timeout=15000)
@@ -554,7 +560,7 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         page.get_by_role("button", name="Confirm correction", exact=True).click()
                         expect(page.get_by_role("button", name="Approve offline actions", exact=True)).to_be_visible()
                         expect(page.locator("#answers textarea").first).to_have_value("French")
-                        for label in ("Approve offline actions", "Reviewed in Chromium"):
+                        for label in ("Approve offline actions", "Reviewed in browser"):
                             page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                         expect(page.get_by_role("button", name="Finish preparation", exact=True)).to_be_visible()
                         expect(page.locator("#answers input").first).to_have_value("Languages")
@@ -564,6 +570,7 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         page.get_by_role("button", name="Finish preparation", exact=True).click()
                         expect(page.locator("#history")).to_contain_text("Prepared offline")
                         expect(page.locator("#history")).to_contain_text("Model: gpt-6-astra")
+                        expect(page.locator("#history")).to_contain_text("Browser: Google Chrome")
                         page.once("dialog", lambda dialog: dialog.accept())
                         page.get_by_role("button", name="Mark submitted").click()
                         expect(page.locator("#history")).to_contain_text("Submitted (self-reported)")
@@ -575,7 +582,7 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                             "conflict": False
                         })) as search:
                             page.get_by_role("button", name="Start application").click()
-                            for label in ("Prepare & open Chromium", "Reuse cache", "Continue", "Answer questions"):
+                            for label in ("Prepare & open browser", "Reuse cache", "Continue", "Answer questions"):
                                 page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                             expect(page.locator("#prompt-context")).to_contain_text("cached resume excerpts")
                             expect(page.locator("#prompt-context")).to_contain_text("saved Q&A entries")
@@ -592,7 +599,7 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                             expect(page.locator("#prompt-context")).to_contain_text("Source: Semantic search (draft)")
                             expect(page.locator("#answers input").first).to_have_value("Programming languages")
                             expect(page.locator("#answers textarea").first).to_have_value("Python, SQL and Java")
-                            for label in ("Approve offline actions", "Reviewed in Chromium"):
+                            for label in ("Approve offline actions", "Reviewed in browser"):
                                 page.get_by_role("button", name=label, exact=True).click(timeout=15000)
                             expect(page.get_by_role("button", name="Finish preparation", exact=True)).to_be_visible()
                             expect(page.locator("#answers input").first).to_have_value("Programming languages")

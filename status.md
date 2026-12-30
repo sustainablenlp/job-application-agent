@@ -1,6 +1,8 @@
 # Project status
 
-## Current state — Dec 29, 2026
+## Current state — Dec 30, 2026
+
+Workflow settings now default to Chrome for Testing, with an installed Google Chrome channel available for compatibility troubleshooting. A hover/focus tooltip summarizes the trade-off; each attempt records the selected browser and resumes with it (legacy attempts default to Chrome for Testing). Fresh contexts, explicit approvals and the same network policy apply to both. The CLI also accepts `--browser chrome`. Local verification: 281 tests (280 passed, one PostgreSQL skip), policy evaluation with zero unsafe actions, syntax and diff checks. The real-browser UI test is updated for the default, tooltip, alternate choice and tracker. No live ATS or locally installed Google Chrome was exercised.
 
 PR #33 brings the local dashboard and CLI onto the shared `tools.prepare_application` workflow. The Seed User Profile contains cached PDF evidence and individually confirmed common Q&A; the dashboard mirrors the latest reusable answers to the existing SQLite/PostgreSQL store immediately after each answer or confirmed correction. Fresh, consented semantic search reads cached resume evidence and the latest eligible bank jointly, including answers learned earlier on the same page. Default dashboard settings are seven pages, semantic-search offer enabled, and the authenticated model dropdown initialized to `gpt-6-luna` unless overridden.
 

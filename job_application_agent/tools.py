@@ -134,10 +134,22 @@ def inspect_form(url, *, headed=False, settle_ms=1500, human_login=False, ask=in
     return inspect_local(url, headed=headed, settle_ms=settle_ms, human_login=human_login, ask=ask, show=show)
 
 
-def launch_chromium(playwright, *, headless=False):
+DEFAULT_BROWSER = "chrome-for-testing"
+BROWSER_LABELS = {DEFAULT_BROWSER: "Chrome for Testing", "chrome": "Google Chrome"}
+
+
+def validate_browser(browser):
+    if not isinstance(browser, str) or browser not in BROWSER_LABELS:
+        raise ValueError("Select Chrome for Testing or Google Chrome.")
+    return browser
+
+
+def launch_chromium(playwright, *, headless=False, browser=DEFAULT_BROWSER):
     import os
     options = {"headless": headless}
-    if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+    if validate_browser(browser) == "chrome":
+        options["channel"] = "chrome"
+    elif executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
         options["executable_path"] = executable
     return playwright.chromium.launch(**options)
 
@@ -263,7 +275,8 @@ def upload_receipt_verifier(expectation):
 
 def prepare_application(client, url, model, resume, answers, cache, *, online_paths=(),
                         semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
-                        auto_next=False, ask=input, show=print, cancelled=None, trace_started=None, profile_updated=None):
+                        auto_next=False, ask=input, show=print, cancelled=None, trace_started=None, profile_updated=None,
+                        browser=DEFAULT_BROWSER):
     from job_application_agent.approved_executor import prepare_offline
     from job_application_agent.telemetry import required_trace
     with required_trace("application") as trace:
@@ -274,7 +287,7 @@ def prepare_application(client, url, model, resume, answers, cache, *, online_pa
             result = prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,
                                      semantic_search=semantic_search, max_pages=max_pages, upload_receipt=upload_receipt,
                                      capture_feedback=capture_feedback, auto_next=auto_next, ask=ask, show=show,
-                                     cancelled=cancelled, profile_updated=profile_updated)
+                                     cancelled=cancelled, profile_updated=profile_updated, browser=browser)
         except BaseException:
             if cancelled is not None and cancelled():
                 trace.finish("cancelled")
@@ -303,7 +316,7 @@ TOOL_CATALOG = tuple(ToolSpec(*row) for row in (
     ("publish_confirmed_snapshot", "local", "Reconcile and atomically publish the latest explicitly confirmed answer bank."),
     ("publish_reviewed_snapshot", "local", "Compatibility alias for publish_confirmed_snapshot."),
     ("inspect_form", "local", "Read-only authorized form inspection."),
-    ("launch_chromium", "local", "Launch Playwright Chromium."),
+    ("launch_chromium", "local", "Launch Chrome for Testing or installed Google Chrome via Playwright."),
     ("open_application", "human+local", "Open fresh context for human sign-in."),
     ("isolate_network", "local", "Set offline mode and deny HTTP/WebSocket routing."),
     ("snapshot_form", "local", "Isolate network and discover current visible fields."),

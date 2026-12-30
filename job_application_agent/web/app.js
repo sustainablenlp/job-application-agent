@@ -1,5 +1,9 @@
 "use strict";
 
+function browserLabel(browser) {
+  return browser === "chrome" ? "Google Chrome" : "Chrome for Testing";
+}
+
 const el = id => document.getElementById(id);
 const token = document.querySelector('meta[name="job-agent-token"]').content;
 const statuses = {
@@ -8,8 +12,8 @@ const statuses = {
   cancelled: ["Cancelled", "bad"], failed: ["Stopped", "bad"], interrupted: ["Interrupted", "warn"]
 };
 const decisionLabels = {
-  START: "Prepare & open Chromium", CONTINUE: "Continue", RESOLVE: "Answer questions",
-  APPROVE: "Approve offline actions", REVISE: "Revise draft", APPLY: "Confirm correction", BACK: "Keep current draft", REVIEWED: "Reviewed in Chromium",
+  START: "Prepare & open browser", CONTINUE: "Continue", RESOLVE: "Answer questions",
+  APPROVE: "Approve offline actions", REVISE: "Revise draft", APPLY: "Confirm correction", BACK: "Keep current draft", REVIEWED: "Reviewed in browser",
   NEXT: "Next page", RETRY: "Retry manual navigation", ONLINE: "Configure restricted online navigation", FINISH: "Finish preparation", CANCEL: "Cancel",
   "CLICK NEXT": "Approve Next click", TRANSMIT: "Authorize manual online",
   SEARCH: "Authorize semantic search", ANSWER: "Answer directly", SAVE: "Save this answer", y: "Reuse cache", n: "Refresh extraction",
@@ -62,7 +66,7 @@ async function action(callback) {
 
 function updateDisabled() {
   const busy = Boolean(!state || state.busy || actionPending);
-  ["resume-file","answer-file","add-answer","empty-answers","job-url","company","job-title","model","pages","auto-next","semantic","post-paths"].forEach(id => { el(id).disabled = busy; });
+  ["resume-file","answer-file","add-answer","empty-answers","job-url","company","job-title","model","browser","pages","auto-next","semantic","post-paths"].forEach(id => { el(id).disabled = busy; });
   el("answer-file").disabled = busy || dirty;
   el("empty-answers").hidden = Boolean(state?.profile.answers_present || el("answers").children.length);
   el("answers").querySelectorAll("input,textarea,button").forEach(input => { input.disabled = busy; });
@@ -202,7 +206,7 @@ el("job-form").addEventListener("submit", event => {
   action(async () => {
     const paths = el("post-paths").value.split("\n").map(value => value.trim()).filter(Boolean);
     await api("/api/applications", {url: el("job-url").value.trim(), company: el("company").value,
-      job_title: el("job-title").value, model: el("model").value.trim(), max_pages: Number(el("pages").value),
+      job_title: el("job-title").value, model: el("model").value.trim(), browser: el("browser").value, max_pages: Number(el("pages").value),
       auto_next: el("auto-next").checked, semantic_search: el("semantic").checked, post_paths: paths});
     el("job-url").value = ""; el("company").value = ""; el("job-title").value = "";
   });
@@ -266,7 +270,7 @@ function renderRun(run, busy) {
   pill(el("run-status"), run.cancel_requested && busy ? "Cancelling" : label, css);
   el("run-subtitle").textContent = run.cancel_requested && busy
     ? "Stopping at the next safe checkpoint. Close the browser tab if manual control is active."
-    : "Inspect the separate Chromium window for form contents and final manual actions.";
+    : "Inspect the separate browser window for form contents and final manual actions.";
   renderPrompt(run);
   el("waiting").hidden = !busy || Boolean(run.prompt);
   el("cancel-job").hidden = !busy;
@@ -300,6 +304,7 @@ function renderHistory(applications, busy) {
     if (latest) {
       statusCell.append(node("div", latest.stage, "sub"));
       if (latest.settings?.model) statusCell.append(node("div", "Model: " + latest.settings.model, "sub"));
+      if (latest.settings?.browser) statusCell.append(node("div", "Browser: " + browserLabel(latest.settings.browser), "sub"));
       if (latest.trace_id) statusCell.append(node("div", "Trace: " + latest.trace_id, "sub"));
       if (app.runs.length > 1) {
         const history = node("details");
@@ -307,6 +312,7 @@ function renderHistory(applications, busy) {
         for (const attempt of app.runs) {
           history.append(node("div", date(attempt.created_at) + " · " + (statuses[attempt.status]?.[0] || attempt.status) + " · " + attempt.stage, "sub"));
           if (attempt.settings?.model) history.append(node("div", "Model: " + attempt.settings.model, "sub"));
+          if (attempt.settings?.browser) history.append(node("div", "Browser: " + browserLabel(attempt.settings.browser), "sub"));
           if (attempt.trace_id) history.append(node("div", attempt.trace_id, "sub"));
         }
         statusCell.append(history);
@@ -314,7 +320,7 @@ function renderHistory(applications, busy) {
     }
     if (["failed", "interrupted", "cancelled"].includes(app.status)) {
       const button = responseButton("Resume", "secondary resume-application", () => {
-        if (!window.confirm("Resume this application in a new browser? Check whether previous online actions or submission persisted, then navigate to the current saved page. Saved workflow settings, including the model, are reused. Prior approvals are not.")) return;
+        if (!window.confirm("Resume this application in a new browser? Check whether previous online actions or submission persisted, then navigate to the current saved page. Saved workflow settings, including the model and browser, are reused. Prior approvals are not.")) return;
         action(() => api("/api/resume-application", {application_id: app.id, confirmation: "RECONCILE"}));
       });
       button.disabled = busy || dirty || !state?.profile.ready; actionCell.append(button);

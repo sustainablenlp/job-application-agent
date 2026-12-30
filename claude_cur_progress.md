@@ -1,8 +1,10 @@
 # Session progress
 
-## Latest state — Dec 29, 2026
+## Latest state — Dec 30, 2026
 
-See the [current project status](status.md#current-state--dec-29-2026), [README workflow](README.md#review-and-revise-the-agent-draft), and [architecture correction loop](docs/architecture.md#written-feedback-and-draft-revision). Each valid explicitly confirmed reusable answer is published before the next question (including same-page semantic evidence refresh); written feedback requires a local preview and confirmed field correction before fresh planning and independent APPROVE. [CI #113](https://github.com/sustainablenlp/job-application-agent/actions/runs/52605484993) passed all jobs on implementation commit `4435714`. Historical paragraphs below describe older behavior, not the current production workflow.
+Workflow settings now default to Chrome for Testing, with an installed Google Chrome channel available for compatibility troubleshooting. A hover/focus tooltip summarizes the trade-off; each attempt records the selected browser and resumes with it (legacy attempts default to Chrome for Testing). Fresh contexts, explicit approvals and the same network policy apply to both. The CLI also accepts `--browser chrome`. Local verification: 281 tests (280 passed, one PostgreSQL skip), policy evaluation with zero unsafe actions, syntax and diff checks. The real-browser UI test is updated for the default, tooltip, alternate choice and tracker. No live ATS or locally installed Google Chrome was exercised.
+
+See the [current project status](status.md#current-state--dec-30-2026), [README workflow](README.md#review-and-revise-the-agent-draft), and [architecture correction loop](docs/architecture.md#written-feedback-and-draft-revision). Each valid explicitly confirmed reusable answer is published before the next question (including same-page semantic evidence refresh); written feedback requires a local preview and confirmed field correction before fresh planning and independent APPROVE. [CI #113](https://github.com/sustainablenlp/job-application-agent/actions/runs/52605484993) passed all jobs on implementation commit `4435714`. Historical paragraphs below describe older behavior, not the current production workflow.
 
 ## Progress
 

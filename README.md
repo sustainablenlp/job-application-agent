@@ -23,7 +23,7 @@ Set `LANGSMITH_WORKSPACE_ID` to the workspace UUID from LangSmith Settings → G
 
 The optional `make agents-check` runs one real managed semantic search with synthetic evidence, using the configured model and required LangSmith telemetry; it incurs API usage but reads no applicant files and opens no browser. If the Agents API rejects a request, the error includes the failing operation and available allowlisted parameter/error code and request ID, not the raw response.
 
-Open **http://127.0.0.1:8765**. The Make target installs dependencies and Chromium.
+Open **http://127.0.0.1:8765**. The Make target installs dependencies and Playwright’s Chrome for Testing (Chromium).
 
 ### 1. Set up your Seed User Profile
 
@@ -43,6 +43,7 @@ Enter a job application URL, and optionally its company and job title. Expand **
 | Setting | Dashboard default | Behavior |
 | --- | --- | --- |
 | LLM model | `gpt-6-luna` | Select from the authenticated [OpenAI Models API](https://developers.openai.com/api/reference/resources/models/methods/list) catalog. **Refresh models** reloads it; a [documented Agents API](https://developers.openai.com/api/docs/guides/agents-api/configuration#choose-a-model) fallback is available if listing fails. |
+| Browser | Chrome for Testing | Playwright-managed, version-pinned automation; choose installed Google Chrome for compatibility checks. Hover over the info icon for the trade-offs. |
 | Maximum pages | 7 | Configurable from 1 to 10; finish earlier when ready. |
 | Offer LLM semantic search (per-search consent) | On | Each search is separately authorized; turning this off keeps question resolution local. |
 | Offer offline Next-button automation | Off | Manual navigation is the default; an offline Next click requires separate approval. |
@@ -50,7 +51,9 @@ Enter a job application URL, and optionally its company and job title. Expand **
 
 The account model catalog may include models incompatible with managed Agents sessions. The API reports incompatibility; the app does not silently switch models. `OPENAI_AGENT_MODEL` can override the initial default. The selected model drives both managed planning and authorized semantic search and is saved with the attempt.
 
-Select **Start application**, then **Prepare & open Chromium** when prompted. Choose **Reuse cache** for unchanged resume evidence or refresh extraction. Handle sign-in and initial navigation manually. Choose server-backed searchable dropdowns (e.g. the Workday phone country code) manually while the browser is online, then select **Continue**. Choose **Answer questions** when prompted to resolve unfamiliar controls.
+Both choices use a fresh isolated Playwright browser context, not your existing browser profile. Google Chrome must already be installed locally; if it cannot launch, the run stops with guidance rather than silently falling back. The browser choice is saved in the attempt history. The existing `PLAYWRIGHT_CHROMIUM_EXECUTABLE` test override applies only to Chrome for Testing.
+
+Select **Start application**, then **Prepare & open browser** when prompted. Choose **Reuse cache** for unchanged resume evidence or refresh extraction. Handle sign-in and initial navigation manually. Choose server-backed searchable dropdowns (e.g. the Workday phone country code) manually while the browser is online, then select **Continue**. Choose **Answer questions** when prompted to resolve unfamiliar controls.
 
 For each unresolved supported question:
 
@@ -69,7 +72,7 @@ Review the proposed page actions, exact field labels, resolved Q&A and any manua
 
 Raw feedback and corrected values are not sent to the reference-only managed planner or LangSmith; a later semantic search may include saved values only after its separate evidence-preview consent.
 
-The executor checks approved controls for actionability before filling; a changed, uneditable or timed-out control stops with its local field ID/label and a sanitized reason, not raw Playwright logs. Workday select-input search boxes and other composite selectors are not treated as final text values; select their actual options yourself. After the agent verifies the local form controls, inspect the actual form in Chromium and select **Reviewed in Chromium**. Browser review is independent of saving confirmed reusable answers.
+The executor checks approved controls for actionability before filling; a changed, uneditable or timed-out control stops with its local field ID/label and a sanitized reason, not raw Playwright logs. Workday select-input search boxes and other composite selectors are not treated as final text values; select their actual options yourself. After the agent verifies the local form controls, inspect the actual form in the application browser and select **Reviewed in browser**. Browser review is independent of saving confirmed reusable answers.
 
 ### 3. Reuse, resume and track
 
@@ -79,7 +82,7 @@ Use **Next page** or **Finish preparation** as appropriate. After **Next page**,
 
 If the form remains on an already reviewed step, the agent keeps Chromium open and pauses at **Navigation recovery** rather than repeating the previous plan or failing the run. Select **Retry manual navigation** to check validation messages and try the human navigation again. For server-backed steps where offline navigation fails, select **Configure restricted online navigation**, inspect any locally observed exact POST path candidates, and enter only independently verified same-host endpoint paths (one per line). Then explicitly select **Authorize manual online** before manually navigating. The browser is re-isolated before the next snapshot/planning; this temporary allowlist applies to transitions in the current attempt only, requires consent every time, and does not enable a final handoff. The agent never guesses paths, retries a click, or authorizes unrestricted networking. After three unsuccessful recovery attempts, choose **Finish preparation** (only the reviewed pages count) or **Cancel**. Unsupported/incomplete discovery, closed tabs and origin changes still stop safely. If an endpoint cannot be verified or needs unsupported requests, do not authorize it; reconcile manually before resuming. For a configured online handoff, select **Authorize manual online** only after reviewing the exact permitted paths, then review and submit the form yourself. **Mark submitted** in the Application tracker only after actually submitting. Preparing or attaching a PDF locally does not prove submission or upload to a server.
 
-For a stopped, interrupted or cancelled attempt, select **Resume** on its existing tracker record. The agent reuses its saved model and workflow settings, opens a fresh browser and starts a new trace while retaining prior attempt history. Legacy records use offline-only defaults and the configured default model when no model was recorded. Sign in, reconcile any earlier persisted actions or submission, and navigate to the current form manually. Previous DOM, unapproved answers and approvals are not replayed; offline-only changes may need to be re-entered. If a searchable selector needs online options, choose the actual dropdown option before **Continue** on resume. Eligible answers already explicitly confirmed are retained automatically, even if offline execution did not succeed.
+For a stopped, interrupted or cancelled attempt, select **Resume** on its existing tracker record. The agent reuses its saved model, browser and workflow settings, opens a fresh browser and starts a new trace while retaining prior attempt history. Legacy records use offline-only defaults and the configured default model and Chrome for Testing when those settings were not recorded. Sign in, reconcile any earlier persisted actions or submission, and navigate to the current form manually. Previous DOM, unapproved answers and approvals are not replayed; offline-only changes may need to be re-entered. If a searchable selector needs online options, choose the actual dropdown option before **Continue** on resume. Eligible answers already explicitly confirmed are retained automatically, even if offline execution did not succeed.
 
 SQLite works out of the box. [Optional local PostgreSQL setup, data model and dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence) describe the ledger and run-history store and refresh policy.
 
@@ -91,7 +94,7 @@ Place your PDF and JSON answer bank in the ignored `data/` directory.
 make prepare-offline ARGS='https://jobs.example.com/application --resume data/resume.pdf --answers data/answers.json'
 ```
 
-Set `OPENAI_AGENT_MODEL` to override the default managed model or pass `--model` for a CLI invocation. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces. At plan approval, type `REVISE` and your feedback (or `REVISE <feedback>`), then `APPLY`, `BACK` or `CANCEL`; a revised plan still needs `APPROVE`. The CLI retains its own defaults (one page, semantic search opt-in) and uses the supplied local answer JSON directly; the per-row dashboard review gate applies to the dashboard.
+Set `OPENAI_AGENT_MODEL` to override the default managed model or pass `--model` for a CLI invocation. The CLI also defaults to Chrome for Testing; pass `--browser chrome` to use locally installed Google Chrome. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces. At plan approval, type `REVISE` and your feedback (or `REVISE <feedback>`), then `APPLY`, `BACK` or `CANCEL`; a revised plan still needs `APPROVE`. The CLI retains its own defaults (one page, semantic search opt-in) and uses the supplied local answer JSON directly; the per-row dashboard review gate applies to the dashboard.
 
 ## Required telemetry and observability
 

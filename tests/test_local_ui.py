@@ -181,6 +181,9 @@ class UIHTTPTests(unittest.TestCase):
         self.assertNotIn(b'<datalist', html)
         self.assertEqual(self.state()["model"], "gpt-6-luna")
         self.assertIn(b'id="semantic" type="checkbox" checked', html)
+        self.assertIn(b'<option value="chrome-for-testing" selected>', html)
+        self.assertIn(b'<option value="chrome">', html)
+        self.assertIn(b'role="tooltip"', html)
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
         for path in ("/app.js", "/styles.css"):
@@ -297,6 +300,7 @@ class UIHTTPTests(unittest.TestCase):
         self.assertEqual(pending["text"], prompts.PREPARE_START_PROMPT)
         self.assertEqual(self.state()["run"]["model"], "gpt-6-luna")
         self.assertEqual(self.runner.call_args.args[2], "gpt-6-luna")
+        self.assertEqual(self.runner.call_args.kwargs["browser"], "chrome-for-testing")
         self.assertEqual(self.request("/api/applications", {"url": "https://other.example.com/app"})[0], 400)
         self.assertEqual(self.request("/api/answers", {})[0], 400)
         self.assertEqual(self.request("/api/answers/confirm", {"question": "A", "answer": "Yes",
@@ -461,7 +465,7 @@ class UIHTTPTests(unittest.TestCase):
     def test_resume_stopped_application_reuses_record_and_saved_options(self):
         self.profile()
         app_id = self.post("/api/applications", {"url": "https://jobs.example.com/app", "max_pages": 4,
-            "semantic_search": False, "model": "gpt-6.2-sol"})["id"]
+            "semantic_search": False, "model": "gpt-6.2-sol", "browser": "chrome"})["id"]
         old_prompt = self.wait(lambda s: s["run"]["prompt"])["run"]["prompt"]["id"]
         self.answer("CANCEL")
         self.wait(lambda s: not s["busy"])
@@ -478,6 +482,8 @@ class UIHTTPTests(unittest.TestCase):
         self.assertEqual(state["run"]["model"], "gpt-6.2-sol")
         self.assertEqual([r["settings"]["model"] for r in record["runs"]], ["gpt-6.2-sol"] * 2)
         self.assertEqual([call.args[2] for call in self.runner.call_args_list], ["gpt-6.2-sol"] * 2)
+        self.assertEqual([r["settings"]["browser"] for r in record["runs"]], ["chrome"] * 2)
+        self.assertEqual([call.kwargs["browser"] for call in self.runner.call_args_list], ["chrome"] * 2)
         self.assertIn("LLM model: gpt-6.2-sol", state["run"]["prompt"]["context"])
         self.assertIn("Resuming existing application", str(state["run"]["prompt"]["context"]))
         self.assertEqual(self.request("/api/respond", {"run_id": app_id, "prompt_id": old_prompt, "value": "START"})[0], 400)
@@ -491,7 +497,7 @@ class UIHTTPTests(unittest.TestCase):
         self.post("/api/resume-application", {"application_id": app_id, "confirmation": "RECONCILE"})
         record = self.wait(lambda s: s["run"]["prompt"])["applications"][0]
         self.assertEqual(record["runs"][0]["settings"], {"max_pages": 7, "auto_next": False,
-            "semantic_search": True, "online_paths": [], "model": "gpt-6-luna"})
+            "semantic_search": True, "online_paths": [], "model": "gpt-6-luna", "browser": "chrome-for-testing"})
         self.answer("CANCEL")
         self.wait(lambda s: not s["busy"])
 
@@ -510,6 +516,14 @@ class UIHTTPTests(unittest.TestCase):
         self.assertIn("gpt-6.3-astra", fallback["models"])
         self.assertIn("gpt-6.1-terra", fallback["models"])
         self.assertNotIn("secret diagnostic", str(fallback))
+
+    def test_invalid_browser_rejected_before_start(self):
+        self.profile()
+        for invalid in ("safari", "", None, [], {}):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.request("/api/applications", {
+                    "url": "https://jobs.example.com/app", "browser": invalid})[0], 400)
+        self.runner.assert_not_called()
 
     def test_model_id_validation_and_explicit_custom_choice(self):
         self.profile()

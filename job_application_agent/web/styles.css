@@ -10,3 +10,9 @@
 .confirm-answer{display:flex;margin-top:5px;min-height:30px;padding:5px 8px;font-size:12px;white-space:nowrap}.confirm-answer[hidden],#empty-answers[hidden]{display:none}
 
 .draft-feedback{flex-basis:100%;width:100%;resize:vertical}
+
+.browser-setting{display:flex;align-items:baseline;gap:7px}
+.help-tip{position:relative;color:var(--accent);cursor:help;font-size:15px;line-height:1;display:inline-flex}
+.help-tip:focus-visible{outline:3px solid #83c6b9;outline-offset:2px;border-radius:3px}
+.help-caption{display:none;position:absolute;top:calc(100% + 6px);left:-65px;width:min(245px,70vw);z-index:6;padding:9px 11px;border:1px solid var(--line);border-radius:7px;box-shadow:0 3px 12px #192d4720;background:var(--white);color:var(--ink);font-size:12px;font-weight:400;line-height:1.5}
+.help-tip:hover .help-caption,.help-tip:focus .help-caption{display:block}

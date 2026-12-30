@@ -46,6 +46,8 @@
             <button id="refresh-models" type="button" class="button secondary">Refresh models</button>
             <p id="model-catalog-status" class="muted" role="status">Loading available account models…</p>
             <p class="muted">Used for planning and authorized semantic search. Resuming keeps the previously selected model.</p>
+            <div class="browser-setting"><label for="browser">Browser</label><span class="help-tip" tabindex="0" aria-label="Browser trade-offs" aria-describedby="browser-help">ⓘ<span class="help-caption" id="browser-help" role="tooltip">Chrome for Testing: pinned version for reproducible automation. Google Chrome: locally installed, auto-updating, useful for compatibility checks. Both use a fresh profile.</span></span></div>
+            <select id="browser" required aria-describedby="browser-help"><option value="chrome-for-testing" selected>Chrome for Testing (recommended)</option><option value="chrome">Google Chrome (installed)</option></select>
             <label for="pages">Maximum pages</label><input id="pages" type="number" min="1" max="10" value="__DEFAULT_MAX_PAGES__" required>
             <label class="check"><input id="auto-next" type="checkbox"> Offer offline Next-button automation</label>
             <label class="check"><input id="semantic" type="checkbox" __DEFAULT_SEMANTIC__> Offer LLM semantic search (per-search consent)</label>
@@ -53,7 +55,7 @@
             <p class="muted">One exact path per line. Only authorize known endpoints. Offline Next cannot be combined with online POST paths.</p>
           </div></details>
           <button class="button primary block" id="start-job" type="submit" disabled>Start application</button>
-          <p class="muted small">A separate Chromium window handles sign-in and review. The agent will not click final Submit.</p>
+          <p class="muted small">A separate browser window handles sign-in and review. The agent will not click final Submit.</p>
         </form>
       </section>
       <section class="section activity" aria-labelledby="activity-title">
@@ -65,7 +67,7 @@
             <div id="prompt-context" class="prompt-context"></div>
             <div id="prompt-controls" class="actions"></div>
           </div>
-          <div id="waiting" class="waiting" hidden><span class="spinner"></span><p>Agent is working. Watch the Chromium window and wait for the next prompt.</p></div>
+          <div id="waiting" class="waiting" hidden><span class="spinner"></span><p>Agent is working. Watch the browser window and wait for the next prompt.</p></div>
           <details id="activity-details" open><summary>Activity log</summary><div id="events" class="events" aria-live="polite"></div></details>
           <div class="actions"><button id="cancel-job" type="button" class="button danger" hidden>Cancel application</button></div>
         </div>

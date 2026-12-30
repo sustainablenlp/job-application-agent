@@ -11,6 +11,22 @@ from job_application_agent.managed import ManagedError
 
 
 class PublicToolsTests(unittest.TestCase):
+    def test_browser_choices_and_executable_override(self):
+        playwright = Mock()
+        with patch.dict("os.environ", {}, clear=True):
+            api.launch_chromium(playwright)
+            playwright.chromium.launch.assert_called_once_with(headless=False)
+        with patch.dict("os.environ", {"PLAYWRIGHT_CHROMIUM_EXECUTABLE": "/test/chromium"}):
+            api.launch_chromium(playwright, browser="chrome-for-testing")
+            playwright.chromium.launch.assert_called_with(headless=False, executable_path="/test/chromium")
+            api.launch_chromium(playwright, browser="chrome")
+            playwright.chromium.launch.assert_called_with(headless=False, channel="chrome")
+        playwright.reset_mock()
+        for invalid in ("safari", "", None, []):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                api.launch_chromium(playwright, browser=invalid)
+        playwright.chromium.launch.assert_not_called()
+
     def test_catalog_and_native_tool_boundary(self):
         names = [tool.name for tool in api.TOOL_CATALOG]
         self.assertEqual(len(names), len(set(names)))

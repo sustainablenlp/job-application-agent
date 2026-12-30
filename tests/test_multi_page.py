@@ -218,15 +218,17 @@ class MultiPageTests(unittest.TestCase):
             published = []
             with (
                 patch("playwright.sync_api.sync_playwright", return_value=MagicMock()),
-                patch("job_application_agent.approved_executor.launch_chromium", return_value=Mock()),
+                patch("job_application_agent.approved_executor.launch_chromium", return_value=Mock()) as launch,
                 patch("job_application_agent.approved_executor.open_application", return_value=(self.context, self.page)),
                 patch("job_application_agent.approved_executor.cached_resume_candidates", return_value={}),
                 self.assertRaisesRegex(ManagedError, "Synthetic offline failure")
             ):
                 prepare_offline(self.client, URL, MODEL, resume, answers, cache, max_pages=1,
-                                semantic_search=False,
+                                semantic_search=False, browser="chrome",
                                 ask=Mock(side_effect=["START", "CONTINUE", "RESOLVE", "Test", "APPROVE"]),
                                 show=self.show, profile_updated=published.append)
+            launch.assert_called_once()
+            self.assertEqual(launch.call_args.kwargs, {"headless": False, "browser": "chrome"})
             self.assertEqual(published, [{"First name": "Test"}])
             self.assertEqual(json.loads(answers.read_text()), {"First name": "Test"})
 

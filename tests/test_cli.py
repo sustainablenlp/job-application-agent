@@ -125,7 +125,7 @@ class CommandLineTests(unittest.TestCase):
 
     def test_prepare_offline_page_limit_forwarded(self):
         args = ["agent", "prepare-offline", "https://example.com/application",
-                "--resume", "resume.pdf", "--answers", "answers.json", "--max-pages", "3"]
+                "--resume", "resume.pdf", "--answers", "answers.json", "--max-pages", "3", "--browser", "chrome"]
         with (
             patch("sys.argv", args),
             patch("job_application_agent.__main__.AgentsClient"),
@@ -133,6 +133,7 @@ class CommandLineTests(unittest.TestCase):
         ):
             self.assertEqual(main(), 0)
             self.assertEqual(prepare.call_args.kwargs["max_pages"], 3)
+            self.assertEqual(prepare.call_args.kwargs["browser"], "chrome")
 
     def test_invalid_page_limit_stops_before_client_creation(self):
         with (
