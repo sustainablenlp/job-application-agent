@@ -39,6 +39,41 @@ class PublicToolsTests(unittest.TestCase):
         schemas[0]["name"] = "changed"
         self.assertEqual(api.INSPECT_MAPPING["name"], "inspect_mapping")
 
+    def test_all_catalog_entries_have_pydantic_contracts_and_safe_registration(self):
+        from pydantic import BaseModel
+        from inspect import signature
+        self.assertEqual(len(api.TOOL_CATALOG), 40)
+        for spec in api.TOOL_CATALOG:
+            with self.subTest(tool=spec.name):
+                self.assertTrue(issubclass(spec.input_model, BaseModel))
+                self.assertTrue(issubclass(spec.output_model, BaseModel))
+                self.assertEqual(set(spec.input_model.model_fields),
+                                 set(signature(getattr(api, spec.name)).parameters) - set(spec.context_parameters))
+                entry = spec.describe()
+                self.assertIn("input_schema", entry)
+                self.assertIn("output_schema", entry)
+                json.dumps(entry)
+                if spec.owner != "managed":
+                    with self.assertRaises(ValueError):
+                        spec.function_definition()
+                    with self.assertRaises(ValueError):
+                        spec.definition(native=True)
+        spec = api.TOOL_REGISTRY["inspect_mapping"]
+        self.assertEqual(api.INSPECT_MAPPING["parameters"], spec.input_model.model_json_schema())
+        self.assertEqual(set(api.INSPECT_MAPPING["parameters"]["properties"]), {"field"})
+        self.assertFalse(api.INSPECT_MAPPING["parameters"]["additionalProperties"])
+
+    def test_decorator_validates_input_before_action_and_result_without_leaking_values(self):
+        page = Mock()
+        with self.assertRaisesRegex(ValueError, "Invalid tool arguments") as error:
+            api.isolate_network(page, install_routes="PRIVATE_TOKEN")
+        self.assertNotIn("PRIVATE_TOKEN", str(error.exception))
+        self.assertEqual(page.mock_calls, [])
+        with patch("job_application_agent.applicant_tools.read_resume", return_value={"private": "PRIVATE_TOKEN"}):
+            with self.assertRaisesRegex(ValueError, "Invalid tool result") as error:
+                api.read_resume(Path("private.pdf"))
+        self.assertNotIn("PRIVATE_TOKEN", str(error.exception))
+
     def test_execute_requires_approval_before_browser_access(self):
         page = Mock()
         with self.assertRaisesRegex(ManagedError, "approval"):

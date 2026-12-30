@@ -35,9 +35,6 @@ endif
 ifeq ($(firstword $(ARGS)),optimize-prompts)
 RUN_DEPENDENCY := install-optimizer
 endif
-ifneq ($(filter session-status session-turns cleanup review-feedback tools,$(firstword $(ARGS))),)
-RUN_DEPENDENCY := venv
-endif
 
 run: $(RUN_DEPENDENCY)
 	"$(VENV_PYTHON)" -m job_application_agent $(ARGS)
@@ -68,13 +65,13 @@ inspect-authenticated: install-browser
 draft-authenticated: install-browser
 	"$(VENV_PYTHON)" -m job_application_agent draft-local --human-login $(ARGS)
 
-session-status: venv
+session-status: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent session-status
 
-session-turns: venv
+session-turns: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent session-turns
 
-cleanup: venv
+cleanup: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent cleanup
 
 serve-fixture: venv
@@ -135,3 +132,8 @@ telemetry-check: resolve-requirements
 .PHONY: agents-check
 agents-check: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent agents-check $(ARGS)
+
+# Inspect Pydantic input/output contracts without credentials or a browser.
+.PHONY: tools
+tools: resolve-requirements
+	"$(VENV_PYTHON)" -m job_application_agent tools

@@ -3,7 +3,7 @@ from dataclasses import asdict
 import re
 from job_application_agent.evidence_matching import resolve_answer
 
-from job_application_agent.tools import LOCAL_EVIDENCE_SCHEMAS as TOOL_SCHEMAS
+from job_application_agent.tools import LOCAL_EVIDENCE_SCHEMAS as TOOL_SCHEMAS, TOOL_REGISTRY
 
 
 class EvidenceTools:
@@ -20,19 +20,22 @@ class EvidenceTools:
     def call(self, name, arguments):
         if name not in {tool["name"] for tool in TOOL_SCHEMAS}:
             raise ValueError("Unknown evidence tool.")
-        key = "question" if name == "lookup_common_answer" else "query"
-        if (not isinstance(arguments, dict) or set(arguments) != {key}
-                or not isinstance(arguments[key], str) or not arguments[key].strip()
-                or len(arguments[key]) > 500):
-            raise ValueError("Invalid evidence tool arguments.")
+        spec = TOOL_REGISTRY[name]
+        query = spec.validate_input(arguments)
         if name == "lookup_common_answer":
-            evidence = resolve_answer(self._answers, arguments[key])
-            return asdict(evidence) if evidence else None
-        if name == "search_semantic_evidence":
+            evidence = resolve_answer(self._answers, query.question)
+            result = asdict(evidence) if evidence else None
+        elif name == "search_semantic_evidence":
             if self._semantic is None:
                 raise ValueError("Semantic search requires an explicitly authorized managed search.")
-            return self._semantic.search(arguments[key])
-        terms = set(re.findall(r"\w+", arguments[key].casefold()))
+            result = self._semantic.search(query.query)
+        else:
+            result = self._search_resume(query.query)
+        spec.validate_output(result)
+        return result
+
+    def _search_resume(self, query):
+        terms = set(re.findall(r"\w+", query.casefold()))
         if not terms:
             return []
         results = []

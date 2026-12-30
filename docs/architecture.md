@@ -67,7 +67,7 @@ return parse_discovered_plan(output, schema, permitted=permitted)
 
 ## 2. Public tool inventory
 
-`job_application_agent/tools.py` defines the canonical Python interface, `TOOL_CATALOG`, and the native/local evidence function schemas. The checkout-root `tools.py` re-exports that interface. Import the package from installed code; inspect the complete catalog via `make run ARGS=tools`. Internal modules implement the actual behavior; the public functions are local orchestration interfaces, not a capability grant to an LLM.
+`job_application_agent/tools.py` defines the canonical Python interface, `TOOL_CATALOG`, and the native/local evidence function schemas. The checkout-root `tools.py` re-exports that interface. Import the package from installed code; inspect the complete catalog via `make tools` (or `make run ARGS=tools`). Internal modules implement the actual behavior; the public functions are local orchestration interfaces, not a capability grant to an LLM.
 
 | Group | Public function | Purpose / boundary |
 | --- | --- | --- |
@@ -109,6 +109,46 @@ return parse_discovered_plan(output, schema, permitted=permitted)
 | | `upload_expectation` | Bind contract to current PDF digest. |
 | | `upload_receipt_verifier` | Check server-reported attachment metadata against expectation. |
 | Entry point | `prepare_application` | Shared bounded human/local/managed orchestration invoked by CLI and the localhost dashboard worker. |
+
+### Typed tool contracts and managed invocation
+
+[tool_contracts.py](../job_application_agent/tool_contracts.py) defines a Pydantic `ToolModel` base, strict input/output validation, and the `application_tool` decorator equivalent. [tools.py](../job_application_agent/tools.py) registers all 40 public operations with explicit data argument types, purpose, return contract, and trusted context parameter names. Named models cover wire-visible and evidence contracts; generated `BaseModel` and `RootModel` subclasses cover the remaining local public operations. Existing domain dataclasses and Python return shapes are preserved; they are validated at the tool boundary rather than being replaced. Six local operations return opaque runtime handles (or a tuple of handles), marked `local_handle_result` in the catalog; these never become serialized model responses.
+
+For example, the native function uses these actual execution models (excerpt):
+
+```python
+class InspectMappingInput(ToolModel):
+    field: str = Field(description="Opaque field ID from the current discovered form snapshot.")
+
+class AllowedMapping(ToolModel):
+    action: ActionType = Field(description="The locally permitted action category.")
+    profile_key: str = Field(description="Opaque local evidence reference; never the actual value.")
+
+class InspectMappingOutput(ToolModel):
+    field: str = Field(description="The requested opaque field ID.")
+    required: bool = Field(description="Whether the observed control is required.")
+    allowed: AllowedMapping | None = Field(description="Permitted action/reference, or null if unavailable.")
+```
+
+The real `inspect_mapping` handler uses the `@application_tool("managed", ..., input_model=InspectMappingInput, output_model=InspectMappingOutput, context=("schema", "permitted"))` decorator. Its generated native function definition is installed in the managed session payload:
+
+```python
+spec = TOOL_REGISTRY["inspect_mapping"]
+native_definition = spec.function_definition(
+    description=prompts.INSPECT_MAPPING_DESCRIPTION,
+)
+# When the managed session requests the function, the local dispatcher:
+output = spec.invoke(
+    arguments, context={"schema": schema, "permitted": mappings},
+)
+return output.model_dump(mode="json")
+```
+
+The [managed Agents API](https://developers.openai.com/api/docs/guides/agents-api/tools) receives the native function name, description and Pydantic-generated input JSON Schema. The local dispatcher parses arguments, rejects extra or invalid fields, injects the current trusted snapshot and permissions, invokes the registered Python implementation, and validates its output before sending the result through the same session’s function-call response. The API does not receive an output-schema declaration; output validation is enforced locally. This is equivalent to a function-tool decorator for the existing managed REST integration, not a migration to the separate Agents SDK run loop.
+
+The local evidence dispatcher uses the same registered contracts for deterministic lookup, verbatim resume lookup and separately authorized joint LLM retrieval. Managed plan and semantic-search responses are validated using Pydantic reference models before the existing local allowlist, reference, conflict and approval checks. Local tools are never registered with the managed session merely because they have schemas.
+
+`make tools` prints both JSON Schemas, ownership, purpose, injected context parameter names, and the opaque-handle flag per tool without running any tool or revealing applicant values. These business contracts are independent of the metadata-only Pydantic [observability contracts](#observability-schema-v2).
 
 ### Form-filling and file-attachment tool
 
@@ -629,7 +669,7 @@ The previous `JOB_AGENT_LANGSMITH` opt-in flag has been removed. This is explici
 
 ### Observability schema v2
 
-[telemetry_schema.py](../job_application_agent/telemetry_schema.py) defines one contract per operation. Every input includes `schema_version` and a fixed `purpose`; every output includes `result_description`, `outcome`, and `duration_ms`. Stage fields are populated when the corresponding information is known, rather than inventing values on an early failure. Inputs are recorded at span start; outputs are posted at span completion. Existing historical traces are not retroactively enriched. The SDK stays synchronous, so the additional semantic-search span introduces two required trace writes per attempted search (including a refusal). Approved model IDs use a fixed allowlist; arbitrary account-specific model IDs are represented by `other`.
+[telemetry_schema.py](../job_application_agent/telemetry_schema.py) defines a separate Pydantic input/output contract per trace operation. These are explicitly allowlisted structural metadata, not the actual tool payloads described in [typed tool contracts](#typed-tool-contracts-and-managed-invocation). Every input includes `schema_version` and a fixed `purpose`; every output includes `result_description`, `outcome`, and `duration_ms`. Stage fields are populated when the corresponding information is known, rather than inventing values on an early failure. Inputs are recorded at span start; outputs are posted at span completion. Existing historical traces are not retroactively enriched. The SDK stays synchronous, so the additional semantic-search span introduces two required trace writes per attempted search (including a refusal). Approved model IDs use a fixed allowlist; arbitrary account-specific model IDs are represented by `other`.
 
 | Span | Inputs (examples) | Outputs (examples) |
 | --- | --- | --- |

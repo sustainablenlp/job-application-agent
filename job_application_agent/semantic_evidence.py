@@ -10,6 +10,7 @@ from job_application_agent.managed import ManagedError, _run_turn, create_draft_
 from job_application_agent.prompts import SEMANTIC_EVIDENCE_INSTRUCTIONS, SEMANTIC_SEARCH_CONFIRM
 from job_application_agent.telemetry import span
 from job_application_agent.telemetry_schema import MODELS, enum_value
+from job_application_agent.tool_contracts import SemanticModelOutput
 
 TOP_K = 5
 MAX_CANDIDATES = 300
@@ -54,9 +55,7 @@ def parse_semantic_result(output, by_id):
     try:
         if not isinstance(output, str) or len(output) > MAX_OUTPUT_CHARS:
             raise ValueError
-        parsed = json.loads(output, object_pairs_hook=_unique_object)
-        if type(parsed) is not dict or set(parsed) not in ({"resume", "answers"}, {"resume", "answers", "suggestion", "conflict"}):
-            raise ValueError
+        parsed = SemanticModelOutput.model_validate(json.loads(output, object_pairs_hook=_unique_object)).root.model_dump()
         result = {}
         seen = set()
         for kind, prefix in (("resume", "r"), ("answers", "q")):

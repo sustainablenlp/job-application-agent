@@ -301,6 +301,14 @@ class RequiredTelemetryTests(unittest.TestCase):
     def test_contract_covers_every_operation_and_rejects_private_payloads(self):
         from job_application_agent.telemetry_schema import CONTRACTS, validate_fields
         self.assertEqual(set(CONTRACTS), set(telemetry.OPERATIONS))
+        from pydantic import BaseModel
+        for contract in CONTRACTS.values():
+            self.assertTrue(issubclass(contract.input_model, BaseModel))
+            self.assertTrue(issubclass(contract.output_model, BaseModel))
+            json.dumps(contract.input_model.model_json_schema())
+            json.dumps(contract.output_model.model_json_schema())
+        with self.assertRaises(ValueError):
+            validate_fields("application", {"max_pages": None})
         for key, value in (("url", self.secret), ("model", self.secret),
                            ("max_pages", self.secret), ("max_pages", True), ("auto_next", 1)):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):

@@ -1,5 +1,7 @@
 """Versioned, allowlisted observability contract. Never serialize business objects."""
-from dataclasses import dataclass, field
+from typing import Annotated, Literal
+from pydantic import BaseModel, Field, ValidationError, create_model
+from job_application_agent.tool_contracts import ToolModel
 
 VERSION = 2
 COUNT = int
@@ -29,12 +31,29 @@ FAILURE_FIELDS = {"failure_reason": FAILURES, "failure_category": frozenset({
 }), "http_status": COUNT, "api_operation": API_OPERATIONS, "api_error_code": API_ERROR_CODES,
     "api_error_parameter": API_PARAMETERS}
 
-@dataclass(frozen=True)
-class Contract:
+def _metadata_model(name, rules):
+    fields = {}
+    for key, rule in rules.items():
+        annotation = (Annotated[int, Field(ge=0, le=1_000_000_000)] if rule is COUNT else
+                      bool if rule is FLAG else Literal[tuple(sorted(rule))])
+        # An absent field is allowed when not reached; an explicitly null or
+        # wrongly typed value is rejected. Only submitted fields are dumped.
+        fields[key] = (annotation, Field(default_factory=lambda: None, description=key.replace("_", " ").capitalize() + "."))
+    return create_model(name, __base__=ToolModel, **fields)
+
+
+class Contract(ToolModel):
     purpose: str
     result: str
-    inputs: dict = field(default_factory=dict)
-    outputs: dict = field(default_factory=dict)
+    input_model: type[BaseModel]
+    output_model: type[BaseModel]
+
+
+def contract(purpose, result, inputs=None, outputs=None):
+    name = "".join(word.capitalize() for word in purpose.split()[:4] if word.isalnum())
+    return Contract(purpose=purpose, result=result,
+                    input_model=_metadata_model(name + "TraceInput", inputs or {}),
+                    output_model=_metadata_model(name + "TraceOutput", {**(outputs or {}), **FAILURE_FIELDS}))
 
 
 def counts(*names):
@@ -45,85 +64,85 @@ PLAN_COUNTS = counts("action_count", "fill_count", "upload_count", "select_count
                      "aria_select_count", "check_count", "skip_count", "unresolved_required_count")
 DISCOVERY_COUNTS = counts("field_count", "required_count", "disabled_count", "manual_selector_count", "blocker_count")
 CONTRACTS = {
-    "application": Contract("Prepare an application with human approvals; never submit automatically.",
+    "application": contract("Prepare an application with human approvals; never submit automatically.",
         "Preparation result and local page progress, not proof of submission.",
         {"model": MODELS, "browser": BROWSERS, "max_pages": COUNT, "semantic_search_offered": FLAG,
          "auto_next": FLAG, "authorized_post_path_count": COUNT, "receipt_verification_configured": FLAG,
          "feedback_capture": FLAG},
         {"reviewed_page_count": COUNT, "preparation_completed": FLAG, "submission_verified": FLAG}),
-    "cli": Contract("Dispatch a command-line invocation.", "CLI dispatch outcome."),
-    "cli_agent": Contract("Run a live CLI workflow.", "CLI exit status.", {"command": frozenset({
+    "cli": contract("Dispatch a command-line invocation.", "CLI dispatch outcome."),
+    "cli_agent": contract("Run a live CLI workflow.", "CLI exit status.", {"command": frozenset({
         "inspect", "draft", "demo", "demo-local", "inspect-local", "draft-local", "experiment-prompts",
         "optimize-prompts", "agents-check", "evaluate", "applicant-evidence"}), "model": MODELS}, {"exit_code": COUNT}),
-    "telemetry_check": Contract("Check synchronous nested LangSmith ingestion with synthetic data.",
+    "telemetry_check": contract("Check synchronous nested LangSmith ingestion with synthetic data.",
         "Trace ingestion and child completion check.", {"synthetic": FLAG}, {"nested_writes_verified": FLAG}),
-    "start_confirmation": Contract("Request permission to prepare the application.", "Operator start decision.",
+    "start_confirmation": contract("Request permission to prepare the application.", "Operator start decision.",
         {"confirmation_required": FLAG}, {"approved": FLAG}),
-    "user_profile_indexing": Contract("Load cached resume evidence and confirmed answer bank.",
+    "user_profile_indexing": contract("Load cached resume evidence and confirmed answer bank.",
         "Counts of local evidence loaded.", {}, counts("resume_candidate_count", "saved_answer_count")),
-    "resume_read": Contract("Reuse or extract local PDF evidence.", "Cache decision and extraction counts.",
+    "resume_read": contract("Reuse or extract local PDF evidence.", "Cache decision and extraction counts.",
         {"source": frozenset({"pdf"})}, {"cache_status": CACHE, "cache_action": frozenset({"reuse", "extract"}),
          **counts("candidate_count", "section_count")}),
-    "answer_load": Contract("Load the locally configured common answers.", "Number of saved and nonblank entries.",
+    "answer_load": contract("Load the locally configured common answers.", "Number of saved and nonblank entries.",
         {}, counts("saved_answer_count", "nonblank_answer_count")),
-    "browser_open": Contract("Launch selected browser in a fresh context and open application.", "Local browser startup status.",
+    "browser_open": contract("Launch selected browser in a fresh context and open application.", "Local browser startup status.",
         {"browser": BROWSERS, "headless": FLAG, "fresh_context": FLAG}, {"browser_launched": FLAG, "page_opened": FLAG}),
-    "sign_in_confirmation": Contract("Wait for manual sign-in and application navigation.", "Operator readiness confirmation.",
+    "sign_in_confirmation": contract("Wait for manual sign-in and application navigation.", "Operator readiness confirmation.",
         {}, {"confirmed": FLAG}),
-    "page": Contract("Prepare and review one distinct application page.", "Page review and navigation recovery summary.",
+    "page": contract("Prepare and review one distinct application page.", "Page review and navigation recovery summary.",
         counts("page_number", "page_limit"), {"reviewed": FLAG, "navigation_retry_count": COUNT}),
-    "discovery": Contract("Inspect visible controls while isolated; reject repeated or incomplete forms.",
+    "discovery": contract("Inspect visible controls while isolated; reject repeated or incomplete forms.",
         "Structural counts and discovery classification, without DOM or labels.",
         {"page_number": COUNT, "already_isolated": FLAG, "navigation_retry_count": COUNT},
         {**DISCOVERY_COUNTS, "ats": ATS, "discovery_status": frozenset({"complete", "incomplete", "repeated"})}),
-    "mapping": Contract("Resolve local evidence into permitted action references.", "Number of permitted mappings.",
+    "mapping": contract("Resolve local evidence into permitted action references.", "Number of permitted mappings.",
         counts("field_count", "resume_candidate_count", "saved_answer_count"), counts("mapped_field_count")),
-    "human_resolution": Contract("Resolve missing questions or confirm a local draft correction.",
+    "human_resolution": contract("Resolve missing questions or confirm a local draft correction.",
         "Resolution counts or explicit correction decision.",
         {"mode": frozenset({"questions", "draft_revision"}), "semantic_search_offered": FLAG,
          "field_count": COUNT, "mapped_field_count": COUNT, "revision_number": COUNT},
         {"approved": FLAG, "decision": DECISIONS, "correction_applied": FLAG, "correction_skipped": FLAG,
          **counts("confirmed_answer_count", "mapped_field_count", "direct_answer_count", "semantic_answer_count",
                   "skipped_question_count", "invalid_answer_count")}),
-    "semantic_search": Contract("Offer consent-gated joint search of cached resume and latest saved answers.",
+    "semantic_search": contract("Offer consent-gated joint search of cached resume and latest saved answers.",
         "Consent, validated match counts and whether a draft or conflict was returned.",
         {**counts("resume_source_count", "saved_answer_source_count"), "model": MODELS},
         {"search_status": frozenset({"no_sources", "over_budget", "declined", "authorized", "validated"}),
          "authorized": FLAG, "resume_match_count": COUNT, "answer_match_count": COUNT,
          "draft_available": FLAG, "conflicting_evidence": FLAG}),
-    "planning": Contract("Request and validate a reference-only action plan.", "Action-type counts from the validated draft.",
+    "planning": contract("Request and validate a reference-only action plan.", "Action-type counts from the validated draft.",
         {"model": MODELS, **counts("field_count", "mapped_field_count", "revision_number")},
         {**PLAN_COUNTS, "plan_validated": FLAG}),
-    "managed_turn": Contract("Call the managed Agents API and stream one root turn.",
+    "managed_turn": contract("Call the managed Agents API and stream one root turn.",
         "Session acknowledgment, turn state, tool call count and cleanup; no messages or session IDs.",
         {"model": MODELS, "environment": frozenset({"none", "openai_hosted", "other"}),
          "native_tools_enabled": FLAG, "initial_input_stream": FLAG},
         {"session_acknowledged": FLAG, "terminal_state": frozenset({"not_started", "streaming", "completed", "failed", "cancelled", "incomplete"}),
          "function_call_count": COUNT, "browser_approval_count": COUNT, "output_received": FLAG,
          "cleanup_status": frozenset({"not_required", "deleted", "delete_failed", "cancel_requested", "cancel_failed", "manual_reconciliation"})}),
-    "managed_function": Contract("Resolve a managed native function locally and return its result.", "Function response delivery.",
+    "managed_function": contract("Resolve a managed native function locally and return its result.", "Function response delivery.",
         {"function": frozenset({"inspect_mapping", "other"}), "call_number": COUNT}, {"response_sent": FLAG, "mapping_available": FLAG,
          "required_control": FLAG, "permitted_action": ACTIONS}),
-    "approval": Contract("Request approval of the exact current draft.", "Human approval, revision or cancellation.",
+    "approval": contract("Request approval of the exact current draft.", "Human approval, revision or cancellation.",
         {**PLAN_COUNTS, "revision_number": COUNT}, {"decision": DECISIONS, "approved": FLAG}),
-    "execution": Contract("Preflight and execute only approved offline browser actions.",
+    "execution": contract("Preflight and execute only approved offline browser actions.",
         "Action progress, failed control operation category and local verification count.",
         {**PLAN_COUNTS, "network_isolated": FLAG, "approved": FLAG},
         {"phase": frozenset({"preflight", "apply", "verify"}), "failed_action_type": ACTIONS,
          **counts("preflight_passed_count", "attempted_action_count", "applied_action_count", "verified_action_count")}),
-    "verification": Contract("Compare observed browser controls with approved local values.", "Verified control count and failure category.",
+    "verification": contract("Compare observed browser controls with approved local values.", "Verified control count and failure category.",
         counts("expected_control_count"), {"failed_action_type": ACTIONS, "verified_control_count": COUNT}),
-    "review": Contract("Wait for explicit human review of the actual form.", "Review decision.",
+    "review": contract("Wait for explicit human review of the actual form.", "Review decision.",
         counts("verified_control_count"), {"reviewed": FLAG}),
-    "navigation": Contract("Request and verify manual or offline Next transition; recover repeated pages.",
+    "navigation": contract("Request and verify manual or offline Next transition; recover repeated pages.",
         "Decision, retry/allowlist counts and transition acknowledgment (not proof of a new page).",
         {"mode": frozenset({"manual", "offline_next", "recovery"}), **counts("page_number", "retry_count", "authorized_post_path_count")},
         {"decision": DECISIONS, "transition_confirmed": FLAG, **counts("retry_count", "authorized_post_path_count", "observed_post_path_count")}),
-    "answer_memory": Contract("Publish eligible confirmed reusable answers to the local snapshot.",
+    "answer_memory": contract("Publish eligible confirmed reusable answers to the local snapshot.",
         "Whether profile changed and entry counts, without questions or answers.",
         counts("previous_answer_count", "confirmed_page_count"),
         {"profile_changed": FLAG, **counts("saved_answer_count", "changed_entry_count")}),
-    "manual_handoff": Contract("Offer explicitly restricted online manual takeover.", "Whether handoff completed; submission not verified.",
+    "manual_handoff": contract("Offer explicitly restricted online manual takeover.", "Whether handoff completed; submission not verified.",
         counts("authorized_post_path_count"), {"handoff_completed": FLAG, "submission_verified": FLAG}),
 }
 
@@ -134,19 +153,12 @@ def enum_value(value, choices):
 
 def validate_fields(operation, values, *, output=False):
     """Reject unapproved keys/types/values before any SDK serialization."""
-    contract = CONTRACTS[operation]
-    allowed = {**contract.outputs, **FAILURE_FIELDS} if output else contract.inputs
-    for key, value in values.items():
-        rule = allowed.get(key)
-        if rule is COUNT:
-            valid = type(value) is int and 0 <= value <= 1_000_000_000
-        elif rule is FLAG:
-            valid = type(value) is bool
-        else:
-            valid = rule is not None and type(value) is str and value in rule
-        if not valid:
-            raise ValueError("Invalid or unapproved telemetry field.")
-    return dict(values)
+    schema = CONTRACTS[operation]
+    model = schema.output_model if output else schema.input_model
+    try:
+        return model.model_validate(values).model_dump(exclude_unset=True)
+    except (ValidationError, ValueError, TypeError):
+        raise ValueError("Invalid or unapproved telemetry field.") from None
 
 
 def plan_counts(plan):

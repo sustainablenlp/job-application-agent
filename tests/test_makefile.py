@@ -60,8 +60,7 @@ class MakefileTests(unittest.TestCase):
 
     def test_standard_library_targets_need_only_venv(self):
         for args in [
-            ["venv"], ["serve-fixture"], ["session-status"], ["session-turns"], ["cleanup"],
-            ["run", "ARGS=session-status"], ["run", "ARGS=session-turns"], ["run", "ARGS=cleanup"], ["run", "ARGS=review-feedback feedback.json"],
+            ["venv"], ["serve-fixture"],
         ]:
             with self.subTest(args=args):
                 output = self.dry_run(*args)
@@ -78,6 +77,12 @@ class MakefileTests(unittest.TestCase):
             (["demo"], "-m job_application_agent demo"),
             (["run", "ARGS=--help"], "-m job_application_agent --help"),
             (["install-browser"], "-m playwright install"),
+            (["tools"], "-m job_application_agent tools"),
+            (["run", "ARGS=tools"], "-m job_application_agent tools"),
+            (["session-status"], "-m job_application_agent session-status"),
+            (["session-turns"], "-m job_application_agent session-turns"),
+            (["cleanup"], "-m job_application_agent cleanup"),
+            (["run", "ARGS=review-feedback feedback.json"], "-m job_application_agent review-feedback"),
         ]:
             with self.subTest(args=args):
                 output = self.dry_run(*args)

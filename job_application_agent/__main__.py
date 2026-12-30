@@ -214,9 +214,8 @@ def _dispatch(args, parser):
         passed = (not args.check or report["gate_passed"]) and report.get("comparison", {}).get("passed", True)
         return 0 if passed else 1
     if args.command == "tools":
-        from dataclasses import asdict
         from job_application_agent.tools import TOOL_CATALOG
-        print(json.dumps([asdict(spec) for spec in TOOL_CATALOG], indent=2))
+        print(json.dumps([spec.describe() for spec in TOOL_CATALOG], indent=2))
         return 0
     if args.command == "review-feedback":
         from job_application_agent.feedback_capture import load_report, summarize_report

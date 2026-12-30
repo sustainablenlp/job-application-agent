@@ -136,7 +136,7 @@ See the [canonical agent orchestration diagram](docs/architecture.md#agent-orche
 
 ## Public tool interface
 
-Use [tools.py](tools.py) from the checkout or `job_application_agent.tools` as the canonical package API. Run `make run ARGS=tools` for the complete machine-readable catalog.
+Use [tools.py](tools.py) from the checkout or `job_application_agent.tools` as the canonical package API. Run `make tools` (or `make run ARGS=tools`) for the complete machine-readable catalog, including each tool’s actual input and output JSON Schemas. No browser or API credentials are needed.
 
 | Tool group | Capabilities | Owner |
 | --- | --- | --- |
@@ -148,6 +148,14 @@ Use [tools.py](tools.py) from the checkout or `job_application_agent.tools` as t
 | Network | HTTPS host/POST allowlists, read-only routing, offline isolation, manual transitions/handoff, diagnostics and upload receipt | Local + human authorization |
 
 Form filling and resume attachment are actions within one public tool, `execute_approved_plan`. Playwright selects the PDF locally via `locator.set_input_files()`; server upload and final submission are separate human-controlled online actions. See the [action-to-Playwright mapping and execution diagram](docs/architecture.md#form-filling-and-file-attachment-tool).
+
+### Typed tool contracts
+
+All 40 public application tools have Pydantic `BaseModel` input and output contracts (including `RootModel` for primitive and collection results), validated when invoked. [tool_contracts.py](job_application_agent/tool_contracts.py) provides the shared `application_tool` decorator/registry; [tools.py](job_application_agent/tools.py) binds each handler to its contract. Native Agents API function definitions are generated from the same input models, and returned results are validated before being sent back to the agent. Managed plan and semantic-search responses also have Pydantic structural validators and retain the existing local reference and approval checks.
+
+Only `inspect_mapping` is registered with the managed model; all other tools retain their local/human boundaries. Live Python objects (browser handles, callbacks, clients, and approved snapshots) remain trusted local context, not model arguments. Explicitly marked opaque local handle results are not JSON wire payloads.
+
+The execution schemas are **not** LangSmith schemas. Trace metadata has its own Pydantic input/output contracts in [telemetry_schema.py](job_application_agent/telemetry_schema.py). Raw tool arguments and responses are never automatically forwarded to telemetry. See [typed contracts and managed invocation](docs/architecture.md#typed-tool-contracts-and-managed-invocation).
 
 See [architecture and complete tool inventory](docs/architecture.md) for the detailed sequence, function names, trust boundaries, [LLM suitability audit](docs/architecture.md#7-llm-suitability-audit) and limitations. Model instructions, task templates and terminal prompts live in [prompts.py](job_application_agent/prompts.py).
 
@@ -185,7 +193,7 @@ make telemetry-check       # mandatory LangSmith connectivity check for live run
 make tests                 # unit + loopback HTTP tests (mocked telemetry)
 make ci                    # unit, evaluation, and Chromium fixture regression checks
 make tests-postgres        # optional; requires JOB_AGENT_TEST_DATABASE_URL
-make run ARGS='tools'       # public catalog, no browser/API required
+make tools                  # public input/output schemas, no browser/API required
 ```
 
 Research (GEPA, prompt experiments, evaluation data curation) is paused; existing regression checks remain. See [historical implementation and research reference](docs/legacy-reference.md) for prior commands and background. The current architecture does not depend on an optimization run.

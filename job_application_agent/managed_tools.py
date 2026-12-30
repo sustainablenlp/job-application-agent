@@ -2,25 +2,30 @@
 import json
 from job_application_agent.managed import ManagedError
 
-from job_application_agent.tools import INSPECT_MAPPING
+from job_application_agent.tools import INSPECT_MAPPING, TOOL_REGISTRY
 
 
 def mapping_handler(schema, mappings):
-    fields = {field.id: field for field in schema.fields}
+    spec = TOOL_REGISTRY["inspect_mapping"]
 
     def handle(name, arguments):
+        if name != spec.name:
+            raise ManagedError("Invalid mapping function request.")
         if isinstance(arguments, str):
             try:
-                arguments = json.loads(arguments)
-            except ValueError:
+                def unique(pairs):
+                    result = {}
+                    for key, value in pairs:
+                        if key in result:
+                            raise ValueError
+                        result[key] = value
+                    return result
+                arguments = json.loads(arguments, object_pairs_hook=unique)
+            except (ValueError, RecursionError):
                 raise ManagedError("Invalid function arguments.") from None
-        if (name != "inspect_mapping" or not isinstance(arguments, dict)
-                or set(arguments) != {"field"} or not isinstance(arguments["field"], str)
-                or arguments["field"] not in fields):
-            raise ManagedError("Invalid mapping function request.")
-        field = arguments["field"]
-        mapping = mappings.get(field)
-        return {"field": field, "required": fields[field].required,
-                "allowed": {"action": mapping.action, "profile_key": mapping.profile_key}
-                if mapping else None}
+        try:
+            output = spec.invoke(arguments, context={"schema": schema, "permitted": mappings})
+            return output.model_dump(mode="json")
+        except ValueError:
+            raise ManagedError("Invalid mapping function request.") from None
     return handle
