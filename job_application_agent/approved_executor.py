@@ -17,7 +17,10 @@ from job_application_agent.tools import (
     publish_confirmed_snapshot, execute_approved_plan, click_next_offline,
     ask_questions, evidence_session, needs_human_input,
 )
-from job_application_agent.telemetry import span
+from job_application_agent.telemetry import span, record_current, record_ancestor
+from job_application_agent.telemetry_schema import (
+    MODELS, ACTIONS, enum_value, plan_counts, discovery_counts, candidate_count,
+)
 
 
 def execute_offline(page, schema, plan, permitted, pdf, *, observe=None):
@@ -56,13 +59,19 @@ def execute_offline(page, schema, plan, permitted, pdf, *, observe=None):
             raise ManagedError("Unsupported action.")
         expected.append((field, action))
 
+    phase = "preflight"
+    def operation():
+        return "verification" if phase == "verify" else "execution"
+
     def check_snapshot():
         from job_application_agent.discovery import _redacted_url
         if _redacted_url(page.url) != _redacted_url(schema.url):
+            record_current(operation(), failure_reason="page_changed")
             raise ManagedError("Page navigated; stopped.")
         current = inspect_page(page, schema.url, human_handoff=schema.human_handoff,
                                notices=schema.notices, http_status=schema.http_status)
         if current.snapshot_id != schema.snapshot_id:
+            record_current(operation(), failure_reason="form_changed")
             raise ManagedError("Form changed; stopped. Restart discovery.")
 
     from playwright.sync_api import Error, TimeoutError
@@ -70,6 +79,18 @@ def execute_offline(page, schema, plan, permitted, pdf, *, observe=None):
     def field_error(field, action, reason):
         # Local operator context only. Never include attempted values, raw
         # Playwright error text, selectors, or page URLs in the error.
+        codes = {
+            "approved control is missing or ambiguous": "control_missing_or_ambiguous",
+            "approved control is not visible": "control_hidden",
+            "approved control is not enabled": "control_disabled",
+            "control is not a supported native editable text field": "unsupported_control",
+            "control is not editable": "control_not_editable",
+            "custom choice widgets are unsupported": "unsupported_control",
+            "Playwright timed out waiting for the selected control": "playwright_timeout",
+            "Playwright could not complete the control operation": "playwright_error",
+        }
+        record_current(operation(), failure_reason=codes.get(reason, "verification_mismatch"),
+                       failed_action_type=enum_value(action.action, ACTIONS))
         return ManagedError(
             f"Offline {action.action} failed for {field.id} ({field.label or 'Unlabeled control'!r}): "
             f"{reason}. Review this control manually before restarting or resuming; "
@@ -98,14 +119,20 @@ def execute_offline(page, schema, plan, permitted, pdf, *, observe=None):
 
     # Read-only preflight checks every approved control before the first
     # mutation, so a known uneditable field does not leave a partial page.
+    record_current("execution", phase="preflight", preflight_passed_count=0, attempted_action_count=0,
+                   applied_action_count=0, verified_action_count=0)
     check_snapshot()
-    for field, action in expected:
+    for index, (field, action) in enumerate(expected, 1):
         try:
             locate(field, action, for_action=True)
+            record_current("execution", preflight_passed_count=index)
         except Error as exc:
             raise browser_failure(field, action, exc) from None
 
-    for field, action in expected:
+    phase = "apply"
+    record_current("execution", phase=phase)
+    for index, (field, action) in enumerate(expected, 1):
+        record_current("execution", attempted_action_count=index)
         if observe is not None:
             observe(field.id, "attempted")
         check_snapshot()
@@ -127,11 +154,15 @@ def execute_offline(page, schema, plan, permitted, pdf, *, observe=None):
                                      "buffer": pdf}, timeout=3000)
         except Error as exc:
             raise browser_failure(field, action, exc) from None
+        record_current("execution", applied_action_count=index)
         if observe is not None:
             observe(field.id, "applied")
-    with span("verification"):
+    phase = "verify"
+    record_current("execution", phase=phase)
+    with span("verification", expected_control_count=len(expected)) as verification:
+        verification.record(verified_control_count=0)
         check_snapshot()
-        for field, action in expected:
+        for index, (field, action) in enumerate(expected, 1):
             if observe is not None:
                 observe(field.id, "verification_started")
             try:
@@ -152,8 +183,11 @@ def execute_offline(page, schema, plan, permitted, pdf, *, observe=None):
                     raise field_error(field, action, "the selected PDF did not match the approved attachment")
             except Error as exc:
                 raise browser_failure(field, action, exc) from None
+            verification.record(verified_control_count=index)
+            record_ancestor("execution", verified_action_count=index)
             if observe is not None:
                 observe(field.id, "verified")
+    record_current("execution", verified_action_count=len(expected))
     return len(expected)
 
 
@@ -193,18 +227,25 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
 
     if capture is not None:
         capture.phase("mapping")
-    with span("mapping"):
+    with span("mapping", field_count=len(schema.fields), resume_candidate_count=candidate_count(candidates),
+              saved_answer_count=len(configured)) as mapping:
         permitted = private_mappings(schema, candidates, configured)
+        mapping.record(mapped_field_count=len(permitted))
     if feedback is not None:
         feedback.mapped(permitted)
-    with span("human_resolution") as resolution:
+    with span("human_resolution", mode="questions", semantic_search_offered=semantic_search,
+              field_count=len(schema.fields), mapped_field_count=len(permitted)) as resolution:
+        resolution.record(direct_answer_count=0, semantic_answer_count=0, skipped_question_count=0,
+                          invalid_answer_count=0, confirmed_answer_count=0)
         show_manual_selectors()
         if needs_human_input(schema, permitted):
             if capture is not None:
                 capture.phase("resolution")
             if not _manual_decision(prompts.RESOLVE_QUESTIONS_PROMPT, "RESOLVE", ask, show):
+                resolution.record(approved=False)
                 resolution.finish("cancelled")
                 return None
+            resolution.record(approved=True)
             if on_answer is not None:
                 show("Valid answers you enter or explicitly select are saved to your local profile immediately when reusable; "
                      "conflicts and sensitive or application-specific answers are excluded. Browser actions still require approval.")
@@ -215,18 +256,21 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
                                       confirmed=confirmed, confirmed_fields=confirmed_fields,
                                       evidence_tools=evidence_tools, include_optional=True, on_answer=answer_confirmed,
                                       **({"observe": feedback.resolved} if feedback is not None else {}))
-    def make_plan():
+        resolution.record(confirmed_answer_count=len(confirmed), mapped_field_count=len(permitted))
+    def make_plan(revision_number):
         if capture is not None:
             capture.phase("planning")
-        with span("planning"):
+        with span("planning", model=enum_value(model, MODELS), field_count=len(schema.fields),
+                  mapped_field_count=len(permitted), revision_number=revision_number) as planning:
             draft = draft_discovered_plan(client, schema, model, permitted=permitted, show=show)
+            planning.record(plan_validated=True, **plan_counts(draft))
         if feedback is not None:
             feedback.planned(draft)
             capture.phase("approval")
         return draft
 
-    plan = make_plan()
     revisions = 0
+    plan = make_plan(revisions)
     while True:
         planned = {a.field for a in plan.actions if a.action != "skip"}
         if confirmed_fields:
@@ -240,10 +284,14 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
             show(f"{field.id}: {(getattr(field, 'group', '') or field.label) if field.kind == 'radio' else field.label!r}")
         show(plan.as_json())
         show("Resume SHA-256: " + hashlib.sha256(pdf).hexdigest())
-        with span("approval") as approval:
+        with span("approval", revision_number=revisions, **plan_counts(plan)) as approval:
             decision = ask(prompts.OFFLINE_APPROVAL_PROMPT).strip()
             if decision.upper() == "APPROVE":
+                approval.record(decision="approve", approved=True)
                 break
+            approval.record(approved=False, decision="cancel" if decision.upper() == "CANCEL"
+                            else "revise" if decision.upper() == "REVISE" or decision.upper().startswith("REVISE ")
+                            else "decline")
             approval.finish("cancelled" if decision.upper() == "CANCEL" else "not_completed")
         if not (decision.upper() == "REVISE" or decision.upper().startswith("REVISE ")):
             return None
@@ -254,8 +302,10 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
         if not text:
             continue
         show("Written feedback is interpreted locally. Corrected values are not sent to the managed planner.")
-        with span("human_resolution") as revision:
+        with span("human_resolution", mode="draft_revision", revision_number=revisions + 1) as revision:
             outcome, target, value = choose_correction(schema, text, ask=ask, show=show)
+            revision.record(decision={"CANCEL": "cancel", "APPLY": "apply", "BACK": "back"}.get(outcome, "other"),
+                            correction_applied=outcome == "APPLY", correction_skipped=outcome == "APPLY" and value is None)
             if outcome == "CANCEL":
                 revision.finish("cancelled")
                 return None
@@ -279,7 +329,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
             else:
                 show(f"Confirmed correction: skip {question!r}; previously confirmed profile answers are retained.")
         revisions += 1
-        plan = make_plan()
+        plan = make_plan(revisions)
         show("Revised draft ready. Review and approve the new exact actions before execution.")
     if capture is not None:
         capture.phase("execution")
@@ -290,16 +340,19 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
             feedback.execution(field_id, phase)
 
     show("Executing approved offline actions; checking control actionability before filling.")
-    with span("execution"):
+    with span("execution", approved=True, network_isolated=True, **plan_counts(plan)) as execution:
         count = execute_approved_plan(page, schema, plan, permitted, pdf, approved=True,
                                       **({"observe": observe_execution}
                                          if feedback is not None or cancelled is not None else {}))
+        execution.record(verified_action_count=count)
     if capture is not None:
         capture.phase("review")
     show(f"Verified {count} approved controls locally. No server upload or submission verified.")
     show_manual_selectors()
-    with span("review") as review:
-        if not _manual_decision(prompts.OFFLINE_REVIEW_PROMPT, "REVIEWED", ask, show):
+    with span("review", verified_control_count=count) as review:
+        reviewed = _manual_decision(prompts.OFFLINE_REVIEW_PROMPT, "REVIEWED", ask, show)
+        review.record(reviewed=reviewed)
+        if not reviewed:
             review.finish("cancelled")
             return None
     if capture is not None:
@@ -343,12 +396,16 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
         return latest_evidence
 
     for number in range(1, max_pages + 1):
-        with span("page") as page_trace:
+        with span("page", page_number=number, page_limit=max_pages) as page_trace:
+            page_trace.record(reviewed=False, navigation_retry_count=0)
             retries = 0
             while True:
-                with span("discovery") as discovery:
+                with span("discovery", page_number=number, already_isolated=number > 1,
+                          navigation_retry_count=retries) as discovery:
                     schema = snapshot_after_handoff(context, page, host, url, already_isolated=number > 1)
+                    discovery.record(**discovery_counts(schema))
                     if schema.blockers or not schema.fields:
+                        discovery.record(discovery_status="incomplete", failure_reason="incomplete_discovery")
                         if capture is not None:
                             capture.start_page().discovered(schema, "incomplete")
                         raise ManagedError("Incomplete discovery; no actions performed on this page.")
@@ -356,7 +413,9 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                     # execute another plan for an already reviewed structure.
                     signature = (schema.url, schema.fields)
                     if signature not in seen:
+                        discovery.record(discovery_status="complete")
                         break
+                    discovery.record(discovery_status="repeated", failure_reason="repeat_snapshot")
                     discovery.finish("not_completed")
                 if capture is not None:
                     capture.phase("page_navigation")
@@ -364,7 +423,8 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                      "No new plan or browser actions were performed. Your confirmed answers are saved. "
                      "Check validation messages and navigate to the next step in Chromium before continuing. "
                      "Server-backed transitions may require separately authorized online requests.")
-                with span("navigation") as navigation:
+                with span("navigation", mode="recovery", page_number=number, retry_count=retries,
+                          authorized_post_path_count=len(navigation_paths)) as navigation:
                     while True:
                         limited = retries >= MAX_NAVIGATION_RETRIES
                         prompt = (prompts.NAVIGATION_RECOVERY_LIMIT_PROMPT if limited else
@@ -372,10 +432,12 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                                   prompts.NAVIGATION_RECOVERY_PROMPT)
                         decision = ask(prompt).strip().upper()
                         if decision == "FINISH":
+                            navigation.record(decision="finish", transition_confirmed=False)
                             navigation.finish("not_completed")
                             page_trace.finish("not_completed")
                             return reviewed
                         if decision == "CANCEL":
+                            navigation.record(decision="cancel", transition_confirmed=False)
                             navigation.finish("cancelled")
                             page_trace.finish("cancelled")
                             return None
@@ -413,11 +475,15 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                             break
                         show("Choose one of the displayed navigation recovery decisions.")
                     retries += 1
+                    page_trace.record(navigation_retry_count=retries)
+                    navigation.record(decision=decision.lower(), retry_count=retries,
+                                      authorized_post_path_count=len(navigation_paths))
                     # A recovery attempt is always human navigation, never an
                     # automatic replay of the earlier click. TRANSMIT remains
                     # mandatory if any network endpoints are authorized.
                     moved = manual_transition(context, page, host, navigation_paths, ask=ask, show=show,
                                               upload_expectation=upload_expectation, observed_posts=observed_posts)
+                    navigation.record(transition_confirmed=moved, observed_post_path_count=len(observed_posts))
                     if not moved:
                         navigation.finish("cancelled")
                         page_trace.finish("cancelled")
@@ -436,14 +502,18 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                 page_trace.finish("cancelled")
                 return None
             reviewed.append(confirmed)
+            page_trace.record(reviewed=True)
+            record_ancestor("application", reviewed_page_count=len(reviewed))
             if number == max_pages:
                 if max_pages > 1:
                     show("Page limit reached; automated preparation is finished.")
                 break
             if capture is not None:
                 capture.phase("page_navigation")
-            with span("navigation") as navigation:
+            with span("navigation", mode="offline_next" if auto_next else "manual", page_number=number,
+                      retry_count=retries, authorized_post_path_count=len(navigation_paths)) as navigation:
                 decision = _next_page_decision(ask, show, auto_next=auto_next)
+                navigation.record(decision=decision.lower(), transition_confirmed=False)
                 if decision == "CANCEL":
                     navigation.finish("cancelled")
                     page_trace.finish("cancelled")
@@ -455,6 +525,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                 else:
                     moved = manual_transition(context, page, host, navigation_paths, ask=ask, show=show,
                                               upload_expectation=upload_expectation, observed_posts=observed_posts)
+                navigation.record(transition_confirmed=moved, observed_post_path_count=len(observed_posts))
                 if not moved:
                     navigation.finish("cancelled")
                     page_trace.finish("cancelled")
@@ -508,35 +579,49 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
     if len({resume.resolve(), answers.resolve(), cache.resolve()}) != 3:
         raise ValueError("Resume, common answers and resume cache must be separate files.")
     contract = load_upload_receipt_contract(upload_receipt, online_paths) if upload_receipt is not None else None
-    with span("start_confirmation") as start:
-        if not _manual_decision(prompts.PREPARE_START_PROMPT, "START", ask, show):
+    with span("start_confirmation", confirmation_required=True) as start:
+        approved = _manual_decision(prompts.PREPARE_START_PROMPT, "START", ask, show)
+        start.record(approved=approved)
+        if not approved:
             start.finish("cancelled")
             return False
     # User Profile Indexing: load confirmed answers and reuse/refresh the
     # digest-bound resume cache once per application, not once per page.
     show(f"Preparing Seed User Profile; {BROWSER_LABELS[browser_choice]} opens after any cache confirmation.")
-    with span("user_profile_indexing"):
-        with span("answer_load"):
+    with span("user_profile_indexing") as indexing:
+        with span("answer_load") as bank:
             configured = load_answers(answers)
-        with span("resume_read"):
+            bank.record(saved_answer_count=len(configured), nonblank_answer_count=sum(bool(v) for v in configured.values()))
+        with span("resume_read", source="pdf") as read:
             if resume.suffix.lower() != ".pdf" or resume.stat().st_size > 10_000_000:
                 raise ManagedError("Expected PDF no larger than 10 MB.")
             pdf = resume.read_bytes()
             candidates = cached_resume_candidates(resume, cache, ask=ask)
             if resume.read_bytes() != pdf:
                 raise ManagedError("Resume changed during extraction.")
+            read.record(candidate_count=candidate_count(candidates), section_count=len(candidates))
+        indexing.record(resume_candidate_count=candidate_count(candidates), saved_answer_count=len(configured))
     upload_expectation = make_upload_expectation(contract, hashlib.sha256(pdf).hexdigest()) if contract is not None else None
     show(f"Launching application browser: {BROWSER_LABELS[browser_choice]} for manual sign-in...")
     with sync_playwright() as p:
         browser = None
         try:
-            with span("browser_open"):
-                browser = launch_chromium(p, headless=False, browser=browser_choice)
-                context, page = open_application(browser, url)
+            with span("browser_open", browser=browser_choice, headless=False, fresh_context=True) as opening:
+                opening.record(browser_launched=False, page_opened=False)
+                try:
+                    browser = launch_chromium(p, headless=False, browser=browser_choice)
+                    opening.record(browser_launched=True)
+                    context, page = open_application(browser, url)
+                    opening.record(page_opened=True)
+                except Error:
+                    opening.record(failure_reason="browser_launch_failed" if browser is None else "browser_navigation_failed")
+                    raise
             show("Sign in manually and navigate to the application. Select any searchable dropdowns that need "
                  "server-backed choices (for example, phone country code) before CONTINUE; do not submit.")
             with span("sign_in_confirmation") as sign_in:
-                if not _manual_decision(prompts.PREPARE_CONTINUE_PROMPT, "CONTINUE", ask, show):
+                confirmed = _manual_decision(prompts.PREPARE_CONTINUE_PROMPT, "CONTINUE", ask, show)
+                sign_in.record(confirmed=confirmed)
+                if not confirmed:
                     sign_in.finish("cancelled")
                     return False
             latest_bank = dict(configured)
@@ -545,13 +630,17 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
                 nonlocal latest_bank
                 if capture is not None:
                     capture.phase("answer_memory")
-                with span("answer_memory"):
+                with span("answer_memory", previous_answer_count=len(latest_bank), confirmed_page_count=len(pages)) as memory:
                     if answers.resolve() in {resume.resolve(), cache.resolve()} or resume.read_bytes() != pdf:
                         raise ManagedError("Profile changed during preparation; confirmed answers were not cached.")
                     messages = []
                     previous = latest_bank
                     try:
                         latest_bank = publish_confirmed_snapshot(answers, configured, previous, pages, show=messages.append)
+                        memory.record(profile_changed=latest_bank != previous, saved_answer_count=len(latest_bank),
+                                      changed_entry_count=sum(previous.get(q) != latest_bank.get(q) or
+                                                              (q in previous) != (q in latest_bank)
+                                                              for q in previous.keys() | latest_bank.keys()))
                         if latest_bank != previous and profile_updated is not None:
                             profile_updated(dict(latest_bank))
                     except (ValueError, OSError):
@@ -576,12 +665,15 @@ def _prepare_offline(client, url, model, resume, answers, cache, *, online_paths
                                      cancelled=cancelled, on_confirmed=publish_page_answers)
             if reviewed is None:
                 return False
+            record_current("application", reviewed_page_count=len(reviewed))
             if online_paths:
                 if capture is not None:
                     capture.phase("manual_handoff")
-                with span("manual_handoff") as handoff:
+                with span("manual_handoff", authorized_post_path_count=len(online_paths)) as handoff:
+                    handoff.record(handoff_completed=False, submission_verified=False)
                     result = manual_online(context, page, host, online_paths, ask=ask, show=show,
                                            upload_expectation=upload_expectation, cancelled=cancelled)
+                    handoff.record(handoff_completed=result)
                     if not result:
                         handoff.finish("cancelled")
                     return result

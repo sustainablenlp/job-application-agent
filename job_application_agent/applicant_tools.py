@@ -112,11 +112,15 @@ def cached_resume_candidates(path: Path, cache: Path, ask=input) -> dict:
 
     digest = _resume_digest(path, cache)
     status, candidates = _cached_record(cache, digest)
+    from job_application_agent.telemetry import record_current
+    record_current("resume_read", cache_status=status)
     if status == "unchanged":
         if ask(prompts.RESUME_REUSE_PROMPT).strip().lower() in {"y", "yes"}:
             if _resume_digest(path, cache) != digest:
                 raise ValueError("Resume changed during confirmation")
+            record_current("resume_read", cache_action="reuse")
             return candidates
+    record_current("resume_read", cache_action="extract")
     candidates = resume_candidates(read_resume(path))
     if _resume_digest(path, cache) != digest:
         raise ValueError("Resume changed during extraction")

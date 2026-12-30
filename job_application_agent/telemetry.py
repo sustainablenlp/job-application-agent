@@ -1,11 +1,12 @@
 """Required metadata-only LangSmith traces for live agent workflows.
 
-The SDK is used explicitly (no automatic argument/result instrumentation). Pure
+The SDK is used explicitly with a versioned, allowlisted structural schema
+(no automatic argument/result instrumentation). Pure
 fixtures and diagnostics have no active remote trace and never need credentials.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import wraps
 from datetime import datetime, timezone
 import json
@@ -13,6 +14,8 @@ import os
 import sys
 import time
 from uuid import UUID, uuid4
+
+from job_application_agent.telemetry_schema import CONTRACTS, VERSION, validate_fields
 
 DEFAULT_PROJECT = "job-application-agent"
 DEFAULT_ENDPOINT = "https://api.smith.langchain.com"
@@ -23,7 +26,7 @@ OPERATIONS = {
     "resume_read": "tool", "answer_load": "tool",
     "browser_open": "tool", "sign_in_confirmation": "chain", "page": "chain",
     "discovery": "tool", "mapping": "tool", "human_resolution": "chain",
-    "planning": "chain", "managed_turn": "llm", "managed_function": "tool",
+    "planning": "chain", "semantic_search": "chain", "managed_turn": "llm", "managed_function": "tool",
     "approval": "chain", "execution": "tool", "verification": "tool", "review": "chain",
     "navigation": "chain", "answer_memory": "tool", "manual_handoff": "chain",
 }
@@ -107,6 +110,15 @@ class Span:
     outcome: str = "ok"
     parent_id: UUID | None = None
     operation: str = ""
+    parent: "Span | None" = field(default=None, repr=False)
+    inputs: dict = field(default_factory=dict)
+    outputs: dict = field(default_factory=dict)
+
+    def record(self, **fields):
+        self.outputs.update(validate_fields(self.operation, fields, output=True))
+
+    def increment(self, key):
+        self.record(**{key: self.outputs.get(key, 0) + 1})
 
     def finish(self, outcome):
         if outcome not in OUTCOMES:
@@ -133,11 +145,11 @@ def _new_client():
     try:
         from langsmith import Client
         # Explicit endpoint/key, no mirrors, sampling, background batches or
-        # SDK-supplied runtime/environment metadata. Only our fixed payloads.
+        # SDK-supplied runtime/environment metadata. Only our explicitly validated payloads.
         client = Client(api_urls={endpoint: key}, api_key=key, workspace_id=workspace,
                         timeout_ms=5000, auto_batch_tracing=False, tracing_mode="langsmith",
                         tracing_sampling_rate=1.0, omit_traced_runtime_info=True,
-                        hide_inputs=True, hide_outputs=False, hide_metadata=True)
+                        hide_inputs=False, hide_outputs=False, hide_metadata=True)
     except Exception as exc:
         raise TelemetryError("Unable to initialize required LangSmith telemetry. " + _failure_detail(exc)) from None
     return client, project
@@ -145,7 +157,9 @@ def _new_client():
 
 def _post(run, parent, operation, started):
     try:
-        run.client.create_run(name=operation, run_type=OPERATIONS[operation], inputs={},
+        run.client.create_run(name=operation, run_type=OPERATIONS[operation],
+                              inputs={"schema_version": VERSION, "purpose": CONTRACTS[operation].purpose,
+                                      **validate_fields(operation, run.inputs)},
                               project_name=run.project, id=run.id, trace_id=run.trace_id,
                               parent_run_id=parent.id if parent else None,
                               dotted_order=run.dotted_order, start_time=started)
@@ -157,15 +171,18 @@ def _patch(run, duration_ms):
     try:
         run.client.update_run(run.id, trace_id=run.trace_id, dotted_order=run.dotted_order,
                               parent_run_id=run.parent_id, session_name=run.project, end_time=datetime.now(timezone.utc),
-                              outputs={"outcome": run.outcome, "duration_ms": duration_ms},
-                              error="operation failed" if run.outcome == "error" else None,
+                              outputs={"outcome": run.outcome, "duration_ms": duration_ms,
+                                       "result_description": CONTRACTS[run.operation].result,
+                                       **validate_fields(run.operation, run.outputs, output=True)},
+                              error=("operation failed" + (": " + run.outputs["failure_reason"]
+                                     if "failure_reason" in run.outputs else "")) if run.outcome == "error" else None,
                               status="cancelled" if run.outcome == "cancelled" else None)
     except Exception as exc:
         raise TelemetryError("Required LangSmith trace could not finish. Application stopped; prior actions may persist. Operation: " + run.operation + ". " + _failure_detail(exc)) from None
 
 
 @contextmanager
-def _span(operation, *, root=None):
+def _span(operation, *, root=None, inputs=None):
     if operation not in OPERATIONS:
         raise ValueError("Unknown telemetry operation")
     parent = _parent.get() if root is None else None
@@ -177,7 +194,8 @@ def _span(operation, *, root=None):
                parent.dotted_order + "." + order if parent else order,
                root[0] if root else parent.client if parent else None,
                root[1] if root else parent.project if parent else None,
-               parent_id=parent.id if parent else None, operation=operation)
+               parent_id=parent.id if parent else None, operation=operation,
+               parent=parent, inputs=validate_fields(operation, inputs or {}))
     if run.client is not None:
         # Fail before the protected operation is entered.
         _post(run, parent, operation, started)
@@ -188,6 +206,15 @@ def _span(operation, *, root=None):
     except BaseException as exc:
         failed = True
         run.finish("cancelled" if run.outcome == "cancelled" or isinstance(exc, (KeyboardInterrupt, EOFError)) else "error")
+        if run.outcome == "error":
+            name = type(exc).__name__
+            category = ("telemetry_error" if isinstance(exc, TelemetryError) else
+                        "timeout" if name == "TimeoutError" else
+                        "managed_error" if name == "ManagedError" else
+                        "browser_error" if name == "Error" else
+                        "validation_error" if isinstance(exc, ValueError) else
+                        "io_error" if isinstance(exc, OSError) else "unexpected_error")
+            run.record(failure_category=category)
         raise
     finally:
         _parent.reset(token)
@@ -210,20 +237,20 @@ def _span(operation, *, root=None):
 
 
 @contextmanager
-def span(operation):
+def span(operation, **inputs):
     """Child of the live trace, or a local-only synthetic/diagnostic span."""
-    with _span(operation) as run:
+    with _span(operation, inputs=inputs) as run:
         yield run
 
 
 @contextmanager
-def required_trace(operation):
+def required_trace(operation, **inputs):
     """Start a synchronous root before any live agent work; no opt-out flag."""
     if operation not in ROOT_OPERATIONS:
         raise ValueError("Unknown root telemetry operation")
     client, project = _new_client()
     try:
-        with _span(operation, root=(client, project)) as run:
+        with _span(operation, root=(client, project), inputs=inputs) as run:
             yield run
     finally:
         # No queued writes. A close error must not mask a real operation failure.
@@ -235,13 +262,37 @@ def required_trace(operation):
 
 def check_connection():
     """Verify synchronous nested create/finish, including cancellation."""
-    with required_trace("telemetry_check") as run:
+    with required_trace("telemetry_check", synthetic=True) as run:
         trace_id = str(run.trace_id)
-        with span("start_confirmation"):
-            pass
-        with span("approval") as gate:
+        with span("start_confirmation", confirmation_required=True) as gate:
+            gate.record(approved=True)
+        with span("approval", action_count=0, revision_number=0) as gate:
+            gate.record(decision="cancel", approved=False)
             gate.finish("cancelled")
+        run.record(nested_writes_verified=True)
     return trace_id
+
+def record_current(operation, **fields):
+    """Only annotate the matching active span; local-only callers need no trace."""
+    run = _parent.get()
+    if run is not None and run.operation == operation:
+        run.record(**fields)
+
+
+def record_ancestor(operation, **fields):
+    run = _parent.get()
+    while run is not None:
+        if run.operation == operation:
+            run.record(**fields)
+            return
+        run = run.parent
+
+
+def increment_current(operation, key):
+    run = _parent.get()
+    if run is not None and run.operation == operation:
+        run.increment(key)
+
 
 def traced(operation):
     """Trace a fixed operation name, never the function arguments or result."""

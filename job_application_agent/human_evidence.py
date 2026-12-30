@@ -77,6 +77,7 @@ def question_answer(question, value):
 def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None, evidence_tools=None,
                      observe=None, include_optional=False, confirmed_fields=None, on_answer=None):
     """Ask for exact human answers; blank skips. Never infer or transmit values."""
+    from job_application_agent.telemetry import increment_current
     result = dict(permitted)
     groups = list(_groups(schema))
     counts = Counter(_question(f, g).casefold().strip() for f, g in groups)
@@ -132,12 +133,14 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
             value = choices.get(ref, "")
             source = f"Semantic search ({ref})"
             if not value:
+                increment_current("human_resolution", "invalid_answer_count")
                 show("Unknown evidence reference; skipped.")
                 if observe is not None:
                     for member in group:
                         observe(member.id, "invalid")
                 continue
         if not value or len(value) > 4000 or (options is not None and value not in options):
+            increment_current("human_resolution", "invalid_answer_count" if value else "skipped_question_count")
             if observe is not None:
                 for member in group:
                     observe(member.id, "invalid" if value else "skipped")
@@ -154,6 +157,7 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
             confirmed[question] = value
         if confirmed_fields is not None:
             confirmed_fields[selected.id] = question
+        increment_current("human_resolution", "direct_answer_count" if source == "Entered by user" else "semantic_answer_count")
         if on_answer is not None:
             on_answer(question, value)
         show("Selected answer (pending page approval):\n" + question_answer(question, value)

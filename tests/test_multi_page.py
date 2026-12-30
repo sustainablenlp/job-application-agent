@@ -71,6 +71,49 @@ class MultiPageTests(unittest.TestCase):
         self.assertTrue(any("Searchable selectors left for manual" in call.args[0]
                             for call in self.show.call_args_list))
 
+    def test_structured_trace_records_page_plan_answer_and_semantic_consent_without_values(self):
+        from job_application_agent.telemetry import required_trace
+        trace_client = Mock()
+        first = form("PRIVATE_QUESTION_ONE")
+        next_field = replace(first.fields[0], id="f002", name="private_name", label="PRIVATE_QUESTION_TWO")
+        self.snapshots.side_effect = [replace(first, fields=(*first.fields, next_field))]
+        # First decline search and supply a direct answer, then authorize and select a cited draft.
+        decisions = ["RESOLVE", "ANSWER", "PRIVATE_DIRECT", "SEARCH", "USE draft", "APPROVE", "REVIEWED"]
+        with (
+            patch("job_application_agent.telemetry._new_client", return_value=(trace_client, "test")),
+            patch("job_application_agent.semantic_evidence._run_turn", return_value=json.dumps({
+                "resume": ["r001"], "answers": ["q001"],
+                "suggestion": {"value": "PRIVATE_DRAFT", "sources": ["r001", "q001"]}, "conflict": False})),
+        ):
+            with required_trace("application"):
+                prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL,
+                              {"section_skills": ["PRIVATE_RESUME"]}, {"Project experience": "PRIVATE_SAVED"},
+                              b"PRIVATE_PDF", max_pages=1, online_paths=(), semantic_search=True,
+                              ask=Mock(side_effect=decisions), show=self.show)
+        starts = [c.kwargs for c in trace_client.create_run.call_args_list]
+        outputs = {c.args[0]: c.kwargs["outputs"] for c in trace_client.update_run.call_args_list}
+        by_name = {c["name"]: c for c in starts}
+        self.assertEqual(by_name["page"]["inputs"]["page_number"], 1)
+        self.assertEqual(outputs[by_name["discovery"]["id"]]["field_count"], 2)
+        searches = [c for c in starts if c["name"] == "semantic_search"]
+        self.assertEqual(len(searches), 2)
+        self.assertEqual([outputs[c["id"]]["authorized"] for c in searches], [False, True])
+        self.assertEqual(outputs[searches[0]["id"]]["search_status"], "declined")
+        self.assertEqual(searches[1]["inputs"]["resume_source_count"], 1)
+        self.assertEqual(searches[1]["inputs"]["saved_answer_source_count"], 1)
+        self.assertTrue(outputs[searches[1]["id"]]["draft_available"])
+        human = outputs[by_name["human_resolution"]["id"]]
+        self.assertEqual((human["direct_answer_count"], human["semantic_answer_count"]), (1, 1))
+        self.assertEqual(outputs[by_name["planning"]["id"]]["fill_count"], 2)
+        self.assertTrue(outputs[by_name["approval"]["id"]]["approved"])
+        self.assertTrue(outputs[by_name["review"]["id"]]["reviewed"])
+        self.assertEqual(outputs[by_name["application"]["id"]]["reviewed_page_count"], 1)
+        payload = repr(trace_client.mock_calls)
+        self.assertNotIn("PRIVATE_", payload)
+        self.assertNotIn("private_name", payload)
+        self.assertNotIn("jobs.example.com", payload)
+        self.assertNotIn(first.snapshot_id, payload)
+
     def test_fresh_snapshot_plan_and_typed_answers_on_each_page(self):
         first, second = form("Question one"), form("Question two")
         reviewed = self.run_pages([first, second], [

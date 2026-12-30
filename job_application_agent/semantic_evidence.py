@@ -8,6 +8,8 @@ import json
 from job_application_agent.evidence_matching import resolve_answer
 from job_application_agent.managed import ManagedError, _run_turn, create_draft_payload
 from job_application_agent.prompts import SEMANTIC_EVIDENCE_INSTRUCTIONS, SEMANTIC_SEARCH_CONFIRM
+from job_application_agent.telemetry import span
+from job_application_agent.telemetry_schema import MODELS, enum_value
 
 TOP_K = 5
 MAX_CANDIDATES = 300
@@ -106,23 +108,36 @@ class SemanticEvidenceSearch:
     def search(self, query):
         if not isinstance(query, str) or not query.strip() or len(query) > 500:
             raise ValueError("Semantic search requires a query of 1–500 characters.")
+        resume_count = sum(row["kind"] == "resume" for row in self._rows)
+        with span("semantic_search", model=enum_value(self._model, MODELS), resume_source_count=resume_count,
+                  saved_answer_source_count=len(self._rows) - resume_count) as trace:
+            trace.record(authorized=False)
+            return self._search(query, trace, resume_count)
+
+    def _search(self, query, trace, resume_count):
         empty = {"resume": [], "answers": []}
         if not self._rows:
+            trace.record(search_status="no_sources")
+            trace.finish("not_completed")
             return empty
         # ensure_ascii also escapes terminal controls in the exact outbound preview.
         message = json.dumps({"query": query, "candidates": self._rows}, ensure_ascii=True)
         if len(self._rows) > MAX_CANDIDATES or len(message.encode("utf-8")) > MAX_INPUT_BYTES:
+            trace.record(search_status="over_budget")
+            trace.finish("not_completed")
             self._show("Semantic search input exceeds its bounded budget; answer locally instead.")
             return empty
         self._show("Optional managed semantic search. The exact JSON below would be sent to OpenAI; "
                    "it contains eligible resume excerpts and saved question/answer values together. "
                    "Review before authorizing, or answer directly without sending this input. Search output is only a suggestion.")
-        resume_count = sum(row["kind"] == "resume" for row in self._rows)
         self._show(f"Combined source corpus: {resume_count} cached resume excerpts and "
                    f"{len(self._rows) - resume_count} saved Q&A entries.")
         self._show(message)
         if self._ask(SEMANTIC_SEARCH_CONFIRM).strip() != "SEARCH":
+            trace.record(search_status="declined")
+            trace.finish("not_completed")
             return empty
+        trace.record(search_status="authorized", authorized=True)
         payload = create_draft_payload(self._model)
         payload["agent"]["instructions"] = SEMANTIC_EVIDENCE_INSTRUCTIONS
         payload["agent"]["tools"] = []
@@ -130,4 +145,12 @@ class SemanticEvidenceSearch:
         # Validate source references and bound any draft; the operator must review it.
         output = _run_turn(self._client, payload, message, host=None,
                            show=self._show, show_output=False)
-        return parse_semantic_result(output, self._by_id)
+        try:
+            result = parse_semantic_result(output, self._by_id)
+        except ManagedError:
+            trace.record(failure_reason="invalid_semantic_result")
+            raise
+        trace.record(search_status="validated", resume_match_count=len(result["resume"]),
+                     answer_match_count=len(result["answers"]), draft_available="suggestion" in result,
+                     conflicting_evidence=bool(result.get("conflict")))
+        return result

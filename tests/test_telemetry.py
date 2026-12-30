@@ -69,7 +69,8 @@ class RequiredTelemetryTests(unittest.TestCase):
         self.assertEqual([r["name"] for r in runs], ["application", "page", "planning", "managed_turn", "approval"])
         self.assertEqual([r["parent_run_id"] for r in runs],
                          [None, runs[0]["id"], runs[1]["id"], runs[2]["id"], runs[1]["id"]])
-        self.assertTrue(all(r["trace_id"] == root.id and r["inputs"] == {} for r in runs))
+        self.assertTrue(all(r["trace_id"] == root.id and r["inputs"]["schema_version"] == 2
+                            and r["inputs"]["purpose"] for r in runs))
         self.assertEqual(runs[3]["run_type"], "llm")
         self.assertEqual(runs[3]["dotted_order"].count("."), 3)
         updates = {c.args[0]: c.kwargs for c in self.client.update_run.call_args_list}
@@ -77,7 +78,7 @@ class RequiredTelemetryTests(unittest.TestCase):
         self.assertEqual(updates[page.id]["parent_run_id"], root.id)
         self.assertEqual(updates[root.id]["status"], "cancelled")
         self.assertEqual(updates[runs[4]["id"]]["outputs"]["outcome"], "cancelled")
-        self.assertTrue(all(set(u["outputs"]) == {"outcome", "duration_ms"} for u in updates.values()))
+        self.assertTrue(all(set(u["outputs"]) == {"outcome", "duration_ms", "result_description"} for u in updates.values()))
         self.client.close.assert_called_once()
 
     def test_remote_start_failure_does_not_execute_operation(self):
@@ -293,8 +294,51 @@ class RequiredTelemetryTests(unittest.TestCase):
         self.assertFalse(sent["auto_batch_tracing"])
         self.assertEqual(sent["tracing_sampling_rate"], 1.0)
         self.assertTrue(sent["omit_traced_runtime_info"])
-        self.assertTrue(sent["hide_inputs"])
+        self.assertFalse(sent["hide_inputs"])
+        self.assertFalse(sent["hide_outputs"])
         self.assertTrue(sent["hide_metadata"])
+
+    def test_contract_covers_every_operation_and_rejects_private_payloads(self):
+        from job_application_agent.telemetry_schema import CONTRACTS, validate_fields
+        self.assertEqual(set(CONTRACTS), set(telemetry.OPERATIONS))
+        for key, value in (("url", self.secret), ("model", self.secret),
+                           ("max_pages", self.secret), ("max_pages", True), ("auto_next", 1)):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                validate_fields("application", {key: value})
+        for key, value in (("answer", self.secret), ("failure_reason", self.secret),
+                           ("reviewed_page_count", {"value": self.secret})):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_fields("application", {key: value}, output=True)
+        with self.fake_client(), self.assertRaises(ValueError):
+            with telemetry.required_trace("application", model=self.secret):
+                self.fail("unvalidated input was accepted")
+        self.client.create_run.assert_not_called()
+
+    def test_managed_http_400_trace_has_status_not_response_or_session(self):
+        from urllib.error import HTTPError
+        from job_application_agent.managed import AgentsClient, ManagedError, _run_turn
+        client = AgentsClient("private-api-key")
+        client._opener = Mock()
+        client._opener.open.side_effect = HTTPError("https://private.invalid", 400, self.secret,
+                                                    {}, io.BytesIO(b'{"error":{"message":"private-raw-response","param":"input","code":"missing_required_parameter"}}'))
+        with self.fake_client(), self.assertRaises(ManagedError):
+            with telemetry.required_trace("application"):
+                _run_turn(client, {"agent": {"model": "gpt-6-luna", "instructions": self.secret},
+                                   "environment": {"type": "none"}}, self.secret, host=None, show=Mock())
+        start = self.client.create_run.call_args_list[1].kwargs
+        finish = self.client.update_run.call_args_list[0].kwargs
+        self.assertEqual(start["inputs"]["model"], "gpt-6-luna")
+        self.assertTrue(start["inputs"]["initial_input_stream"])
+        self.assertFalse(finish["outputs"]["session_acknowledged"])
+        self.assertEqual(finish["outputs"]["http_status"], 400)
+        self.assertEqual(finish["outputs"]["api_operation"], "create session")
+        self.assertEqual(finish["outputs"]["failure_reason"], "api_http_error")
+        self.assertEqual(finish["outputs"]["api_error_parameter"], "input")
+        self.assertEqual(finish["outputs"]["api_error_code"], "missing_required_parameter")
+        self.assertEqual(finish["error"], "operation failed: api_http_error")
+        payload = repr(self.client.mock_calls)
+        for private in (self.secret, "private-api-key", "private-raw-response", "private.invalid"):
+            self.assertNotIn(private, payload)
 
     def test_invalid_endpoint_fails_without_client(self):
         with (
@@ -305,6 +349,28 @@ class RequiredTelemetryTests(unittest.TestCase):
             with self.assertRaisesRegex(telemetry.TelemetryError, "LANGSMITH_ENDPOINT"):
                 telemetry.check_connection()
             sdk.assert_not_called()
+
+    def test_sdk_application_serialization_excludes_business_inputs(self):
+        from langsmith import Client
+        with (
+            patch.dict(os.environ, {"LANGSMITH_API_KEY": "synthetic-key"}, clear=True),
+            patch.object(Client, "request_with_retries", return_value=Mock()) as request,
+            patch("job_application_agent.approved_executor.prepare_offline", return_value=True),
+        ):
+            tools.prepare_application(Mock(), "https://private.invalid/" + self.secret,
+                                      "private-model-id", Path("private-resume.pdf"),
+                                      Path("private-answers.json"), Path("private-cache.json"),
+                                      max_pages=7, browser="chrome", show=Mock())
+        calls = [c for c in request.call_args_list if "/runs" in c.args[1]]
+        start, finish = [json.loads(c.kwargs["request_kwargs"]["data"]) for c in calls]
+        self.assertEqual(start["inputs"]["max_pages"], 7)
+        self.assertEqual(start["inputs"]["browser"], "chrome")
+        self.assertEqual(start["inputs"]["model"], "other")
+        self.assertTrue(finish["outputs"]["preparation_completed"])
+        self.assertFalse(finish["outputs"]["submission_verified"])
+        for private in (self.secret, "private.invalid", "private-model-id", "private-resume.pdf",
+                        "private-answers.json", "private-cache.json", "synthetic-key"):
+            self.assertNotIn(private, json.dumps([start, finish]))
 
     def test_sdk_actual_serialization_has_no_runtime_or_input_values(self):
         # Exercise the installed SDK's POST/PATCH preparation, not just a mocked
@@ -328,7 +394,12 @@ class RequiredTelemetryTests(unittest.TestCase):
             self.assertEqual(posted["dotted_order"], patched["dotted_order"])
         self.assertEqual(child_finish["parent_run_id"], start["id"])
         self.assertEqual(cancelled_finish["outputs"]["outcome"], "cancelled")
-        self.assertEqual(start["inputs"], {})
+        self.assertEqual(start["inputs"]["schema_version"], 2)
+        self.assertTrue(start["inputs"]["synthetic"])
+        self.assertTrue(child["inputs"]["confirmation_required"])
+        self.assertTrue(child_finish["outputs"]["approved"])
+        self.assertEqual(cancelled_finish["outputs"]["decision"], "cancel")
+        self.assertTrue(finish["outputs"]["nested_writes_verified"])
         self.assertNotIn("runtime", start.get("extra", {}))
         self.assertEqual(finish["outputs"]["outcome"], "ok")
         self.assertNotIn("synthetic-key", json.dumps([start, finish]))

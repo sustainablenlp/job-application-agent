@@ -45,6 +45,33 @@ class NativeStreamTests(unittest.TestCase):
                                 "turn_id": "turn1", "call_id": "0", "success": True,
                                 "output": '{"allowed": null}'})
 
+    def test_native_function_trace_contains_only_structural_result(self):
+        from job_application_agent.telemetry import required_trace
+        trace_client = Mock()
+        handler = Mock(return_value={"field": "PRIVATE_FIELD", "required": True,
+                                     "allowed": {"action": "fill", "profile_key": "PRIVATE_KEY"}})
+        request = action()
+        request["arguments"] = {"field": "PRIVATE_FIELD"}
+        with patch("job_application_agent.telemetry._new_client", return_value=(trace_client, "synthetic")):
+            with required_trace("application"):
+                self.run_stream([REQUEST, {"type": "agent.session.turn.output_text.done", "text": "PRIVATE_OUTPUT"}, DONE],
+                                [request], handler)
+        starts = {c.kwargs["name"]: c.kwargs for c in trace_client.create_run.call_args_list}
+        updates = {c.args[0]: c.kwargs["outputs"] for c in trace_client.update_run.call_args_list}
+        function = starts["managed_function"]
+        self.assertEqual(function["inputs"]["function"], "inspect_mapping")
+        self.assertEqual(function["inputs"]["call_number"], 1)
+        self.assertEqual(updates[function["id"]]["permitted_action"], "fill")
+        self.assertTrue(updates[function["id"]]["mapping_available"])
+        self.assertTrue(updates[function["id"]]["response_sent"])
+        turn = updates[starts["managed_turn"]["id"]]
+        self.assertTrue(turn["session_acknowledged"])
+        self.assertEqual(turn["terminal_state"], "completed")
+        self.assertEqual(turn["function_call_count"], 1)
+        self.assertEqual(turn["cleanup_status"], "deleted")
+        for private in ("PRIVATE_", "sess_test", "opaque input", "turn1"):
+            self.assertNotIn(private, repr(trace_client.mock_calls))
+
     def test_budget_exhaustion_cancels(self):
         handler = Mock(return_value={})
         with self.assertRaises(ManagedError):

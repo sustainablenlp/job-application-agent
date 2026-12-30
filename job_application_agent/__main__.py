@@ -16,6 +16,7 @@ from job_application_agent.managed import (
 
 
 from job_application_agent.telemetry import span, required_trace, check_connection
+from job_application_agent.telemetry_schema import MODELS, enum_value, discovery_counts, candidate_count
 from job_application_agent.prompts import BASELINE, CANDIDATE_VARIANTS, PROMPT_VARIANTS
 from job_application_agent.prompt_experiment import DEFAULT_REPEATS, MAX_REPEATS
 from job_application_agent.gepa_optimizer import (
@@ -142,9 +143,10 @@ def _main() -> int:
             or (args.command == "applicant-evidence" and args.semantic_search))
     try:
         if live:
-            with required_trace("cli_agent") as trace:
+            with required_trace("cli_agent", command=args.command, model=enum_value(getattr(args, "model", None), MODELS)) as trace:
                 print(f"LangSmith trace ID: {trace.trace_id}", file=sys.stderr)
                 result = _dispatch(args, parser)
+                trace.record(exit_code=result)
                 if result != 0:
                     trace.finish("not_completed")
                 return result
@@ -239,11 +241,14 @@ def _dispatch(args, parser):
         from job_application_agent.tools import load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers
         if len({args.resume.resolve(), args.answers.resolve(), args.resume_cache.resolve()}) != 3:
             raise ValueError("Resume, common answers and resume cache must be separate files.")
-        with span("user_profile_indexing"):
-            with span("answer_load"):
+        with span("user_profile_indexing") as indexing:
+            with span("answer_load") as bank:
                 answers = load_answers(args.answers)
-            with span("resume_read"):
+                bank.record(saved_answer_count=len(answers), nonblank_answer_count=sum(bool(v) for v in answers.values()))
+            with span("resume_read", source="pdf") as read:
                 candidates = cached_resume_candidates(args.resume, args.resume_cache)
+                read.record(candidate_count=candidate_count(candidates), section_count=len(candidates))
+            indexing.record(resume_candidate_count=candidate_count(candidates), saved_answer_count=len(answers))
         if args.query is not None:
             from job_application_agent.tools import search_semantic_evidence
             output = search_semantic_evidence(candidates, answers, args.query,
@@ -271,9 +276,10 @@ def _dispatch(args, parser):
     if args.command in {"inspect-local", "draft-local"}:
         if not args.url:
             parser.error("Set JOB_URL or provide a public application form URL.")
-        with span("discovery"):
+        with span("discovery") as discovery:
             schema = inspect_local(args.url, headed=args.headed, settle_ms=args.settle_ms,
                                    human_login=args.human_login, ask=input, show=print)
+            discovery.record(**discovery_counts(schema), discovery_status="incomplete" if schema.blockers or not schema.fields else "complete")
         print(schema.as_json())
         if args.command == "inspect-local":
             return 0 if schema.fields else 1
@@ -289,16 +295,23 @@ def _dispatch(args, parser):
                 return 1
             from job_application_agent.tools import load_resume_evidence as cached_resume_candidates, load_common_answers as load_answers
             from job_application_agent.tools import map_fields as private_mappings
-            with span("user_profile_indexing"):
-                with span("resume_read"):
+            with span("user_profile_indexing") as indexing:
+                with span("resume_read", source="pdf") as read:
                     candidates = cached_resume_candidates(args.resume, args.resume_cache)
-                with span("answer_load"):
+                    read.record(candidate_count=candidate_count(candidates), section_count=len(candidates))
+                with span("answer_load") as bank:
                     answers = load_answers(args.answers)
+                    bank.record(saved_answer_count=len(answers), nonblank_answer_count=sum(bool(v) for v in answers.values()))
+                indexing.record(resume_candidate_count=candidate_count(candidates), saved_answer_count=len(answers))
             permitted = private_mappings(schema, candidates, answers)
-        with span("planning"):
-            if permitted is None:
-                return 0 if review_discovered_plan(client, schema, args.model) else 1
-            return 0 if review_discovered_plan(client, schema, args.model, permitted=permitted) else 1
+        with span("planning", model=enum_value(args.model, MODELS), field_count=len(schema.fields),
+                  **({"mapped_field_count": len(permitted)} if permitted is not None else {})) as planning:
+            result = (review_discovered_plan(client, schema, args.model) if permitted is None else
+                      review_discovered_plan(client, schema, args.model, permitted=permitted))
+            planning.record(plan_validated=bool(result))
+            if not result:
+                planning.finish("not_completed")
+            return 0 if result else 1
     if args.command == "demo-local":
         if input(prompts.LOCAL_FIXTURE_PROMPT) != "TEST":
             print("Demo cancelled.")

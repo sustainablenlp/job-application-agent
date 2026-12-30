@@ -50,6 +50,30 @@ class ExecutorTests(unittest.TestCase):
         second.fill.assert_not_called()
         self.assertNotIn("PRIVATE_ANSWER", str(failure.exception))
 
+    def test_trace_preflight_stops_with_safe_reason_and_progress(self):
+        from job_application_agent.telemetry import required_trace, span
+        trace_client = Mock()
+        schema, permitted, plan, page, first, second = self._native_plan()
+        second.is_editable.return_value = False
+        with (
+            patch("job_application_agent.telemetry._new_client", return_value=(trace_client, "test")),
+            patch("job_application_agent.approved_executor.inspect_page", return_value=schema),
+            self.assertRaises(ManagedError),
+        ):
+            with required_trace("application"):
+                with span("execution", approved=True, network_isolated=True, fill_count=2):
+                    execute_offline(page, schema, plan, permitted, b"PRIVATE_PDF")
+        result = trace_client.update_run.call_args_list[0].kwargs["outputs"]
+        self.assertEqual(result["phase"], "preflight")
+        self.assertEqual(result["preflight_passed_count"], 1)
+        self.assertEqual(result["applied_action_count"], 0)
+        self.assertEqual(result["failure_reason"], "control_not_editable")
+        self.assertEqual(result["failed_action_type"], "fill")
+        self.assertNotIn("PRIVATE_", repr(trace_client.mock_calls))
+        self.assertNotIn("Second question", repr(trace_client.mock_calls))
+        first.fill.assert_not_called()
+        second.fill.assert_not_called()
+
     def test_preflight_rejects_native_looking_composite_selector(self):
         schema, permitted, plan, page, first, second = self._native_plan()
         second.evaluate.return_value = False

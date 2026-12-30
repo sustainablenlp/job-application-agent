@@ -470,7 +470,7 @@ flowchart TD
 - Recovery is bounded to three human-directed retries per intended next page. The repeat does not consume the page budget, change the answer bank, or execute any previously approved action. After the retry limit the user can FINISH or CANCEL; FINISH is not evidence of application submission.
 - Offline navigation can observe up to 20 query-free, exact same-host POST path candidates during the human handoff, without forwarding them. They are transient local suggestions for the operator, not an automatically authorized allowlist; no request bodies, headers, query strings, or paths are sent to the managed planner or LangSmith. Not every blocked request is observable or supported.
 - ONLINE is offered only in manual-navigation mode. The operator reviews and enters verified paths, then must consent to TRANSMIT under the existing restricted network policy. Transition-only paths are kept for later manual transitions during the same attempt, each requiring explicit authorization. They are not persisted to tracker settings and do not enable final manual handoff. Configured upload receipt endpoints must remain in the allowlist. No implicit online reconnect, unbounded endpoints, redirect forwarding, automated click retries, or automated submission.
-- The dashboard labels CONTINUE as **Next page is visible** during navigation, exposes **Retry manual navigation**, **Configure restricted online navigation**, **Finish preparation**, and **Cancel** as appropriate, and checkpoints Navigation recovery / Navigation allowlist. LangSmith sees the structural discovery and navigation outcomes only. Genuine unsafe/incomplete discovery and other errors remain failures.
+- The dashboard labels CONTINUE as **Next page is visible** during navigation, exposes **Retry manual navigation**, **Configure restricted online navigation**, **Finish preparation**, and **Cancel** as appropriate, and checkpoints Navigation recovery / Navigation allowlist. LangSmith sees structural discovery counts, discovery classification, recovery decisions, retry counts and counts of allowlisted/observed endpoints, never the paths themselves. Genuine unsafe/incomplete discovery and other errors remain failures.
 
 ## 6. Research and verification
 
@@ -627,6 +627,42 @@ Set `OPENAI_API_KEY` separately before launching the agent. `make telemetry-chec
 
 The previous `JOB_AGENT_LANGSMITH` opt-in flag has been removed. This is explicit manual SDK instrumentation, so neither `LANGSMITH_TRACING=false` nor an environment sampling rate disables it. Explicit configuration and 100% sampling apply to this app's manual SDK runs. The optional `JOB_AGENT_TELEMETRY=1` local JSON stderr supplement does not change required remote tracing. Official [LangSmith Python SDK reference](https://reference.langchain.com/python/langsmith) describes the SDK; this implementation intentionally sends no function inputs/results.
 
+### Observability schema v2
+
+[telemetry_schema.py](../job_application_agent/telemetry_schema.py) defines one contract per operation. Every input includes `schema_version` and a fixed `purpose`; every output includes `result_description`, `outcome`, and `duration_ms`. Stage fields are populated when the corresponding information is known, rather than inventing values on an early failure. Approved model IDs use a fixed allowlist; arbitrary account-specific model IDs are represented by `other`.
+
+| Span | Inputs (examples) | Outputs (examples) |
+| --- | --- | --- |
+| application / cli_agent | browser, model, page limit, workflow flags, authorized endpoint count / command | reviewed page count, preparation completed, submission verified (false) / exit code |
+| user_profile_indexing / resume_read / answer_load | source type / fixed task purpose | cache status and reuse/extract decision; candidate and saved answer counts |
+| browser_open / start and sign-in gates | browser, fresh context, headed mode | launched, page opened, operator confirmation |
+| page / discovery | page number, limit, isolation state, retry count | reviewed flag, ATS category, field/required/manual-selector/blocker counts, complete/repeated/incomplete |
+| mapping / human_resolution | field and evidence counts, semantic offer or revision mode | mapped field count, direct/semantic/skipped/invalid answer counts, correction decision |
+| semantic_search | model, resume-source count, saved-Q&A-source count | authorized/declined/no sources/over budget, validated match counts, draft available, conflict flag |
+| planning / approval | model, field/mapping counts, revision number, action summary at approval | fill/select/check/upload/skip counts, unresolved required count, approved/revise/cancel |
+| managed_turn / managed_function | model, environment, initial streaming, function category, call number | session acknowledged, terminal state, tool-call count, output presence, cleanup status; allowed action category and response sent |
+| execution / verification / review | approved counts and isolation flag / expected control count | preflight, attempted, applied and verified counts; failed action type and fixed error reason; review confirmation |
+| navigation / manual_handoff | mode, page/retry number and authorized endpoint count | decision, retry count, transition acknowledgment, observed endpoint count, handoff outcome |
+| answer_memory | previous entry count and confirmed-page count | profile changed, saved and changed entry counts |
+
+For example, an offline fill blocked by a noneditable field can show:
+
+```json
+{
+  "outcome": "error",
+  "phase": "preflight",
+  "preflight_passed_count": 3,
+  "attempted_action_count": 0,
+  "applied_action_count": 0,
+  "verified_action_count": 0,
+  "failed_action_type": "fill",
+  "failure_reason": "control_not_editable",
+  "failure_category": "managed_error"
+}
+```
+
+A managed HTTP 400 before session creation can show `session_acknowledged: false`, `http_status: 400`, `api_operation: "create session"`, `failure_reason: "api_http_error"`, and allowlisted API parameter/code if available. No raw HTTP body, request ID or error messages are exported. A navigation acknowledgment does not prove a distinct page; the subsequent discovery span reports repeated or complete. A semantic search refusal is `not_completed` (not an application failure). The UI/CLI still display local context for manual reconciliation. These changes enrich telemetry only; no access or action permissions change.
+
 ### Trace hierarchy and execution coverage
 
 ```mermaid
@@ -637,6 +673,8 @@ flowchart TD
     I --> J["answer_load / resume_read"]
     A --> P["page (one per observed application page)"]
     P --> D["discovery / mapping / human_resolution"]
+    D --> E["semantic_search: consent and joint source counts"]
+    E --> M
     P --> L["planning"]
     L --> M["managed_turn (LLM)"]
     M --> T["managed_function (opaque mapping tool)"]
@@ -650,13 +688,13 @@ flowchart TD
     A -.->|"Synchronous start/end for every span"| LS["LangSmith: metadata-only run tree"]
 ```
 
-Managed semantic retrieval also creates a `managed_turn` span under human resolution, only when authorized. The live workflow starts a root before loading the resume or opening an application and finalizes it even for cancellation/errors. Each child has its own generated ID, parent ID, common trace ID and ordered timestamps. A span records a fixed operation name/type, start/end time, elapsed duration, and a generic outcome (`ok`, `cancelled`, `not_completed`, `error`). The root's LangSmith ID is independent of local ledger and OpenAI session IDs. A cancelled page/run is not reported as a completed application. The trace does not represent managed-runtime internals, chat content, token counts or costs.
+Managed semantic retrieval creates a `semantic_search` span under human resolution whether declined, over budget, or authorized; a child `managed_turn` appears only when authorized and dispatched. The live workflow starts a root before loading the resume or opening an application and finalizes it even for cancellation/errors. Each child has its own generated ID, parent ID, common trace ID and ordered timestamps. A span records a fixed operation name/type, start/end time, elapsed duration, outcome (`ok`, `cancelled`, `not_completed`, `error`) and operation-specific, schema-v2 structural inputs and results. The root's LangSmith ID is independent of local ledger and OpenAI session IDs. A cancelled page/run is not reported as a completed application. The trace does not represent managed-runtime internals, chat content, token counts or costs.
 
 ### Required stopping criteria and data boundary
 
 - The SDK uses a single explicitly configured hosted endpoint, synchronous create/update operations, no batching/sampling overrides and no automatic environment/runtime metadata. Span creation failure prevents entry to the protected operation. A finish failure aborts before the next operation; if an exception is already propagating, preserve that original error and report the telemetry fault without sensitive details. No silent untraced fallback. The additional startup/trace checkpoint is a stopping criterion supplementing the unchanged canonical diagram; it does not grant browser/network permissions.
-- LangSmith sees empty inputs and fixed generic output/error fields, not applicant data. No URLs, company/title, application/managed-session IDs, resume bytes/text/digest, common answers, prompts, tool arguments/results, DOM/control labels, screenshots, cookies, credentials, exception text/traceback or feedback files are captured. Request metadata necessarily includes timestamps, tracing project/workspace and authentication to the trusted endpoint. Backend telemetry networking is independent of deny-all browser networking.
+- LangSmith sees explicitly allowlisted typed metadata, not applicant data. The SDK input-hiding flag is disabled only because the application constructs and validates the inputs itself; no auto-instrumentation is enabled. Schema constraints permit fixed enum values, bounded integer counts and booleans, never arbitrary strings or nested business objects. No URLs, company/title, application/managed-session IDs, resume bytes/text/digest, common answers, prompts, raw tool arguments/results, DOM/control labels, screenshots, cookies, credentials, exception text/traceback or feedback files are captured. Request metadata necessarily includes timestamps, tracing project/workspace and authentication to the trusted endpoint. Backend telemetry networking is independent of deny-all browser networking.
 - Synchronous trace writes add network latency and trace volume. If LangSmith becomes unavailable mid-run, previously applied local changes or human-authorized remote transmissions cannot be undone; the attempt stops at the next trace boundary and may have an incomplete trace. Do not blindly retry a stopped attempt.
 - Help, tool catalog, un-managed synthetic evaluation/fixtures, local-only applicant evidence, feedback review, and session inspection/cleanup are not live agent executions; they do not require a LangSmith account or attempt remote tracing. Explicit managed experiments do require tracing; synthetic test mocks remain credential-free. This keeps regression gates and recovery available during service outages.
 - Trace startup/finalization failures report only fixed diagnostic hints and a numeric HTTP status when available; no raw SDK exceptions, response bodies or credentials are displayed. For HTTP 403, verify write access and specify the workspace UUID with `LANGSMITH_WORKSPACE_ID`; for HTTP 401, verify the key and account region.
-- Automated coverage checks root/child relationships, fixed payloads, cancellation, SDK serialization without real HTTP, missing configuration, transport failure, and the dashboard worker integration. Live ingestion is verified by the operator with `make telemetry-check`; CI uses a synthetic mocked transport, not a personal key.
+- Automated coverage checks root/child relationships, operation schema coverage and strict input/output validation, privacy redaction, cancellation, semantic consent and counts, safe preflight progress/failure and HTTP 400 status/code diagnostics, SDK serialization without real HTTP, missing configuration, transport failure, and dashboard worker integration. Live ingestion is verified by the operator with `make telemetry-check`; CI uses a synthetic mocked transport, not a personal key.

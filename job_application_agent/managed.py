@@ -19,7 +19,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from job_application_agent.telemetry import traced
+from job_application_agent.telemetry import span, record_current, record_ancestor
+from job_application_agent.telemetry_schema import (
+    MODELS, ACTIONS, API_PARAMETERS as _SAFE_API_PARAMS, API_ERROR_CODES as _SAFE_API_ERROR_CODES, enum_value,
+)
 from job_application_agent import prompts
 
 API_URL = "https://api.openai.com/v1/agents/sessions"
@@ -124,18 +127,7 @@ def sse_events(lines: Iterable[bytes]) -> Iterator[dict]:
             yield event
 
 
-_SAFE_API_PARAMS = frozenset({
-    "input", "stream", "agent", "agent.model", "agent.instructions", "agent.tools",
-    "environment", "environment.type", "expires_after", "events",
-})
-_SAFE_API_ERROR_CODES = frozenset({
-    "missing_required_parameter", "invalid_parameter", "invalid_value", "invalid_type",
-    "unknown_parameter", "model_not_found", "unsupported_value", "context_length_exceeded",
-    "insufficient_quota", "rate_limit_exceeded", "invalid_api_key",
-})
-
-
-def _http_failure(exc, operation):
+def _http_failure(exc, operation, *, trace_error=False):
     """Expose only fixed operation names, allowlisted fields/codes and request IDs."""
     parts = [f"Agents API returned HTTP {exc.code} ({operation})."]
     request_id = exc.headers.get("x-request-id", "") if exc.headers else ""
@@ -147,8 +139,12 @@ def _http_failure(exc, operation):
         if isinstance(error, dict):
             param, code = error.get("param"), error.get("code")
             if isinstance(param, str) and param in _SAFE_API_PARAMS:
+                if trace_error:
+                    _record_api_failure(api_error_parameter=param)
                 parts.append(f"Parameter: {param}.")
             if isinstance(code, str) and code in _SAFE_API_ERROR_CODES:
+                if trace_error:
+                    _record_api_failure(api_error_code=code)
                 parts.append(f"Code: {code}.")
     except (ValueError, OSError, TypeError, AttributeError):
         pass
@@ -158,6 +154,11 @@ def _http_failure(exc, operation):
         except OSError:
             pass
     return " ".join(parts)
+
+
+def _record_api_failure(**fields):
+    record_ancestor("managed_turn", **fields)
+    record_current("managed_function", **fields)
 
 
 def _request_operation(method, path):
@@ -237,8 +238,17 @@ class AgentsClient:
         try:
             return self._opener.open(request, timeout=120)
         except HTTPError as exc:
-            raise ManagedError(_http_failure(exc, _request_operation(method, path))) from None
+            operation = _request_operation(method, path)
+            # Cleanup failures have their own outcome fields and must not replace
+            # the earlier turn failure diagnostics.
+            trace_error = operation != "delete session" and not (body and body.get("events") == [{"type": "agent.session.input.cancel"}])
+            if trace_error:
+                _record_api_failure(failure_reason="api_http_error", http_status=exc.code, api_operation=operation)
+            raise ManagedError(_http_failure(exc, operation, trace_error=trace_error)) from None
         except (URLError, OSError):
+            operation = _request_operation(method, path)
+            if operation != "delete session" and not (body and body.get("events") == [{"type": "agent.session.input.cancel"}]):
+                _record_api_failure(failure_reason="api_transport_error", api_operation=operation)
             raise ManagedError("Agents API connection failed or timed out (" + _request_operation(method, path) + ").") from None
 
     def _json(self, method: str, path: str = "", body: dict | None = None) -> dict:
@@ -676,14 +686,26 @@ def _failure_message(event: dict, fallback: str) -> str:
     return fallback
 
 
-@traced("managed_turn")
 def _run_turn(
     client: AgentsClient, payload: dict, message: str, *, host: str | None,
     ask: Callable[[str], str] = input, show: Callable[[str], Any] = print,
     screenshot_path: Path | None = None, show_output: bool = True,
     function_handler=None,
 ) -> str:
-    """Stream a single managed turn and return its last completed text output."""
+    """Stream a managed turn with a redacted structural trace, never raw payloads."""
+    environment = enum_value(payload.get("environment", {}).get("type"), {"none", "openai_hosted"})
+    model = enum_value(payload.get("agent", {}).get("model"), MODELS)
+    with span("managed_turn", model=model, environment=environment,
+              native_tools_enabled=function_handler is not None, initial_input_stream=environment == "none") as trace:
+        trace.record(session_acknowledged=False, terminal_state="not_started", function_call_count=0,
+                     browser_approval_count=0, output_received=False, cleanup_status="not_required")
+        return _run_turn_impl(client, payload, message, host=host, ask=ask, show=show,
+                              screenshot_path=screenshot_path, show_output=show_output,
+                              function_handler=function_handler, trace=trace)
+
+
+def _run_turn_impl(client, payload, message, *, host, ask, show, screenshot_path, show_output,
+                   function_handler, trace):
     # The beta API requires initial input with environment=none. Opening a
     # second GET stream after submitting it can miss a fast turn's events.
     initial_stream = payload.get("environment", {}).get("type") == "none"
@@ -699,6 +721,7 @@ def _run_turn(
             response = client.create_stream(payload, message)
         else:
             session_id = client.create(payload)
+            trace.record(session_acknowledged=True, terminal_state="streaming")
             show(f"Session ID: {session_id}")
             response = client.stream(session_id)
         with response as stream:
@@ -721,6 +744,7 @@ def _run_turn(
                             raise ManagedError("Managed creation stream changed session ID; stopped.")
                         if session_id is None:
                             session_id = candidate
+                            trace.record(session_acknowledged=True, terminal_state="streaming")
                             show(f"Session ID: {session_id}")
                     continue
                 if initial_stream and session_id is None:
@@ -737,15 +761,24 @@ def _run_turn(
                                 continue
                             if len(function_calls) >= 16:
                                 raise ManagedError("Managed function call budget exhausted.")
-                            from job_application_agent.telemetry import span
-                            with span("managed_function"):
+                            with span("managed_function", function=enum_value(action["name"], {"inspect_mapping"}),
+                                      call_number=len(function_calls) + 1) as function_trace:
                                 result = function_handler(action["name"], action["arguments"])
+                                if action["name"] == "inspect_mapping" and isinstance(result, dict):
+                                    allowed = result.get("allowed")
+                                    function_trace.record(mapping_available=isinstance(allowed, dict))
+                                    if type(result.get("required")) is bool:
+                                        function_trace.record(required_control=result["required"])
+                                    if isinstance(allowed, dict):
+                                        function_trace.record(permitted_action=enum_value(allowed.get("action"), ACTIONS))
                                 client.send(session_id, {
                                     "type": "agent.session.input.tool_result",
                                     "turn_id": identity[0], "call_id": identity[1],
                                     "success": True, "output": json.dumps(result),
                                 })
+                                function_trace.record(response_sent=True)
                             function_calls.add(identity)
+                            trace.record(function_call_count=len(function_calls))
                         continue
                     if host is None:
                         raise ManagedError("Unexpected tool or approval request in sandbox draft.")
@@ -756,6 +789,7 @@ def _run_turn(
                         if request_id not in handled:
                             client.send(session_id, browser_approval(action, host, ask))
                             handled.add(request_id)
+                            trace.record(browser_approval_count=len(handled))
                 elif kind == "agent.session.turn.item.done":
                     item = event["item"]
                     if item.get("type") == "computer_use_call":
@@ -767,6 +801,7 @@ def _run_turn(
                             screenshot = latest
                 elif kind == "agent.session.turn.output_text.done":
                     output = event["text"]
+                    trace.record(output_received=bool(output))
                     if show_output:
                         # Strip untrusted terminal escapes from browser reports.
                         show("".join(ch for ch in output if ch in "\n\t" or ch.isprintable()))
@@ -776,12 +811,14 @@ def _run_turn(
                 } and event["turn"].get("subagent_id") is None:
                     terminal = True
                     completed = kind == "agent.session.turn.completed"
+                    trace.record(terminal_state=kind.rsplit(".", 1)[-1])
                     if not completed:
                         raise ManagedError(_failure_message(event, f"Agent turn ended: {kind}."))
                     break
                 elif kind in {"error", "agent.session.failed", "agent.session.environment.failed"}:
                     raise ManagedError(_failure_message(event, f"Agent lifecycle failure: {kind}."))
             if not completed:
+                trace.record(terminal_state="incomplete")
                 raise ManagedError("Event stream ended before the root turn completed.")
         if screenshot_path is not None and screenshot is not None:
             write_screenshot(screenshot_path, screenshot)
@@ -799,14 +836,19 @@ def _run_turn(
         elif completed:
             try:
                 client.delete(session_id)
+                trace.record(cleanup_status="deleted")
             except ManagedError:
+                trace.record(cleanup_status="delete_failed")
                 print(f"Cleanup failed. Run make cleanup SESSION_ID={session_id}", file=sys.stderr)
         else:
+            trace.record(cleanup_status="manual_reconciliation")
             if not terminal:
+                trace.record(terminal_state="incomplete")
                 try:
                     client.send(session_id, {"type": "agent.session.input.cancel"})
+                    trace.record(cleanup_status="cancel_requested")
                 except ManagedError:
-                    pass
+                    trace.record(cleanup_status="cancel_failed")
             print(
                 ("Turn not confirmed terminal. " if not terminal else "Turn unsuccessful. ")
                 + f"Inspect with make session-status SESSION_ID={session_id} and "

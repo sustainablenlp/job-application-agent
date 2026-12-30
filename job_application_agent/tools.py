@@ -279,7 +279,12 @@ def prepare_application(client, url, model, resume, answers, cache, *, online_pa
                         browser=DEFAULT_BROWSER):
     from job_application_agent.approved_executor import prepare_offline
     from job_application_agent.telemetry import required_trace
-    with required_trace("application") as trace:
+    from job_application_agent.telemetry_schema import MODELS, BROWSERS, enum_value
+    with required_trace("application", model=enum_value(model, MODELS), browser=enum_value(browser, BROWSERS),
+                        max_pages=max_pages, semantic_search_offered=semantic_search, auto_next=auto_next,
+                        authorized_post_path_count=len(online_paths),
+                        receipt_verification_configured=upload_receipt is not None, feedback_capture=capture_feedback) as trace:
+        trace.record(preparation_completed=False, submission_verified=False, reviewed_page_count=0)
         if trace_started is not None:
             trace_started(str(trace.trace_id))
         show(f"LangSmith trace ID: {trace.trace_id}")
@@ -292,6 +297,7 @@ def prepare_application(client, url, model, resume, answers, cache, *, online_pa
             if cancelled is not None and cancelled():
                 trace.finish("cancelled")
             raise
+        trace.record(preparation_completed=bool(result))
         if not result:
             trace.finish("cancelled")
         return result
