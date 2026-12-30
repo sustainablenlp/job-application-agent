@@ -98,9 +98,31 @@ Set `OPENAI_AGENT_MODEL` to override the default managed model or pass `--model`
 
 ## Required telemetry and observability
 
-LangSmith is mandatory for live application preparation, dashboard startup, and live managed/browser CLI commands. There is no opt-out switch or silent untraced fallback. Open the configured project in LangSmith and locate the trace ID shown in each application's activity log or CLI; the trace tree includes page-level discovery, evidence resolution, managed turns/tools, approvals, execution, verification, navigation and handoff latency/outcome. Trace schema v2 displays a fixed purpose and operation-specific inputs/results, not just timing and outcome. For example, discovery reports page number, ATS category and control counts; planning reports action-type counts; semantic search reports consent and joint corpus/match counts; execution reports preflight/applied/verified counts and sanitized reasons such as `control_not_editable`; managed turns report model (known allowlist, otherwise `other`), session acknowledgment, HTTP status and allowlisted API error code/parameter when available. Navigation reports repeat detection, decision and retry count; answer memory reports snapshot changes. No resume text, questions/answers, URLs, prompts, DOM/labels, screenshots, session IDs, raw model outputs, API keys or exception text is sent. These traces are structural diagnostics, not proof of submission.
+LangSmith is mandatory for live application preparation, dashboard startup, and live managed/browser CLI commands. There is no opt-out switch or silent untraced fallback.
 
-Missing credentials or an ingestion failure stops the live workflow at the next trace checkpoint. Previously authorized actions may persist. A repeated snapshot during manual page navigation is recorded as `not_completed` while recovery is offered, not a generic `operation failed` error. Synthetic CI/evaluation, local-only evidence review, catalog/help and recovery diagnostics need no LangSmith account. See [telemetry architecture and verification](docs/architecture.md#10-required-langsmith-telemetry) for details.
+**Trace schema v2:** every span has a descriptive `purpose` and `schema_version` in Inputs, plus a `result_description`, `outcome`, `duration_ms` and operation-specific fields in Outputs. See the [full schema reference and example traces](docs/architecture.md#observability-schema-v2).
+
+| What to inspect | LangSmith span and useful fields |
+| --- | --- |
+| Cache reuse and common answers | `resume_read.cache_status`, `cache_action`, `answer_load.saved_answer_count` |
+| Form discovery and planning | `discovery.field_count`, `manual_selector_count`, `planning.fill_count`, `unresolved_required_count` |
+| Direct answer vs. semantic search | `human_resolution.direct_answer_count`, `semantic_answer_count`, `semantic_search.authorized`, source and match counts |
+| Managed Agents API HTTP failure | `managed_turn.session_acknowledged`, `http_status`, `api_operation`, allowlisted `api_error_code` and `api_error_parameter` |
+| Browser actionability or verification failure | `execution.phase`, `preflight_passed_count`, `applied_action_count`, `failure_reason`; child `verification.verified_control_count` |
+| Repeated page after Next | `discovery.discovery_status`, `navigation.decision`, `retry_count`, `transition_confirmed` |
+| Live Q&A snapshot | `answer_memory.profile_changed`, `saved_answer_count`, `changed_entry_count` |
+
+Here, dotted notation identifies a span and its field; the actual Inputs and Outputs are flat objects. Only information known at that stage is emitted.
+
+To check a trace:
+
+1. Run `make telemetry-check`; open the new trace ID in your configured LangSmith project. Its synthetic root has `schema_version: 2` and `nested_writes_verified: true` on success, with a cancelled approval child to test the hierarchy.
+2. Start or resume an application. Copy the new LangSmith trace ID from the workspace, CLI or tracker, then expand the relevant page and child spans in LangSmith.
+3. For a stopped attempt, inspect the deepest failed span and its safe diagnostics before reconciling the actual browser/application state. A repeated snapshot (`not_completed`) offers recovery; declined semantic search is also `not_completed` and does not itself fail the application. Acknowledging navigation does not prove a new page.
+
+The richer schema applies to **new traces only**; previously recorded runs are not rewritten. Values exported are fixed descriptions, allowlisted enums, counts and flags (known model IDs only; others are `other`). No resume text, questions/answers, URLs, prompts, DOM/labels, screenshots, session IDs, raw model outputs, API keys or exception text is sent. These structural diagnostics are not proof of submission.
+
+Missing credentials or an ingestion failure stops the live workflow at the next trace checkpoint. Previously authorized actions may persist. Synthetic CI/evaluation, local-only evidence review, catalog/help and recovery diagnostics need no LangSmith account. See [telemetry architecture and verification](docs/architecture.md#10-required-langsmith-telemetry) for details.
 
 ## Workflow
 

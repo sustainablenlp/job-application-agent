@@ -1,6 +1,6 @@
 # Historical implementation reference (through PR #30)
 
-Historical notes only: the descriptions of optional LangSmith telemetry below are superseded by [required LangSmith telemetry](architecture.md#10-required-langsmith-telemetry) in the current runtime.
+Historical notes only: descriptions of optional or generic LangSmith telemetry below are superseded by [required LangSmith telemetry](architecture.md#10-required-langsmith-telemetry) and the [operation-specific observability schema v2](architecture.md#observability-schema-v2) in the current runtime. The historical commands and milestones below are preserved as reference, not current instructions.
 
 This is the previous README, retained for research commands and earlier implementation details. For the current interface and workflow, use the [README](../README.md) and [architecture](architecture.md); historical descriptions may no longer apply.
 

@@ -625,11 +625,11 @@ make ui
 
 Set `OPENAI_API_KEY` separately before launching the agent. `make telemetry-check` performs real synchronous create/finish of a synthetic root and child spans, including cancellation, with an independent trace ID. It succeeds only if every SDK write returns successfully; child PATCH requests preserve the exact parent identity. Find the reported trace ID in the configured project, then start a job and use the new ID in the UI activity log or CLI. The footer links to LangSmith's dashboard. The key is never delivered to frontend code; no API key or real applicant profile is required for tests.
 
-The previous `JOB_AGENT_LANGSMITH` opt-in flag has been removed. This is explicit manual SDK instrumentation, so neither `LANGSMITH_TRACING=false` nor an environment sampling rate disables it. Explicit configuration and 100% sampling apply to this app's manual SDK runs. The optional `JOB_AGENT_TELEMETRY=1` local JSON stderr supplement does not change required remote tracing. Official [LangSmith Python SDK reference](https://reference.langchain.com/python/langsmith) describes the SDK; this implementation intentionally sends no function inputs/results.
+The previous `JOB_AGENT_LANGSMITH` opt-in flag has been removed. This is explicit manual SDK instrumentation, so neither `LANGSMITH_TRACING=false` nor an environment sampling rate disables it. Explicit configuration and 100% sampling apply to this app's manual SDK runs. The optional `JOB_AGENT_TELEMETRY=1` local JSON stderr supplement does not change required remote tracing. Official [LangSmith Python SDK reference](https://reference.langchain.com/python/langsmith) describes the SDK; this implementation sends explicitly constructed structural span inputs and results, never raw function arguments or return values.
 
 ### Observability schema v2
 
-[telemetry_schema.py](../job_application_agent/telemetry_schema.py) defines one contract per operation. Every input includes `schema_version` and a fixed `purpose`; every output includes `result_description`, `outcome`, and `duration_ms`. Stage fields are populated when the corresponding information is known, rather than inventing values on an early failure. Approved model IDs use a fixed allowlist; arbitrary account-specific model IDs are represented by `other`.
+[telemetry_schema.py](../job_application_agent/telemetry_schema.py) defines one contract per operation. Every input includes `schema_version` and a fixed `purpose`; every output includes `result_description`, `outcome`, and `duration_ms`. Stage fields are populated when the corresponding information is known, rather than inventing values on an early failure. Inputs are recorded at span start; outputs are posted at span completion. Existing historical traces are not retroactively enriched. The SDK stays synchronous, so the additional semantic-search span introduces two required trace writes per attempted search (including a refusal). Approved model IDs use a fixed allowlist; arbitrary account-specific model IDs are represented by `other`.
 
 | Span | Inputs (examples) | Outputs (examples) |
 | --- | --- | --- |
@@ -645,7 +645,38 @@ The previous `JOB_AGENT_LANGSMITH` opt-in flag has been removed. This is explici
 | navigation / manual_handoff | mode, page/retry number and authorized endpoint count | decision, retry count, transition acknowledgment, observed endpoint count, handoff outcome |
 | answer_memory | previous entry count and confirmed-page count | profile changed, saved and changed entry counts |
 
-For example, an offline fill blocked by a noneditable field can show:
+For example, a discovery span may show the following **Inputs** and **Outputs** in LangSmith. Values are illustrative, not copied from a real application.
+
+Inputs:
+
+```json
+{
+  "schema_version": 2,
+  "purpose": "Inspect visible controls while isolated; reject repeated or incomplete forms.",
+  "page_number": 2,
+  "already_isolated": true,
+  "navigation_retry_count": 0
+}
+```
+
+Outputs:
+
+```json
+{
+  "outcome": "ok",
+  "duration_ms": 320,
+  "result_description": "Structural counts and discovery classification, without DOM or labels.",
+  "field_count": 8,
+  "required_count": 6,
+  "disabled_count": 0,
+  "manual_selector_count": 1,
+  "blocker_count": 0,
+  "ats": "workday",
+  "discovery_status": "complete"
+}
+```
+
+An offline fill blocked by a noneditable field can show these additional execution outputs:
 
 ```json
 {
@@ -661,7 +692,17 @@ For example, an offline fill blocked by a noneditable field can show:
 }
 ```
 
-A managed HTTP 400 before session creation can show `session_acknowledged: false`, `http_status: 400`, `api_operation: "create session"`, `failure_reason: "api_http_error"`, and allowlisted API parameter/code if available. No raw HTTP body, request ID or error messages are exported. A navigation acknowledgment does not prove a distinct page; the subsequent discovery span reports repeated or complete. A semantic search refusal is `not_completed` (not an application failure). The UI/CLI still display local context for manual reconciliation. These changes enrich telemetry only; no access or action permissions change.
+A managed HTTP 400 before session creation can show `session_acknowledged: false`, `http_status: 400`, `api_operation: "create session"`, `failure_reason: "api_http_error"`, and allowlisted API parameter/code if available. No raw HTTP body, request ID or error messages are exported. A navigation acknowledgment does not prove a distinct page; the subsequent discovery span reports repeated or complete. A repeated snapshot does not consume another page slot. The page span can contain multiple discovery and recovery children. A semantic search refusal is `not_completed` (not an application failure). The UI/CLI still display local context for manual reconciliation. These changes enrich telemetry only; no access or action permissions change.
+
+### Diagnosing a stopped or incomplete attempt
+
+| Observable condition | Meaning and operator action |
+| --- | --- |
+| `managed_turn` with `session_acknowledged: false`, `http_status: 400`, `api_operation: "create session"` | The managed create request was rejected before a session ID was acknowledged. Inspect allowlisted API diagnostics in the trace and local UI; use `make agents-check` with synthetic data to diagnose the API independently. Do not guess or retry an unidentified session. |
+| `execution.failure_reason: "control_not_editable"` and `phase: "preflight"` | The control is not actionable. Inspect the local field-specific UI/CLI message and choose the real option manually where required; no attempted value is exported. |
+| `discovery_status: "repeated"` and `outcome: "not_completed"` | The new snapshot is not distinct. Keep the browser open at the recovery prompt; retry manual navigation or explicitly authorize verified same-host transition paths. Never replay the previous plan. |
+| `semantic_search.search_status: "declined"` and `outcome: "not_completed"` | The operator chose Answer directly instead of authorizing the managed search. Continue local question resolution. |
+| Required trace start/finish error in the dashboard or CLI | The LangSmith write was not acknowledged. A failed span may be missing or unfinished, so inspect local diagnostics and run `make telemetry-check`. Reconcile any prior authorized actions before resuming. |
 
 ### Trace hierarchy and execution coverage
 
@@ -671,10 +712,10 @@ flowchart TD
     A --> B["START / browser_open / sign-in"]
     A --> I["user_profile_indexing (cached)"]
     I --> J["answer_load / resume_read"]
-    A --> P["page (one per observed application page)"]
+    A --> P["page (one per page preparation slot)"]
     P --> D["discovery / mapping / human_resolution"]
     D --> E["semantic_search: consent and joint source counts"]
-    E --> M
+    E -->|"Authorized"| M
     P --> L["planning"]
     L --> M["managed_turn (LLM)"]
     M --> T["managed_function (opaque mapping tool)"]
@@ -683,7 +724,7 @@ flowchart TD
     X --> V["verification"]
     P --> R["review"]
     P --> N["navigation"]
-    P --> S["answer_memory"]
+    D -->|"Confirmed reusable answer or correction"| S["answer_memory"]
     A --> O["manual_handoff (if configured)"]
     A -.->|"Synchronous start/end for every span"| LS["LangSmith: metadata-only run tree"]
 ```
