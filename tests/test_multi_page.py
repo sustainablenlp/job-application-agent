@@ -238,13 +238,81 @@ class MultiPageTests(unittest.TestCase):
         self.assertEqual(self.draft.call_count, 2)
         self.execute.assert_called_once()
 
-    def test_repeat_ignores_changed_notices_and_blocks_before_planning(self):
+    def test_repeat_ignores_changed_notices_and_retries_without_duplicate_execution(self):
         first = form("First")
         repeat = replace(first, notices=("different handoff notice",))
-        with self.assertRaisesRegex(ManagedError, "Repeated application page"):
-            self.run_pages([first, repeat], ["RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT"])
+        second = form("Second")
+        reviewed = self.run_pages([first, repeat, second], [
+            "RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT", "RETRY",
+            "RESOLVE", "second", "APPROVE", "REVIEWED",
+        ])
+        self.assertEqual(reviewed, [{"First": "first"}, {"Second": "second"}])
+        self.assertEqual(self.draft.call_count, 2)
+        self.assertEqual(self.execute.call_count, 2)
+        self.assertEqual(self.transition.call_count, 2)
+        self.assertEqual([c.args[3]["f001"].value for c in self.execute.call_args_list], ["first", "second"])
+        self.page.click.assert_not_called()
+
+    def test_repeated_snapshot_telemetry_is_not_a_workflow_error(self):
+        from job_application_agent.telemetry import required_trace
+        telemetry_client = Mock()
+        first, second = form("First"), form("Second")
+        with patch("job_application_agent.telemetry._new_client", return_value=(telemetry_client, "test")):
+            with required_trace("application"):
+                self.assertEqual(self.run_pages([first, first, second], [
+                    "RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT", "RETRY",
+                    "RESOLVE", "second", "APPROVE", "REVIEWED",
+                ]), [{"First": "first"}, {"Second": "second"}])
+        outcomes = {c.args[0]: c.kwargs["outputs"]["outcome"] for c in telemetry_client.update_run.call_args_list}
+        discoveries = [outcomes[c.kwargs["id"]] for c in telemetry_client.create_run.call_args_list
+                       if c.kwargs["name"] == "discovery"]
+        self.assertEqual(discoveries, ["ok", "not_completed", "ok"])
+        self.assertTrue(all(c.kwargs["error"] is None for c in telemetry_client.update_run.call_args_list))
+
+    def test_repeated_page_can_cancel_without_replaying(self):
+        first = form("First")
+        self.assertIsNone(self.run_pages([first, first], [
+            "RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT", "CANCEL",
+        ]))
         self.draft.assert_called_once()
         self.execute.assert_called_once()
+
+    def test_repeated_page_recovery_can_finish_with_reviewed_pages_only(self):
+        first = form("First")
+        self.assertEqual(self.run_pages([first, first], [
+            "RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT", "FINISH",
+        ]), [{"First": "first"}])
+        self.draft.assert_called_once()
+        self.execute.assert_called_once()
+
+    def test_repeated_page_can_authorize_exact_paths_for_manual_retry(self):
+        first, second = form("First"), form("Second")
+        reviewed = self.run_pages([first, first, second], [
+            "RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT",
+            "ONLINE", "/api/next", "RESOLVE", "second", "APPROVE", "REVIEWED",
+        ])
+        self.assertEqual(reviewed, [{"First": "first"}, {"Second": "second"}])
+        self.assertEqual([tuple(c.args[3]) for c in self.transition.call_args_list],
+                         [(), ("/api/next",)])
+        self.assertEqual(self.execute.call_count, 2)
+
+    def test_repeat_recovery_rejects_unsafe_paths_before_transition(self):
+        first = form("First")
+        self.assertIsNone(self.run_pages([first, first], [
+            "RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT",
+            "ONLINE", "https://other.example.com/api", "CANCEL",
+        ]))
+        self.transition.assert_called_once()
+        self.execute.assert_called_once()
+
+    def test_navigation_retry_limit_does_not_replay_actions_or_consume_page_slots(self):
+        first = form("First")
+        self.assertEqual(self.run_pages([first] * 5, [
+            "RESOLVE", "first", "APPROVE", "REVIEWED", "NEXT", "RETRY", "RETRY", "RETRY", "FINISH",
+        ]), [{"First": "first"}])
+        self.assertEqual(self.transition.call_count, 4)
+        self.execute.assert_called_once()
+        self.draft.assert_called_once()
 
     def test_incomplete_next_page_blocks_before_planning(self):
         with self.assertRaisesRegex(ManagedError, "Incomplete discovery"):

@@ -10,7 +10,7 @@ const statuses = {
 const decisionLabels = {
   START: "Prepare & open Chromium", CONTINUE: "Continue", RESOLVE: "Answer questions",
   APPROVE: "Approve offline actions", REVISE: "Revise draft", APPLY: "Confirm correction", BACK: "Keep current draft", REVIEWED: "Reviewed in Chromium",
-  NEXT: "Next page", FINISH: "Finish preparation", CANCEL: "Cancel",
+  NEXT: "Next page", RETRY: "Retry manual navigation", ONLINE: "Configure restricted online navigation", FINISH: "Finish preparation", CANCEL: "Cancel",
   "CLICK NEXT": "Approve Next click", TRANSMIT: "Authorize manual online",
   SEARCH: "Authorize semantic search", ANSWER: "Answer directly", SAVE: "Save this answer", y: "Reuse cache", n: "Refresh extraction",
   "": "Skip"
@@ -233,7 +233,9 @@ function renderPrompt(run) {
   });
   if (prompt.choices) {
     prompt.choices.filter(value => value !== "REVISE").forEach((value, index) => controls.append(responseButton(
-      decisionLabels[value] ?? value, value === "CANCEL" ? "danger" : index === 0 ? "primary" : "secondary",
+      value === "CONTINUE" && prompt.text.startsWith("CONTINUE when the next application page")
+        ? "Next page is visible" : decisionLabels[value] ?? value,
+      value === "CANCEL" ? "danger" : index === 0 ? "primary" : "secondary",
       () => submit(value))));
     if (prompt.choices.includes("REVISE")) {
       const feedback = node("textarea");
@@ -249,10 +251,11 @@ function renderPrompt(run) {
       controls.append(feedback, revise);
     }
   } else {
-    const input = node("textarea"); input.placeholder = "Enter an answer or source reference…";
-    input.maxLength = 4000; input.setAttribute("aria-label", "Your answer");
-    controls.append(input, responseButton("Send answer", "primary", () => submit(input.value)),
-      responseButton("Skip", "secondary", () => submit("")));
+    const paths = prompt.text.startsWith("Enter verified exact same-host POST endpoint paths");
+    const input = node("textarea"); input.placeholder = paths ? "/api/application/next" : "Enter an answer or source reference…";
+    input.maxLength = 4000; input.setAttribute("aria-label", paths ? "Navigation POST paths" : "Your answer");
+    controls.append(input, responseButton(paths ? "Review online permission" : "Send answer", "primary", () => submit(input.value)),
+      responseButton(paths ? "Back" : "Skip", "secondary", () => submit("")));
   }
 }
 function renderRun(run, busy) {

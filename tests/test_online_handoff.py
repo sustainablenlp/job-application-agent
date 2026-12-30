@@ -52,6 +52,32 @@ class OnlineHandoffTests(unittest.TestCase):
         self.assertEqual(context.mock_calls, [])
         page.click.assert_not_called()
 
+    def test_offline_transition_observes_only_bounded_exact_same_host_post_paths(self):
+        context, page = Mock(), Mock()
+        page.is_closed.return_value = False
+        page.url = "https://example.com/form"
+        observed = set()
+
+        def wait(current, **kwargs):
+            observer = page.on.call_args.args[1]
+            for method, url in [
+                ("POST", "https://example.com/api/next"),
+                ("POST", "https://example.com/api/next"),
+                ("POST", "https://example.com/api/next?token=private"),
+                ("POST", "https://other.example.com/api/save"),
+                ("GET", "https://example.com/api/lookup"),
+                ("POST", "https://example.com/api/unsafe%2fpath"),
+            ]:
+                observer(Mock(method=method, url=url))
+            return True
+
+        with patch("job_application_agent.online_handoff._wait_for_transition", side_effect=wait):
+            self.assertTrue(manual_transition(context, page, "example.com", [], show=Mock(),
+                                              observed_posts=observed))
+        self.assertEqual(observed, {"/api/next"})
+        page.remove_listener.assert_called_once_with("request", page.on.call_args.args[1])
+        self.assertEqual(context.mock_calls, [])
+
     def test_online_transition_requires_authorization_and_restores_deny_all(self):
         context, page = Mock(), Mock()
         page.is_closed.return_value = False

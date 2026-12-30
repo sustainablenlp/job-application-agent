@@ -143,12 +143,40 @@ def _wait_for_transition(page, *, ask, show):
     return False
 
 
-def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
-    """Human-only next-page navigation; return with networking isolated."""
+def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None,
+                      observed_posts=None):
+    """Human-only next-page navigation; return with networking isolated.
+
+    During an offline attempt, optionally record bounded query-free same-host
+    POST path candidates in caller-owned memory. This is not authorization.
+    Never capture body/header/query values, forward requests, or persist paths.
+    """
     _check_tab(page, host)
+
+    def observe(request):
+        if len(observed_posts) >= 20 or request.method != "POST":
+            return
+        if not allowed_request("GET", request.url, host):
+            return
+        parts = urlsplit(request.url)
+        if parts.query or parts.fragment or not parts.path or len(parts.path) > 500:
+            return
+        try:
+            validate_paths([parts.path])
+        except ValueError:
+            return
+        observed_posts.add(parts.path)
+
     if not paths:
-        show("Navigate to the next application step manually in this tab. Networking remains disabled; server-backed transitions may not work. Do not submit.")
-        return _wait_for_transition(page, ask=ask, show=show)
+        show("In Chromium, click Next or Save and Continue on the application form. Wait until the next page is fully visible before choosing Continue here. Networking is disabled; server-backed transitions may fail. If the form stays unchanged, the dashboard will offer navigation recovery. Do not submit.")
+        if observed_posts is not None:
+            observed_posts.clear()
+            page.on("request", observe)
+        try:
+            return _wait_for_transition(page, ask=ask, show=show)
+        finally:
+            if observed_posts is not None:
+                page.remove_listener("request", observe)
     with _restricted_online(context, page, host, paths, ask=ask, show=show,
                             upload_expectation=upload_expectation) as authorized:
         if not authorized:

@@ -245,7 +245,13 @@ class MultiPageIntegrationTests(unittest.TestCase):
     def test_approved_offline_next_gets_fresh_plan_without_manual_handoff(self):
         self._same_url_steps(auto_next=True)
 
-    def _same_url_steps(self, *, auto_next):
+    def test_premature_continue_recovers_in_same_chromium_session(self):
+        self._same_url_steps(auto_next=False, retry_first=True)
+
+    def test_server_backed_next_recovers_with_separate_exact_path_consent(self):
+        self._same_url_steps(auto_next=False, server_backed=True)
+
+    def _same_url_steps(self, *, auto_next, retry_first=False, server_backed=False):
         import os
         from unittest.mock import patch
         from playwright.sync_api import sync_playwright
@@ -261,7 +267,17 @@ class MultiPageIntegrationTests(unittest.TestCase):
           <div id="step2" hidden><label for="second">Last name</label>
           <input id="second" required><button id="submit" type="button"
           onclick="window.submitted=true">Submit</button></div>"""
-        decisions = iter(["APPROVE", "REVIEWED", "NEXT"] + (["CLICK NEXT"] if auto_next else []) + ["APPROVE", "REVIEWED"])
+        if server_backed:
+            fixture = fixture.replace(
+                "document.getElementById('step1').hidden=true;document.getElementById('step2').hidden=false",
+                "window.transitionDone=false;fetch('/api/next',{method:'POST'}).then(r=>{if(r.ok){"
+                "document.getElementById('step1').hidden=true;document.getElementById('step2').hidden=false"
+                "}}).catch(()=>{}).finally(()=>window.transitionDone=true)")
+        recovery = (["ONLINE", "/api/next", "TRANSMIT"] if server_backed else ["RETRY"] if retry_first else [])
+        decisions = iter(["APPROVE", "REVIEWED", "NEXT"] + (["CLICK NEXT"] if auto_next else [])
+                         + recovery + ["APPROVE", "REVIEWED"])
+        handoffs = []
+        requests = []
         plans = []
 
         def draft(client, schema, model, *, permitted, show):
@@ -285,14 +301,36 @@ class MultiPageIntegrationTests(unittest.TestCase):
 
                 def human_next(current, *, ask, show):
                     self.assertIs(current, page)
-                    self.assertFalse(page.evaluate("navigator.onLine"))
+                    online = bool(page.evaluate("navigator.onLine"))
+                    handoffs.append(online)
+                    self.assertEqual(online, server_backed and len(handoffs) == 2)
                     self.assertEqual(page.locator("#first").input_value(), "Alex")
                     self.assertTrue(page.locator("#step2").is_hidden())
+                    self.assertEqual(len(plans), 1)  # no duplicate draft on retry
+                    if retry_first and len(handoffs) == 1:
+                        return True  # user clicked Continue prematurely
                     # Only the simulated human (this test) clicks Next.
                     page.locator("#next").click()
+                    if server_backed:
+                        page.wait_for_function("window.transitionDone === true")
+                        self.assertEqual(page.locator("#step2").is_visible(), online)
                     return True
 
+                def offline_fixture_response(route, host, paths, *args):
+                    # Synthetic response, no external server. The real
+                    # restricted-online gate and Playwright routing are active.
+                    from job_application_agent.online_handoff import permitted_request
+                    request = route.request
+                    if request.method != "POST":
+                        route.abort()
+                        return
+                    self.assertTrue(permitted_request(request.method, request.url, host, paths))
+                    self.assertEqual(request.url, "https://jobs.example.com/api/next")
+                    requests.append(request.method)
+                    route.fulfill(status=200, body="ok")
+
                 with (
+                    patch("job_application_agent.online_handoff.route_manual", side_effect=offline_fixture_response),
                     patch("job_application_agent.approved_executor.draft_discovered_plan", side_effect=draft),
                     patch("job_application_agent.online_handoff._wait_for_transition", side_effect=human_next) as handoff,
                 ):
@@ -310,7 +348,9 @@ class MultiPageIntegrationTests(unittest.TestCase):
                 if auto_next:
                     handoff.assert_not_called()
                 else:
-                    handoff.assert_called_once()
+                    self.assertEqual(handoff.call_count, 2 if retry_first or server_backed else 1)
+                self.assertEqual(requests, ["POST"] if server_backed else [])
+                self.assertEqual(len(plans), 2)
                 self.assertNotEqual(plans[0].snapshot_id, plans[1].snapshot_id)
                 self.assertEqual(plans[0].actions[0].field, plans[1].actions[0].field)
                 self.assertEqual(page.locator("#second").input_value(), "Example")

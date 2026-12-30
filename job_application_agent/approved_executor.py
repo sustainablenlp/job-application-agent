@@ -157,6 +157,7 @@ def execute_offline(page, schema, plan, permitted, pdf, *, observe=None):
 
 
 MAX_PAGES = 10
+MAX_NAVIGATION_RETRIES = 3
 
 
 def validate_page_limit(max_pages):
@@ -330,6 +331,8 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
     reviewed = []
     learned_pages = []
     latest_evidence = configured
+    navigation_paths = online_paths
+    observed_posts = set()
 
     def learn(question, value):
         nonlocal latest_evidence
@@ -340,20 +343,85 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
 
     for number in range(1, max_pages + 1):
         with span("page") as page_trace:
+            retries = 0
+            while True:
+                with span("discovery") as discovery:
+                    schema = snapshot_after_handoff(context, page, host, url, already_isolated=number > 1)
+                    if schema.blockers or not schema.fields:
+                        if capture is not None:
+                            capture.start_page().discovered(schema, "incomplete")
+                        raise ManagedError("Incomplete discovery; no actions performed on this page.")
+                    # Ignore handoff notices and query/fragment tokens. Never
+                    # execute another plan for an already reviewed structure.
+                    signature = (schema.url, schema.fields)
+                    if signature not in seen:
+                        break
+                    discovery.finish("not_completed")
+                if capture is not None:
+                    capture.phase("page_navigation")
+                show("The browser still shows an already reviewed application page (no distinct form detected). "
+                     "No new plan or browser actions were performed. Your confirmed answers are saved. "
+                     "Check validation messages and navigate to the next step in Chromium before continuing. "
+                     "Server-backed transitions may require separately authorized online requests.")
+                with span("navigation") as navigation:
+                    while True:
+                        limited = retries >= MAX_NAVIGATION_RETRIES
+                        prompt = (prompts.NAVIGATION_RECOVERY_LIMIT_PROMPT if limited else
+                                  prompts.NAVIGATION_RECOVERY_OFFLINE_PROMPT if auto_next else
+                                  prompts.NAVIGATION_RECOVERY_PROMPT)
+                        decision = ask(prompt).strip().upper()
+                        if decision == "FINISH":
+                            navigation.finish("not_completed")
+                            page_trace.finish("not_completed")
+                            return reviewed
+                        if decision == "CANCEL":
+                            navigation.finish("cancelled")
+                            page_trace.finish("cancelled")
+                            return None
+                        if not limited and decision == "RETRY":
+                            break
+                        if not limited and not auto_next and decision == "ONLINE":
+                            show("Only exact verified same-host POST paths are permitted; no queries, redirects "
+                                 "or unrestricted networking. Authorized requests may autosave applicant data. "
+                                 "This allowlist is for manual page transitions in this attempt only, not final handoff.")
+                            if navigation_paths:
+                                show("Current transition allowlist: " + repr(sorted(navigation_paths)))
+                            if observed_posts:
+                                show("Observed exact POST path candidates from the offline navigation attempt "
+                                     "(unverified; authorize only endpoints you trust):")
+                                for path in sorted(observed_posts):
+                                    show(path)
+                            else:
+                                show("No eligible POST paths were observed during offline navigation. "
+                                     "Use the site's verified exact endpoint paths; do not guess.")
+                            raw = ask(prompts.NAVIGATION_PATHS_PROMPT).strip()
+                            if not raw:
+                                continue
+                            paths = [path.strip() for path in raw.splitlines() if path.strip()]
+                            try:
+                                if not paths or len(raw) > 4000 or len(paths) > 20 or any(len(p) > 500 for p in paths):
+                                    raise ValueError
+                                checked = validate_post_paths(paths)
+                                if upload_expectation is not None and upload_expectation.contract.path not in checked:
+                                    raise ValueError
+                            except ValueError:
+                                show("Invalid or incomplete endpoint allowlist. Use exact absolute paths only; "
+                                     "include any configured receipt endpoint. Networking remains disabled.")
+                                continue
+                            navigation_paths = checked
+                            break
+                        show("Choose one of the displayed navigation recovery decisions.")
+                    retries += 1
+                    # A recovery attempt is always human navigation, never an
+                    # automatic replay of the earlier click. TRANSMIT remains
+                    # mandatory if any network endpoints are authorized.
+                    moved = manual_transition(context, page, host, navigation_paths, ask=ask, show=show,
+                                              upload_expectation=upload_expectation, observed_posts=observed_posts)
+                    if not moved:
+                        navigation.finish("cancelled")
+                        page_trace.finish("cancelled")
+                        return None
             feedback = capture.start_page() if capture is not None else None
-            with span("discovery"):
-                schema = snapshot_after_handoff(context, page, host, url, already_isolated=number > 1)
-            if schema.blockers or not schema.fields:
-                if feedback is not None:
-                    feedback.discovered(schema, "incomplete")
-                raise ManagedError("Incomplete discovery; no actions performed on this page.")
-            # Ignore handoff notices and query/fragment tokens. Repeated structural
-            # snapshots (including revisiting an earlier step) are not new pages.
-            signature = (schema.url, schema.fields)
-            if signature in seen:
-                if feedback is not None:
-                    feedback.discovered(schema, "repeated")
-                raise ManagedError("Repeated application page; stopped without executing another plan.")
             seen.add(signature)
             if feedback is not None:
                 feedback.discovered(schema, "complete")
@@ -384,8 +452,8 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                 if auto_next:
                     moved = click_next_offline(context, page, host, schema, ask=ask, show=show)
                 else:
-                    moved = manual_transition(context, page, host, online_paths, ask=ask, show=show,
-                                              upload_expectation=upload_expectation)
+                    moved = manual_transition(context, page, host, navigation_paths, ask=ask, show=show,
+                                              upload_expectation=upload_expectation, observed_posts=observed_posts)
                 if not moved:
                     navigation.finish("cancelled")
                     page_trace.finish("cancelled")

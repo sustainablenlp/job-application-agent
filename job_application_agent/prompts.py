@@ -214,6 +214,14 @@ CLICK_NEXT_PROMPT = 'CLICK NEXT to perform one offline navigation click, or CANC
 
 TRANSMIT_PROMPT = 'Type TRANSMIT to authorize these requests and take manual control, or CANCEL: '
 
+NAVIGATION_RECOVERY_PROMPT = 'Still on a reviewed page: RETRY manual navigation, ONLINE to configure restricted online navigation, FINISH preparation, or CANCEL: '
+
+NAVIGATION_RECOVERY_OFFLINE_PROMPT = 'Still on a reviewed page: RETRY manual offline navigation, FINISH preparation, or CANCEL: '
+
+NAVIGATION_RECOVERY_LIMIT_PROMPT = 'Navigation retry limit reached: FINISH preparation or CANCEL: '
+
+NAVIGATION_PATHS_PROMPT = 'Enter verified exact same-host POST endpoint paths, one per line (blank to return): '
+
 TRANSITION_PROMPT = 'CONTINUE when the next application page is fully visible, or CANCEL: '
 
 LOCAL_FIXTURE_PROMPT = 'Confirm local synthetic fixture (type TEST): '

@@ -27,6 +27,9 @@ CHOICES = {
     prompts.NEXT_PAGE_PROMPT.format(navigation="offer an offline Next click"): ("NEXT", "FINISH", "CANCEL"),
     prompts.CLICK_NEXT_PROMPT: ("CLICK NEXT", "CANCEL"),
     prompts.TRANSITION_PROMPT: ("CONTINUE", "CANCEL"),
+    prompts.NAVIGATION_RECOVERY_PROMPT: ("RETRY", "ONLINE", "FINISH", "CANCEL"),
+    prompts.NAVIGATION_RECOVERY_OFFLINE_PROMPT: ("RETRY", "FINISH", "CANCEL"),
+    prompts.NAVIGATION_RECOVERY_LIMIT_PROMPT: ("FINISH", "CANCEL"),
     prompts.TRANSMIT_PROMPT: ("TRANSMIT", "CANCEL"),
     prompts.SAVE_ANSWER_PROMPT: ("SAVE", ""),
     prompts.SEMANTIC_SEARCH_CONFIRM: ("SEARCH", "ANSWER"),
@@ -50,6 +53,10 @@ CHECKPOINTS = {
     prompts.SEMANTIC_SEARCH_CONFIRM: "Semantic search consent",
     prompts.TRANSMIT_PROMPT: "Manual online authorization",
     prompts.TRANSITION_PROMPT: "Manual navigation",
+    prompts.NAVIGATION_RECOVERY_PROMPT: "Navigation recovery",
+    prompts.NAVIGATION_RECOVERY_OFFLINE_PROMPT: "Navigation recovery",
+    prompts.NAVIGATION_RECOVERY_LIMIT_PROMPT: "Navigation recovery",
+    prompts.NAVIGATION_PATHS_PROMPT: "Navigation allowlist",
     prompts.CLICK_NEXT_PROMPT: "Offline navigation approval",
 }
 

@@ -229,9 +229,11 @@ def route_manual(route, host, paths, diagnostics=None, receipt_verifier=None):
     return run(route, host, paths, diagnostics, receipt_verifier)
 
 
-def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
+def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None,
+                      observed_posts=None):
     from job_application_agent.online_handoff import manual_transition as run
-    return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation)
+    return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation,
+               observed_posts=observed_posts)
 
 
 def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None, cancelled=None):

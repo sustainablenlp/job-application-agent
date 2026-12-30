@@ -405,6 +405,34 @@ class UIHTTPTests(unittest.TestCase):
         final = self.wait(lambda s: not s["busy"])
         self.assertEqual({row["question"]: row["answer"] for row in final["profile"]["answers"]}["Languages"], "French")
 
+    def test_navigation_recovery_choices_and_checkpoint(self):
+        self.profile()
+
+        def recovering(*args, ask, show, **kwargs):
+            show("The browser still shows an already reviewed application page.")
+            if ask(prompts.NAVIGATION_RECOVERY_PROMPT) != "ONLINE":
+                return False
+            self.assertEqual(ask(prompts.NAVIGATION_PATHS_PROMPT), "/api/next")
+            if ask(prompts.TRANSMIT_PROMPT) != "TRANSMIT":
+                return False
+            return ask(prompts.TRANSITION_PROMPT) == "CONTINUE"
+
+        self.runner.side_effect = recovering
+        run_id = self.post("/api/applications", {"url": "https://jobs.example.com/app"})["id"]
+        state = self.wait(lambda s: s["run"]["prompt"] is not None)
+        self.assertTrue(state["busy"])
+        prompt = state["run"]["prompt"]
+        self.assertEqual(prompt["choices"], ["RETRY", "ONLINE", "FINISH", "CANCEL"])
+        self.assertEqual(state["applications"][0]["runs"][0]["stage"], "Navigation recovery")
+        self.assertEqual(self.request("/api/respond", {
+            "run_id": run_id, "prompt_id": prompt["id"], "value": "TRANSMIT"})[0], 400)
+        self.answer("ONLINE")
+        self.answer("/api/next")
+        self.answer("TRANSMIT")
+        self.answer("CONTINUE")
+        final = self.wait(lambda s: not s["busy"])
+        self.assertEqual(final["run"]["status"], "prepared")
+
     def test_execution_failure_reports_field_and_tracker_checkpoint(self):
         self.profile()
 
