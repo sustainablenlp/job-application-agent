@@ -3,6 +3,10 @@
 import json
 from hashlib import sha256
 from types import MappingProxyType
+from typing import ClassVar, Literal
+
+from pydantic import Field
+from job_application_agent.tool_contracts import ToolModel
 
 BASELINE = "baseline-v1"
 BASE_INSTRUCTIONS = (
@@ -223,9 +227,48 @@ NAVIGATION_RECOVERY_OFFLINE_PROMPT = 'Still on a reviewed page: RETRY manual off
 
 NAVIGATION_RECOVERY_LIMIT_PROMPT = 'Navigation retry limit reached: FINISH preparation or CANCEL: '
 
-NAVIGATION_PATHS_PROMPT = 'Enter verified exact same-host POST endpoint paths, one per line (blank to return): '
+NAVIGATION_PATHS_PROMPT = ('No verified selection yet. DISCOVER to observe endpoints during offline navigation, '
+                           'enter verified exact same-host POST paths one per line, or blank to return: ')
 
 NAVIGATION_PATHS_REUSE_PROMPT = 'USE PATHS to review the displayed paths for this transition, EDIT PATHS to change them, or BACK: '
+
+NAVIGATION_CANDIDATE_TEXT = "Select endpoint candidates for review (none are preauthorized)."
+
+
+class NavigationEndpointCandidate(ToolModel):
+    id: str = Field(description="Local prompt-scoped selection ID.")
+    path: str = Field(min_length=1, max_length=500, description="Exact same-host POST path, without query or fragment.")
+    source: Literal["observed", "previous"]
+
+
+class NavigationEndpointPrompt(ToolModel):
+    """Structured local-only candidate picker; the CLI can render the same choices."""
+    text: ClassVar[str] = NAVIGATION_CANDIDATE_TEXT
+    candidates: tuple[NavigationEndpointCandidate, ...] = Field(min_length=1, max_length=40)
+
+    @classmethod
+    def from_paths(cls, current, observed):
+        paths = [(path, "previous") for path in sorted(set(current))]
+        paths += [(path, "observed") for path in sorted(set(observed) - set(current))]
+        return cls(candidates=tuple(NavigationEndpointCandidate(id=f"p{i:02d}", path=path, source=source)
+                                    for i, (path, source) in enumerate(paths, 1)))
+
+    def selected_paths(self, value):
+        if not isinstance(value, str) or not value.startswith("SELECT "):
+            raise ValueError("Select listed candidate IDs.")
+        ids = value.removeprefix("SELECT ").split()
+        choices = {candidate.id: candidate.path for candidate in self.candidates}
+        if not ids or len(ids) > 20 or len(ids) != len(set(ids)) or any(key not in choices for key in ids):
+            raise ValueError("Select one to twenty distinct listed candidates.")
+        return [choices[key] for key in ids]
+
+    def __str__(self):
+        rows = "\n".join(f"  {c.id}: {c.path} ({'observed; unverified' if c.source == 'observed' else 'previous proposal'})"
+                         for c in self.candidates)
+        return (f"{self.text}\n{rows}\n"
+                "Type SELECT followed by the IDs you verify (e.g. SELECT p01 p02), "
+                "EDIT PATHS for manual entry, DISCOVER for offline observation, or BACK: ")
+
 
 TRANSITION_PROMPT = 'CONTINUE when the next application page is fully visible, CHECK if navigation failed or the page is unchanged, or CANCEL: '
 

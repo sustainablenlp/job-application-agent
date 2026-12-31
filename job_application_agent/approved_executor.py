@@ -372,24 +372,36 @@ def _next_page_decision(ask, show, *, auto_next=False):
         show("Choose one of the displayed page navigation decisions.")
 
 
+_DISCOVER_PATHS = object()
+
+
 def _configure_transition_paths(current, observed, upload_expectation, *, ask, show):
     """Review proposed paths while still offline; never authorize requests here."""
     show("Only exact verified same-host POST paths are permitted; no queries, redirects "
          "or unrestricted networking. Authorized requests may autosave applicant data. "
          "This selection is for manual page transitions in this attempt only, not final handoff.")
-    if current:
+    if observed:
+        show("Select only endpoints you trust. Observed candidates are unverified; previous paths are proposals, "
+             "not automatic authorization. Nothing will be transmitted until a separate consent.")
+        prompt = prompts.NavigationEndpointPrompt.from_paths(current, observed)
+        while True:
+            decision = ask(prompt).strip()
+            if decision.upper() == "BACK":
+                return None
+            if decision.upper() == "DISCOVER":
+                return _DISCOVER_PATHS
+            if decision.upper() == "EDIT PATHS":
+                raw = ask(prompts.NAVIGATION_PATHS_PROMPT).strip()
+                break
+            try:
+                raw = "\n".join(prompt.selected_paths(decision))
+                break
+            except ValueError:
+                show("Select one to twenty distinct displayed endpoints, edit paths, discover, or return.")
+    elif current:
         show("Current proposed transition allowlist (review before reuse):")
         for path in sorted(current):
             show(path)
-    if observed:
-        show("Observed additional exact POST path candidates from the last manual navigation attempt "
-             "(unverified; authorize only endpoints you trust):")
-        for path in sorted(observed):
-            show(path)
-    elif not current:
-        show("No eligible POST paths have been observed for this page. Enter verified exact endpoint "
-             "paths only, or go back and choose offline navigation to diagnose an unknown endpoint. Do not guess.")
-    if current:
         while True:
             decision = ask(prompts.NAVIGATION_PATHS_REUSE_PROMPT).strip().upper()
             if decision == "BACK":
@@ -402,7 +414,12 @@ def _configure_transition_paths(current, observed, upload_expectation, *, ask, s
                 break
             show("Choose USE PATHS, EDIT PATHS or BACK.")
     else:
+        show("No eligible POST paths have been observed for this page. Choose Discover endpoints (offline) "
+             "and click Save and Continue yourself while isolated; the agent will observe any attempted "
+             "eligible requests without forwarding them. Alternatively enter known verified paths. Do not guess.")
         raw = ask(prompts.NAVIGATION_PATHS_PROMPT).strip()
+    if raw.upper() == "DISCOVER":
+        return _DISCOVER_PATHS
     if not raw:
         return None
     paths = [path.strip() for path in raw.splitlines() if path.strip()]
@@ -418,6 +435,12 @@ def _configure_transition_paths(current, observed, upload_expectation, *, ask, s
         return None
     return checked
 
+
+def _guide_endpoint_discovery(show):
+    show("Endpoint discovery only: networking remains blocked. In the application browser, click "
+         "Save and Continue once (not Submit). If a network error appears, choose Navigation failed / check page. "
+         "If a new client-side page appears, choose Next page is visible. Eligible attempted POST paths "
+         "will be offered for selection; no requests are authorized by discovery.")
 
 def prepare_pages(client, context, page, host, url, model, candidates, configured, pdf, *,
                   max_pages, online_paths, semantic_search, ask, show, upload_expectation=None, capture=None,
@@ -436,6 +459,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
     latest_evidence = configured
     navigation_paths = online_paths
     observed_posts = set()
+    review_discovered = False
 
     def learn(question, value):
         nonlocal latest_evidence
@@ -479,7 +503,16 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                         prompt = (prompts.NAVIGATION_RECOVERY_LIMIT_PROMPT if limited else
                                   prompts.NAVIGATION_RECOVERY_OFFLINE_PROMPT if auto_next else
                                   prompts.NAVIGATION_RECOVERY_PROMPT)
-                        decision = ask(prompt).strip().upper()
+                        # A user-requested diagnostic can show the picker immediately
+                        # after isolated discovery proves the same page is still visible.
+                        if review_discovered and observed_posts and not limited and not auto_next:
+                            decision = "ONLINE"
+                        else:
+                            if review_discovered and not observed_posts:
+                                show("No eligible POST paths observed. The site may not issue a request while offline, "
+                                     "or may use unsupported methods, queries or origins. Do not guess.")
+                            decision = ask(prompt).strip().upper()
+                        review_discovered = False
                         if decision == "FINISH":
                             navigation.record(decision="finish", transition_confirmed=False)
                             navigation.finish("not_completed")
@@ -498,7 +531,11 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                                 navigation_paths, observed_posts, upload_expectation, ask=ask, show=show)
                             if checked is None:
                                 continue
-                            navigation_paths = transition_paths = checked
+                            if checked is _DISCOVER_PATHS:
+                                decision, transition_paths, review_discovered = "DISCOVER", (), True
+                                _guide_endpoint_discovery(show)
+                            else:
+                                navigation_paths = transition_paths = checked
                             break
                         show("Choose one of the displayed navigation recovery decisions.")
                     retries += 1
@@ -518,6 +555,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                         return None
             # Observations belong to the previous page, not the newly discovered form.
             observed_posts.clear()
+            review_discovered = False
             feedback = capture.start_page() if capture is not None else None
             seen.add(signature)
             if feedback is not None:
@@ -549,7 +587,11 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                             navigation_paths, observed_posts, upload_expectation, ask=ask, show=show)
                         if checked is None:
                             continue
-                        navigation_paths = transition_paths = checked
+                        if checked is _DISCOVER_PATHS:
+                            decision, transition_paths, review_discovered = "DISCOVER", (), True
+                            _guide_endpoint_discovery(show)
+                        else:
+                            navigation_paths = transition_paths = checked
                     else:
                         transition_paths = ()
                     break

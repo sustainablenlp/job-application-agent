@@ -254,7 +254,10 @@ class MultiPageIntegrationTests(unittest.TestCase):
     def test_server_backed_next_can_be_authorized_proactively_before_first_click(self):
         self._same_url_steps(auto_next=False, server_backed=True, proactive=True)
 
-    def _same_url_steps(self, *, auto_next, retry_first=False, server_backed=False, proactive=False):
+    def test_guided_discovery_selects_observed_endpoint_after_blocked_request(self):
+        self._same_url_steps(auto_next=False, server_backed=True, guided=True)
+
+    def _same_url_steps(self, *, auto_next, retry_first=False, server_backed=False, proactive=False, guided=False):
         import os
         from unittest.mock import patch
         from playwright.sync_api import sync_playwright
@@ -276,8 +279,11 @@ class MultiPageIntegrationTests(unittest.TestCase):
                 "window.transitionDone=false;fetch('/api/next',{method:'POST'}).then(r=>{if(r.ok){"
                 "document.getElementById('step1').hidden=true;document.getElementById('step2').hidden=false"
                 "}}).catch(()=>{}).finally(()=>window.transitionDone=true)")
-        first_navigation = (["ONLINE", "/api/next", "TRANSMIT"] if proactive else ["NEXT"])
-        recovery = (["ONLINE", "/api/next", "TRANSMIT"] if server_backed and not proactive else
+        from job_application_agent import prompts
+        first_navigation = (["ONLINE", "DISCOVER"] if guided else
+                            ["ONLINE", "/api/next", "TRANSMIT"] if proactive else ["NEXT"])
+        recovery = (["SELECT p01", "TRANSMIT"] if guided else
+                    ["ONLINE", "SELECT p01", "TRANSMIT"] if server_backed and not proactive else
                     ["RETRY"] if retry_first else [])
         decisions = iter(["APPROVE", "REVIEWED"] + first_navigation + (["CLICK NEXT"] if auto_next else [])
                          + recovery + ["APPROVE", "REVIEWED"])
@@ -334,6 +340,16 @@ class MultiPageIntegrationTests(unittest.TestCase):
                     requests.append(request.method)
                     route.fulfill(status=200, body="ok")
 
+                def ask_navigation(prompt):
+                    decision = next(decisions)
+                    if decision == "SELECT p01":
+                        self.assertIsInstance(prompt, prompts.NavigationEndpointPrompt)
+                        self.assertEqual([(c.path, c.source) for c in prompt.candidates],
+                                         [("/api/next", "observed")])
+                        self.assertFalse(page.evaluate("navigator.onLine"))
+                        self.assertEqual(requests, [])  # discovery forwarded nothing
+                    return decision
+
                 with (
                     patch("job_application_agent.online_handoff.route_manual", side_effect=offline_fixture_response),
                     patch("job_application_agent.approved_executor.draft_discovered_plan", side_effect=draft),
@@ -342,7 +358,7 @@ class MultiPageIntegrationTests(unittest.TestCase):
                     reviewed = prepare_pages(Mock(), context, page, "jobs.example.com", url, "gpt-6-luna",
                                              {}, {"First name": "Alex", "Last name": "Example"}, b"pdf",
                                              max_pages=2, online_paths=(), semantic_search=False,
-                                             ask=lambda _: next(decisions), show=Mock(), capture=capture, auto_next=auto_next)
+                                             ask=ask_navigation, show=Mock(), capture=capture, auto_next=auto_next)
                 self.assertEqual(reviewed, [{}, {}])
                 report = capture.finish("completed")
                 self.assertEqual(summarize_report(report)["locally_verified"], 2)
@@ -465,6 +481,73 @@ class ATSAdapterIntegrationTests(unittest.TestCase):
 
 
 class LocalUIBrowserIntegrationTests(unittest.TestCase):
+    def test_dashboard_navigation_picker_checks_only_operator_selected_endpoints(self):
+        import os
+        import threading
+        from types import SimpleNamespace
+        from playwright.sync_api import sync_playwright, expect
+        from job_application_agent import prompts
+        from job_application_agent.local_ui import UIHTTPServer
+        from job_application_agent.ui_runtime import LocalUI
+        from test_local_ui import synthetic_pdf
+
+        def runner(*args, ask, show, **kwargs):
+            self.assertEqual(ask(prompts.NAVIGATION_PATHS_PROMPT), "DISCOVER")
+            candidates = prompts.NavigationEndpointPrompt.from_paths(("/api/prior",), {"/api/next"})
+            paths = candidates.selected_paths(ask(candidates))
+            self.assertEqual(paths, ["/api/next"])
+            show("Allowed POST paths: " + ", ".join(paths))
+            return ask(prompts.TRANSMIT_PROMPT) == "TRANSMIT"
+
+        with TemporaryDirectory() as directory:
+            service = LocalUI(Path(directory), runner=runner,
+                              client_factory=lambda: SimpleNamespace(list_models=lambda: ["gpt-6-luna"]))
+            server = UIHTTPServer(service, 0)
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with sync_playwright() as pw:
+                    opts = {"headless": True}
+                    if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+                        opts["executable_path"] = executable
+                    browser = pw.chromium.launch(**opts)
+                    try:
+                        page = browser.new_page()
+                        errors = []
+                        page.on("pageerror", lambda error: errors.append(str(error)))
+                        page.goto(f"http://127.0.0.1:{server.server_port}")
+                        page.locator("#resume-file").set_input_files(
+                            {"name": "Resume.pdf", "mimeType": "application/pdf", "buffer": synthetic_pdf()})
+                        expect(page.locator("#resume-name")).to_have_text("Resume.pdf")
+                        page.locator("#answer-file").set_input_files(
+                            {"name": "answers.json", "mimeType": "application/json", "buffer": b"{}"})
+                        expect(page.locator("#profile-status")).to_have_text("Ready")
+                        page.locator("#job-url").fill("https://jobs.example.com/application")
+                        page.get_by_role("button", name="Start application", exact=True).click()
+                        page.get_by_role("button", name="Discover endpoints (offline)", exact=True).click(timeout=15000)
+                        prior = page.get_by_role("checkbox", name="Select /api/prior")
+                        observed = page.get_by_role("checkbox", name="Select /api/next")
+                        review = page.get_by_role("button", name="Review selected endpoints", exact=True)
+                        expect(prior).not_to_be_checked()
+                        expect(observed).not_to_be_checked()
+                        expect(review).to_be_disabled()
+                        expect(page.locator("#prompt-controls")).to_contain_text("Observed · unverified")
+                        observed.check()
+                        expect(review).to_be_enabled()
+                        review.click()
+                        expect(page.locator("#prompt-context")).to_contain_text("Allowed POST paths: /api/next")
+                        expect(page.locator("#prompt-context")).not_to_contain_text("/api/prior")
+                        page.get_by_role("button", name="Authorize manual online", exact=True).click()
+                        expect(page.locator("#history")).to_contain_text("Prepared offline")
+                        self.assertEqual(errors, [])
+                    finally:
+                        browser.close()
+            finally:
+                service.close()
+                server.shutdown()
+                server.server_close()
+                worker.join(timeout=5)
+
     def test_dashboard_profile_and_review_with_real_chromium_mocked_runner(self):
         """Actual UI clicks and fetches on loopback; no managed call or real ATS."""
         import os

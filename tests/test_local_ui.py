@@ -437,6 +437,43 @@ class UIHTTPTests(unittest.TestCase):
         final = self.wait(lambda s: not s["busy"])
         self.assertEqual(final["run"]["status"], "prepared")
 
+    def test_structured_candidate_prompt_is_nonce_bound_and_requires_separate_consent(self):
+        self.profile()
+
+        def selection(*args, ask, show, **kwargs):
+            self.assertEqual(ask(prompts.NAVIGATION_PATHS_PROMPT), "DISCOVER")
+            candidates = prompts.NavigationEndpointPrompt.from_paths(("/api/prior",), {"/api/next"})
+            selected = candidates.selected_paths(ask(candidates))
+            self.assertEqual(selected, ["/api/next"])
+            show("Selected for authorization: " + selected[0])
+            return ask(prompts.TRANSMIT_PROMPT) == "TRANSMIT"
+
+        self.runner.side_effect = selection
+        run_id = self.post("/api/applications", {"url": "https://jobs.example.com/app"})["id"]
+        state = self.wait(lambda s: s["run"]["prompt"] is not None)
+        self.assertEqual(state["run"]["prompt"]["kind"], "navigation_paths")
+        self.answer("DISCOVER")
+        state = self.wait(lambda s: s["run"]["prompt"] and s["run"]["prompt"].get("kind") == "navigation_candidates")
+        prompt = state["run"]["prompt"]
+        self.assertEqual(prompt["endpoint_candidates"], [
+            {"id": "p01", "path": "/api/prior", "source": "previous"},
+            {"id": "p02", "path": "/api/next", "source": "observed"},
+        ])
+        self.assertEqual(state["applications"][0]["runs"][0]["stage"], "Navigation candidate selection")
+        for invalid in ("TRANSMIT", "SELECT p99", "SELECT p02 p02", "SELECT", "/api/next"):
+            self.assertEqual(self.request("/api/respond", {
+                "run_id": run_id, "prompt_id": prompt["id"], "value": invalid})[0], 400)
+        self.answer("SELECT p02")
+        state = self.wait(lambda s: s["run"]["prompt"] and s["run"]["prompt"]["text"] == prompts.TRANSMIT_PROMPT)
+        self.assertIn("/api/next", " ".join(state["run"]["prompt"]["context"]))
+        self.assertNotIn("/api/prior", " ".join(state["run"]["prompt"]["context"]))
+        self.assertEqual(self.request("/api/respond", {
+            "run_id": run_id, "prompt_id": prompt["id"], "value": "TRANSMIT"})[0], 400)
+        self.answer("TRANSMIT")
+        final = self.wait(lambda s: not s["busy"])
+        self.assertEqual(final["run"]["status"], "prepared")
+        self.assertNotIn("/api/next", json.dumps(final["applications"]))
+
     def test_navigation_recovery_choices_and_checkpoint(self):
         self.profile()
 

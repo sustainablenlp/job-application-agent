@@ -370,6 +370,66 @@ class MultiPageTests(unittest.TestCase):
         self.assertEqual([c.args[3] for c in self.transition.call_args_list],
                          [frozenset({"/api/next"}), frozenset({"/api/next"}), frozenset({"/api/another"})])
 
+    def test_guided_discovery_offers_candidates_without_authorizing_them(self):
+        first, second = form("First"), form("Second")
+        self.snapshots.side_effect = [first, first, second]
+        decisions = iter(["RESOLVE", "one", "APPROVE", "REVIEWED", "ONLINE", "DISCOVER",
+                          "SELECT p02", "RESOLVE", "two", "APPROVE", "REVIEWED"])
+        seen = []
+
+        def transition(*args, observed_posts, **kwargs):
+            seen.append(args[3])
+            if not args[3]:
+                observed_posts.update({"/api/not-selected", "/api/selected"})
+            return True
+
+        def ask(message):
+            if isinstance(message, prompts.NavigationEndpointPrompt):
+                self.assertEqual(seen, [()])
+                self.assertEqual([(c.id, c.path, c.source) for c in message.candidates], [
+                    ("p01", "/api/not-selected", "observed"), ("p02", "/api/selected", "observed")])
+            return next(decisions)
+
+        self.transition.side_effect = transition
+        result = prepare_pages(self.client, self.context, self.page, "jobs.example.com", URL, MODEL, {}, {}, b"pdf",
+                               max_pages=2, online_paths=(), semantic_search=False, ask=ask, show=self.show)
+        self.assertEqual(result, [{"First": "one"}, {"Second": "two"}])
+        self.assertEqual(seen, [(), frozenset({"/api/selected"})])
+        self.assertEqual(self.execute.call_count, 2)
+        self.page.click.assert_not_called()
+
+    def test_discovery_without_candidates_stays_in_recovery(self):
+        first = form("First")
+        result = self.run_pages([first, first], [
+            "RESOLVE", "one", "APPROVE", "REVIEWED", "ONLINE", "DISCOVER", "FINISH",
+        ])
+        self.assertEqual(result, [{"First": "one"}])
+        self.transition.assert_called_once()
+        self.assertEqual(self.transition.call_args.args[3], ())
+        self.assertTrue(any("No eligible POST paths observed" in str(c) for c in self.show.call_args_list))
+
+    def test_candidate_selection_rejects_unknown_duplicate_unselected_and_unsafe_paths(self):
+        from job_application_agent.approved_executor import _configure_transition_paths
+        ask = Mock(side_effect=["SELECT p99", "SELECT p01 p01", "SELECT p02"])
+        result = _configure_transition_paths(("/api/previous",), {"/api/observed"}, None, ask=ask, show=self.show)
+        self.assertEqual(result, frozenset({"/api/observed"}))
+        self.assertEqual(ask.call_count, 3)
+        self.assertIsNone(_configure_transition_paths((), {"/api/unsafe?secret=x"}, None,
+                                                      ask=lambda _: "SELECT p01", show=self.show))
+        self.assertIsNone(_configure_transition_paths((), {"/api/observed"}, None,
+                                                      ask=lambda _: "BACK", show=self.show))
+
+    def test_candidate_manual_edit_fallback_and_receipt_requirement(self):
+        from job_application_agent.approved_executor import _configure_transition_paths
+        from types import SimpleNamespace
+        expectation = SimpleNamespace(contract=SimpleNamespace(path="/api/receipt"))
+        self.assertIsNone(_configure_transition_paths(("/api/receipt",), {"/api/next"}, expectation,
+                                                      ask=lambda _: "SELECT p02", show=self.show))
+        ask = Mock(side_effect=["EDIT PATHS", "/api/receipt\n/api/next"])
+        self.assertEqual(_configure_transition_paths(("/api/receipt",), {"/api/next"}, expectation,
+                                                     ask=ask, show=self.show),
+                         frozenset({"/api/receipt", "/api/next"}))
+
     def test_proactive_invalid_paths_or_back_never_trigger_transition(self):
         self.assertEqual(self.run_pages([form("First")], [
             "RESOLVE", "one", "APPROVE", "REVIEWED", "ONLINE", "https://other.example/api",

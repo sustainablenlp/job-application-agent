@@ -228,15 +228,50 @@ function renderPrompt(run) {
   context.replaceChildren(...prompt.context.map(text => node("pre", text)));
   const controls = el("prompt-controls"); controls.replaceChildren();
   const submit = value => action(async () => {
-    controls.querySelectorAll("button,textarea").forEach(input => input.disabled = true);
+    const inputs = [...controls.querySelectorAll("button,textarea,input")];
+    const wasDisabled = inputs.map(input => input.disabled);
+    inputs.forEach(input => input.disabled = true);
     try {
       await api("/api/respond", {run_id: run.id, prompt_id: prompt.id, value});
     } catch (e) {
-      controls.querySelectorAll("button,textarea").forEach(input => input.disabled = false);
+      inputs.forEach((input, index) => input.disabled = wasDisabled[index]);
       throw e;
     }
   });
-  if (prompt.choices) {
+  if (prompt.kind === "navigation_candidates") {
+    const fieldset = node("fieldset", "", "endpoint-picker");
+    fieldset.append(node("legend", "POST endpoint candidates"));
+    const choices = [];
+    for (const candidate of prompt.endpoint_candidates) {
+      const label = node("label", "", "endpoint-choice");
+      const checkbox = node("input"); checkbox.type = "checkbox";
+      checkbox.value = candidate.id;
+      checkbox.setAttribute("aria-label", "Select " + candidate.path);
+      const info = node("div");
+      info.append(node("code", candidate.path), node("div",
+        candidate.source === "observed" ? "Observed · unverified" : "Previous proposal · review again", "muted"));
+      label.append(checkbox, info);
+      choices.push(checkbox);
+      fieldset.append(label);
+    }
+    const selected = () => choices.filter(input => input.checked).map(input => input.value);
+    const count = node("p", "0 selected", "muted endpoint-count");
+    const review = responseButton("Review selected endpoints", "primary", () => {
+      const ids = selected();
+      if (ids.length > 0 && ids.length <= 20) submit("SELECT " + ids.join(" "));
+    });
+    const sync = () => {
+      const size = selected().length;
+      review.disabled = size === 0 || size > 20;
+      count.textContent = size + " selected" + (size > 20 ? " · maximum 20" : "");
+    };
+    choices.forEach(input => input.addEventListener("change", sync));
+    sync();
+    controls.append(fieldset, count, review,
+      responseButton("Enter paths manually", "secondary", () => submit("EDIT PATHS")),
+      responseButton("Discover more (offline)", "secondary", () => submit("DISCOVER")),
+      responseButton("Back", "secondary", () => submit("BACK")));
+  } else if (prompt.choices) {
     prompt.choices.filter(value => value !== "REVISE").forEach((value, index) => controls.append(responseButton(
       value === "CONTINUE" && prompt.text.startsWith("CONTINUE when the next application page")
         ? "Next page is visible" : value === "NEXT" && prompt.choices.includes("ONLINE")
@@ -258,11 +293,24 @@ function renderPrompt(run) {
       controls.append(feedback, revise);
     }
   } else {
-    const paths = prompt.text.startsWith("Enter verified exact same-host POST endpoint paths");
-    const input = node("textarea"); input.placeholder = paths ? "/api/application/next" : "Enter an answer or source reference…";
-    input.maxLength = 4000; input.setAttribute("aria-label", paths ? "Navigation POST paths" : "Your answer");
-    controls.append(input, responseButton(paths ? "Review online permission" : "Send answer", "primary", () => submit(input.value)),
-      responseButton(paths ? "Back" : "Skip", "secondary", () => submit("")));
+    const paths = prompt.kind === "navigation_paths";
+    if (paths) {
+      controls.append(responseButton("Discover endpoints (offline)", "primary", () => submit("DISCOVER")));
+      const manual = node("details", "", "endpoint-manual");
+      manual.append(node("summary", "Enter verified paths manually"));
+      const input = node("textarea"); input.placeholder = "/api/application/next";
+      input.maxLength = 4000; input.setAttribute("aria-label", "Navigation POST paths");
+      const review = responseButton("Review online permission", "secondary", () => submit(input.value));
+      review.disabled = true;
+      input.addEventListener("input", () => { review.disabled = !input.value.trim(); });
+      manual.append(input, review);
+      controls.append(manual, responseButton("Back", "secondary", () => submit("")));
+    } else {
+      const input = node("textarea"); input.placeholder = "Enter an answer or source reference…";
+      input.maxLength = 4000; input.setAttribute("aria-label", "Your answer");
+      controls.append(input, responseButton("Send answer", "primary", () => submit(input.value)),
+        responseButton("Skip", "secondary", () => submit("")));
+    }
   }
 }
 function renderRun(run, busy) {

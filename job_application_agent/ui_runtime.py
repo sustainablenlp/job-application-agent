@@ -59,6 +59,7 @@ CHECKPOINTS = {
     prompts.NAVIGATION_RECOVERY_LIMIT_PROMPT: "Navigation recovery",
     prompts.NAVIGATION_PATHS_PROMPT: "Navigation allowlist",
     prompts.NAVIGATION_PATHS_REUSE_PROMPT: "Navigation allowlist",
+    prompts.NAVIGATION_CANDIDATE_TEXT: "Navigation candidate selection",
     prompts.NEXT_PAGE_MANUAL_PROMPT: "Page navigation choice",
     prompts.NEXT_PAGE_PROMPT.format(navigation="offer an offline Next click"): "Page navigation choice",
     prompts.CLICK_NEXT_PROMPT: "Offline navigation approval",
@@ -77,6 +78,7 @@ class RunBridge:
         self.model = model
         self._condition = threading.Condition()
         self._pending = None
+        self._candidate_prompt = None
         self._reply = _UNSET
         self._events = deque()
         self._event_bytes = 0
@@ -116,9 +118,17 @@ class RunBridge:
             self._check()
             if self._pending is not None:
                 raise ManagedError("Concurrent UI prompts are not supported.")
-            pending = {"id": uuid4().hex, "text": message,
-                       "choices": list(CHOICES[message]) if message in CHOICES else None,
+            self._candidate_prompt = message if isinstance(message, prompts.NavigationEndpointPrompt) else None
+            text = self._candidate_prompt.text if self._candidate_prompt else message
+            pending = {"id": uuid4().hex, "text": text,
+                       "choices": list(CHOICES[text]) if text in CHOICES else None,
                        "context": list(self._context)}
+            if self._candidate_prompt:
+                pending["kind"] = "navigation_candidates"
+                pending["endpoint_candidates"] = [candidate.model_dump(mode="json")
+                                                  for candidate in self._candidate_prompt.candidates]
+            elif text == prompts.NAVIGATION_PATHS_PROMPT:
+                pending["kind"] = "navigation_paths"
             self._context, self._context_bytes = [], 0
             self._pending = pending
             self._reply = _UNSET
@@ -129,6 +139,7 @@ class RunBridge:
                 if remaining <= 0:
                     self._cancelled = True
                     self._pending = None
+                    self._candidate_prompt = None
                     raise RunCancelled("UI prompt timed out.")
                 self._condition.wait(remaining)
             self._check()
@@ -147,8 +158,11 @@ class RunBridge:
                            and value.startswith("REVISE ") and bool(value[7:].strip()))
             if choices is not None and value not in choices and not is_feedback:
                 raise ValueError("Choose one of the displayed decisions.")
+            if self._candidate_prompt and value not in {"BACK", "EDIT PATHS", "DISCOVER"}:
+                self._candidate_prompt.selected_paths(value)
             self._reply = value
             self._pending = None
+            self._candidate_prompt = None
             self._condition.notify_all()
 
     def cancel(self):
@@ -156,12 +170,14 @@ class RunBridge:
             if self._status == "running":
                 self._cancelled = True
                 self._pending = None
+                self._candidate_prompt = None
                 self._condition.notify_all()
 
     def finish(self, status, message):
         with self._condition:
             self._status = status
             self._pending = None
+            self._candidate_prompt = None
             self._reply = _UNSET
             self._context, self._context_bytes = [], 0
             self._sequence += 1
@@ -354,7 +370,8 @@ class LocalUI:
 
     def _work(self, bridge, application_id, url, options, run_digest):
         def ask(message):
-            if stage := CHECKPOINTS.get(message):
+            text = message.text if isinstance(message, prompts.NavigationEndpointPrompt) else message
+            if stage := CHECKPOINTS.get(text):
                 self.store.checkpoint(bridge.id, stage=stage)
             return bridge.ask(message)
 

@@ -13,7 +13,7 @@ ACTIONS = frozenset({"fill", "upload", "select", "aria_select", "check", "skip",
 ATS = frozenset({"generic", "workday", "greenhouse", "lever", "ashby", "other"})
 CACHE = frozenset({"new", "updated", "unchanged", "refresh_required"})
 DECISIONS = frozenset({"approve", "revise", "cancel", "decline", "continue", "finish",
-                       "next", "retry", "online", "apply", "back", "skip", "other"})
+                       "next", "retry", "online", "discover", "apply", "back", "skip", "other"})
 FAILURES = frozenset({"incomplete_discovery", "repeat_snapshot", "page_changed", "form_changed",
                       "control_missing_or_ambiguous", "control_hidden", "control_disabled",
                       "unsupported_control", "control_not_editable", "playwright_timeout",

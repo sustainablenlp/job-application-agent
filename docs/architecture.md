@@ -500,32 +500,33 @@ Workday Save and Continue and other server-backed transitions may return a netwo
 ```mermaid
 flowchart TD
     A["Reviewed page"] --> Q{"Navigation decision (offline browser)"}
-    Q -->|ONLINE| G["Review verified exact same-host POST paths; reuse or edit"]
+    Q -->|ONLINE| G["Choose verified candidate paths, reuse or edit"]
+    G -->|DISCOVER| B1["Human offline navigation; observe blocked requests"]
     G -->|Back or invalid| Q
     G --> H{"Explicit TRANSMIT?"}
     H -->|Yes| B["Human controls Save and Continue with restricted networking"]
     H -->|Cancel| X["Stop safely"]
-    Q -->|NEXT| B1["Human offline navigation"]
+    Q -->|NEXT| B1
     B --> C["CONTINUE if visible / CHECK if failure; re-isolate"]
     B1 --> C
     C --> D{"Distinct complete form?"}
     D -->|Yes| E["Fresh planning and approval"]
     D -->|Incomplete or unsafe origin| X
-    D -->|Already reviewed| F{"Navigation recovery"}
+    D -->|Already reviewed| F{"Navigation recovery / candidates after DISCOVER"}
     F -->|RETRY offline| B1
-    F -->|ONLINE| G
+    F -->|"ONLINE or discovered candidates available after DISCOVER"| G
     F -->|FINISH| I["Finish with previously reviewed pages"]
     F -->|CANCEL| X
     Q -->|FINISH| I
     Q -->|CANCEL| X
 ```
 
-- Choosing ONLINE only opens the local path configuration/review, with networking still offline. If previous paths are available, USE PATHS or EDIT PATHS; BACK or blank/invalid input returns to the navigation decision. TRANSMIT is separate and required for **every** restricted online transition. NEXT and RETRY always remain offline even with saved paths. No automated browser clicks in manual mode; human control only.
+- Choosing ONLINE only opens the local path configuration/review, with networking still offline. When no candidates are known, DISCOVER starts a guided human-controlled offline observation attempt; a repeated distinct-check with observed candidates goes straight to selection. USE PATHS or EDIT PATHS for previous proposals without additional observations; BACK or blank/invalid input returns to the navigation decision. TRANSMIT is separate and required for **every** restricted online transition. NEXT and RETRY always remain offline even with saved paths. No automated browser clicks in manual mode; human control only.
 - Same-host GET/HEAD and exact query-free verified POST paths are permitted only in the approved manual phase; no redirects, retries, other methods, origins, or unrestricted reconnect. Authorization may transmit applicant data immediately. Temporary transition paths can be reused within the attempt but are not persisted to tracker settings or propagated to the separate configured final handoff. Existing configured upload receipt endpoints must remain in a restricted transition allowlist.
-- During manual navigation, observe up to 20 bounded, query-free exact same-host POST path candidates not in the selected allowlist, without authorizing or forwarding those requests. These are transient local hints, cleared on a new attempt or distinct page; no request bodies, headers, query strings or paths go to the managed planner or LangSmith. If no verified path is available, an offline diagnostic attempt may surface candidates. Not every request is observable or supported; never guess endpoints.
+- During manual navigation, observe up to 20 bounded, query-free exact same-host POST path candidates not in the selected allowlist, without authorizing or forwarding those requests. These are transient local hints, cleared on a new attempt or distinct page; no request bodies, headers, query strings or paths go to the managed planner or LangSmith. If no verified path is available, an offline diagnostic attempt may surface candidates. A Pydantic `NavigationEndpointPrompt` serializes prompt-scoped IDs, exact paths and their source (observed or previous) to the local UI. The checkbox list is initially unselected; the CLI lists the same IDs. The nonce-bound response contains selected IDs, which are resolved against the exact prompt and validated again for bounds, syntax and configured receipt requirements. Manual entry and retry remain available; selected IDs do not authorize anything until the separate exact-host/path TRANSMIT prompt. No path values are stored in the tracker or exported to LangSmith. Some sites do not issue requests while offline, so not every request is observable or supported; never guess endpoints.
 - CONTINUE, labeled **Next page is visible**, is an operator acknowledgment rather than proof of navigation. CHECK, labeled **Navigation failed / check page**, requests isolated discovery without asserting success. Both re-isolate before any new snapshot or plan. The orchestrator compares the redacted URL and structural fields against all reviewed snapshots; incomplete/unsafe discovery still stops.
 - A repeated reviewed structure records discovery as `not_completed`; no duplicate plan/actions and no additional page slot consumed. The browser stays open. Recovery is bounded to three human-directed retries per intended next page; at the limit the user can FINISH or CANCEL. Finishing reviewed pages is not evidence of submission.
-- The dashboard uses Page navigation choice, Navigation allowlist, Manual online authorization, Manual navigation and Navigation recovery checkpoints. LangSmith records proposed, selected and actually authorized endpoint counts, selected network mode, online consent, CONTINUE/CHECK/CANCEL acknowledgment, discovery request, and distinct/repeated discovery outcome without endpoint paths. No new agent-callable browser capability is introduced.
+- The dashboard uses Page navigation choice, Navigation allowlist, Navigation candidate selection, Manual online authorization, Manual navigation and Navigation recovery checkpoints. LangSmith records proposed, selected and actually authorized endpoint counts, selected network mode, online consent, CONTINUE/CHECK/CANCEL acknowledgment, discovery request, and distinct/repeated discovery outcome without endpoint paths. No new agent-callable browser capability is introduced.
 
 ## 6. Research and verification
 

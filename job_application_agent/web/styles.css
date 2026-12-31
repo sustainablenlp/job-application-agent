@@ -16,3 +16,5 @@
 .help-tip:focus-visible{outline:3px solid #83c6b9;outline-offset:2px;border-radius:3px}
 .help-caption{display:none;position:absolute;top:calc(100% + 6px);left:-65px;width:min(245px,70vw);z-index:6;padding:9px 11px;border:1px solid var(--line);border-radius:7px;box-shadow:0 3px 12px #192d4720;background:var(--white);color:var(--ink);font-size:12px;font-weight:400;line-height:1.5}
 .help-tip:hover .help-caption,.help-tip:focus .help-caption{display:block}
+
+.endpoint-picker{flex-basis:100%;min-width:0;border:1px solid var(--line);border-radius:8px;padding:10px;background:#fff;max-height:320px;overflow:auto}.endpoint-picker legend{font-size:13px;font-weight:600;color:var(--ink)}.endpoint-choice{display:flex;align-items:flex-start;gap:9px;padding:9px 4px;cursor:pointer;border-bottom:1px solid var(--line)}.endpoint-choice:last-child{border-bottom:0}.endpoint-choice input{flex:none;margin-top:2px}.endpoint-choice div{min-width:0}.endpoint-choice code{font-size:12px;overflow-wrap:anywhere}.endpoint-count{flex-basis:100%;margin:0}.endpoint-manual{flex-basis:100%;padding:10px 0}.endpoint-manual textarea{margin:8px 0}
