@@ -239,6 +239,38 @@ class AriaListboxIntegrationTests(unittest.TestCase):
 
 
 class MultiPageIntegrationTests(unittest.TestCase):
+    def test_agent_next_target_rejects_final_and_ambiguous_controls(self):
+        import os
+        from dataclasses import replace
+        from playwright.sync_api import sync_playwright
+        from job_application_agent.browser_actions import _online_next_target
+        from job_application_agent.discovery import FormSchema
+
+        with sync_playwright() as pw:
+            opts = {"headless": True}
+            if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+                opts["executable_path"] = executable
+            browser = pw.chromium.launch(**opts)
+            try:
+                page = browser.new_page()
+                generic = FormSchema("https://jobs.example.com/application", ())
+                workday = replace(generic, ats="workday")
+                for markup, schema in [
+                    ('<button type="button">Submit</button>', workday),
+                    ('<button type="button" data-automation-id="bottom-navigation-next-button">Submit</button>', workday),
+                    ('<button type="submit">Save and Continue</button>', generic),
+                    ('<button type="button" aria-label="Submit">Save and Continue</button>', generic),
+                    ('<button type="button" formaction="/submit">Next</button>', generic),
+                    ('<button type="button">Next</button><button type="button">Save and Continue</button>', generic),
+                ]:
+                    page.set_content(markup)
+                    self.assertIsNone(_online_next_target(page, schema))
+                page.set_content('<button type="submit" data-automation-id="bottom-navigation-next-button">Save and Continue</button>')
+                self.assertIsNone(_online_next_target(page, generic))
+                self.assertEqual(_online_next_target(page, workday)[1]["label"], "Save and Continue")
+            finally:
+                browser.close()
+
     def test_same_url_browser_steps_get_separate_offline_approvals(self):
         self._same_url_steps(auto_next=False)
 
@@ -249,13 +281,20 @@ class MultiPageIntegrationTests(unittest.TestCase):
         self._same_url_steps(auto_next=False, retry_first=True)
 
     def test_manual_online_navigation_supports_native_query_post_and_redirect_then_reisolates(self):
+        self._native_http_transition(agent=False)
+
+    def test_agent_online_next_uses_native_query_post_and_redirect_then_reisolates(self):
+        self._native_http_transition(agent=True)
+
+    def _native_http_transition(self, *, agent):
         """Inert loopback server stands in for a server-backed ATS; no external access."""
         import os
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         from threading import Thread
         from playwright.sync_api import sync_playwright
         from job_application_agent.online_handoff import manual_transition
-        from job_application_agent.tools import isolate_network
+        from job_application_agent.tools import isolate_network, click_next_online
+        from job_application_agent.discovery import inspect_page
 
         requests = []
 
@@ -271,11 +310,12 @@ class MultiPageIntegrationTests(unittest.TestCase):
 
             def do_GET(self):
                 if self.path == "/form":
-                    body = b"""<button id="next" onclick="fetch('/save?step=1',{method:'POST'})
-                      .then(r=>r.text()).then(t=>document.body.textContent=t)">Save and Continue</button>"""
+                    body = b"""<label for="first">First name</label><input id="first">
+                      <button type="button" id="next" onclick="fetch('/save?step=1',{method:'POST'})
+                      .then(r=>r.text()).then(t=>document.body.innerHTML=t)">Save and Continue</button>"""
                 else:
                     requests.append(("GET", self.path))
-                    body = b"Next application page"
+                    body = b'<label for="last">Last name</label><input id="last"><button type="button" id="submit" onclick="window.submitted=true">Submit</button>'
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.send_header("Content-Length", str(len(body)))
@@ -302,22 +342,38 @@ class MultiPageIntegrationTests(unittest.TestCase):
                     def human(current, **kwargs):
                         self.assertTrue(current.evaluate("navigator.onLine"))
                         current.locator("#next").click()  # only simulated human clicks
-                        current.wait_for_function("document.body.textContent === 'Next application page'")
+                        current.locator("#last").wait_for(state="visible")
                         return True
 
                     def authorize(prompt):
-                        self.assertIn("CONNECT", prompt)
+                        consent = "CLICK ONLINE NEXT" if agent else "CONNECT"
+                        self.assertIn(consent, prompt)
                         self.assertFalse(page.evaluate("navigator.onLine"))
                         self.assertNotIn(("POST", "/save?step=1"), requests)
-                        return "CONNECT"
+                        return consent
 
                     # The production host policy requires HTTPS. Permit only this
                     # exact local fixture URL for testing native browser transport.
-                    with (patch("job_application_agent.online_handoff.allowed_request",
-                                side_effect=lambda method, target, host: method == "GET" and target == url),
-                          patch("job_application_agent.online_handoff._wait_for_transition", side_effect=human)):
-                        self.assertTrue(manual_transition(context, page, "127.0.0.1", [], normal_network=True,
-                                                          ask=authorize, show=Mock()))
+                    fixture_host = lambda method, target, host: method == "GET" and target == url
+                    if agent:
+                        with patch("job_application_agent.browser_actions.allowed_request", side_effect=fixture_host):
+                            schema = inspect_page(page, url, human_handoff=True)
+                            result = click_next_online(context, page, "127.0.0.1", schema, ask=authorize, show=Mock())
+                            self.assertEqual(result.status, "advanced")
+                            self.assertTrue(result.click_attempted)
+                            # Final Submit is not a navigation target, even if
+                            # another agent-next decision is requested.
+                            final = inspect_page(page, url, human_handoff=True)
+                            forbidden = Mock(side_effect=AssertionError("No consent should be requested for Submit"))
+                            result = click_next_online(context, page, "127.0.0.1", final, ask=forbidden, show=Mock())
+                            self.assertEqual(result.status, "unavailable")
+                            self.assertFalse(page.evaluate("Boolean(window.submitted)"))
+                            forbidden.assert_not_called()
+                    else:
+                        with (patch("job_application_agent.online_handoff.allowed_request", side_effect=fixture_host),
+                              patch("job_application_agent.online_handoff._wait_for_transition", side_effect=human)):
+                            self.assertTrue(manual_transition(context, page, "127.0.0.1", [], normal_network=True,
+                                                              ask=authorize, show=Mock()))
                     self.assertFalse(page.evaluate("navigator.onLine"))
                     self.assertEqual([r for r in requests if r[1] in {"/save?step=1", "/next"}],
                                      [("POST", "/save?step=1"), ("GET", "/next")])

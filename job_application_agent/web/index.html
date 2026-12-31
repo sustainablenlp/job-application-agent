@@ -49,10 +49,10 @@
             <div class="browser-setting"><label for="browser">Browser</label><span class="help-tip" tabindex="0" aria-label="Browser trade-offs" aria-describedby="browser-help">ⓘ<span class="help-caption" id="browser-help" role="tooltip">Chrome for Testing: pinned version for reproducible automation. Google Chrome: locally installed, auto-updating, useful for compatibility checks. Both use a fresh profile.</span></span></div>
             <select id="browser" required aria-describedby="browser-help"><option value="chrome-for-testing" selected>Chrome for Testing (recommended)</option><option value="chrome">Google Chrome (installed)</option></select>
             <label for="pages">Maximum pages</label><input id="pages" type="number" min="1" max="10" value="__DEFAULT_MAX_PAGES__" required>
-            <label class="check"><input id="auto-next" type="checkbox"> Offer offline Next-button automation</label>
+            <label class="check"><input id="auto-next" type="checkbox"> Offer offline-only Next-button automation</label>
             <label class="check"><input id="semantic" type="checkbox" __DEFAULT_SEMANTIC__> Offer LLM semantic search (per-search consent)</label>
             <label for="post-paths">Explicit manual online POST paths</label><textarea id="post-paths" rows="3" placeholder="/api/application/upload&#10;/api/application/submit"></textarea>
-            <p class="muted">Optional: one verified exact path per line. After reviewing each page, choose manual online navigation (no paths required) or configure restricted online navigation before clicking Save and Continue. Offline Next automation cannot be combined with online POST paths.</p>
+            <p class="muted">Optional: one verified exact path per line. After review, choose Agent: Save and Continue (no paths required), manual online navigation, or restricted online navigation. Offline Next automation cannot be combined with online POST paths.</p>
           </div></details>
           <button class="button primary block" id="start-job" type="submit" disabled>Start application</button>
           <p class="muted small">A separate browser window handles sign-in and review. The agent will not click final Submit.</p>

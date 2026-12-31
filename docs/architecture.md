@@ -102,6 +102,7 @@ return parse_discovered_plan(output, schema, permitted=permitted)
 | | `route_read_only` | Read-only request routing without redirects/retries. |
 | | `route_manual` | Restricted manual-phase routing; usable only in authorized context. |
 | | `isolate_network` | Browser offline mode and deny-all HTTP/WebSocket routing. |
+| | `click_next_online` | Approval-gated deterministic single Next/Save and Continue with native HTTP and isolated outcome verification; typed result. |
 | | `manual_transition` | Human navigation to next step (offline, restricted or separately consented native HTTP), then re-isolate. |
 | | `manual_online` | Explicit TRANSMIT handoff; no automated actions. |
 | | `network_diagnostics` | Sanitized request-outcome counters. |
@@ -112,7 +113,7 @@ return parse_discovered_plan(output, schema, permitted=permitted)
 
 ### Typed tool contracts and managed invocation
 
-[tool_contracts.py](../job_application_agent/tool_contracts.py) defines a Pydantic `ToolModel` base, strict input/output validation, and the `application_tool` decorator equivalent. [tools.py](../job_application_agent/tools.py) registers all 40 public operations with explicit data argument types, purpose, return contract, and trusted context parameter names. Named models cover wire-visible and evidence contracts; generated `BaseModel` and `RootModel` subclasses cover the remaining local public operations. Existing domain dataclasses and Python return shapes are preserved; they are validated at the tool boundary rather than being replaced. Six local operations return opaque runtime handles (or a tuple of handles), marked `local_handle_result` in the catalog; these never become serialized model responses.
+[tool_contracts.py](../job_application_agent/tool_contracts.py) defines a Pydantic `ToolModel` base, strict input/output validation, and the `application_tool` decorator equivalent. [tools.py](../job_application_agent/tools.py) registers all 41 public operations with explicit data argument types, purpose, return contract, and trusted context parameter names. Named models cover wire-visible and evidence contracts; generated `BaseModel` and `RootModel` subclasses cover the remaining local public operations. Existing domain dataclasses and Python return shapes are preserved; they are validated at the tool boundary rather than being replaced. Six local operations return opaque runtime handles (or a tuple of handles), marked `local_handle_result` in the catalog; these never become serialized model responses.
 
 For example, the native function uses these actual execution models (excerpt):
 
@@ -242,7 +243,7 @@ Every node and edge in the compact diagram has exactly one primary classificatio
 | H | Fill / select / check / attach PDF | Tool call | Dispatch each approved `fill`, `select`, `check`, `aria_select`, or `upload` action via the constrained Playwright implementation; `skip` makes no mutation. |
 | I | Verify execution | Stopping criteria | Internal deterministic verification in `execute_offline`: compare observed values, selected options, checked states and selected PDF filename/length against approved state. Any mismatch, changed snapshot or invalid control stops; no server upload is verified. Approved controls receive a read-only actionability preflight before mutation, including native-fill eligibility and Playwright editability for text controls. A control-level Playwright rejection or timeout reports the local field ID, label and sanitized reason (no values, raw call logs or URLs). The tracker records the Offline execution checkpoint; the agent never force-fills or retries a mutation automatically. |
 | J | Human approval 2 | Stopping criteria | Review actual form in Chromium; `confirm` requires REVIEWED before offering navigation. CANCEL/decline stops. |
-| K | Next page or final manual handoff | LLM/agent decision | **Local orchestrator routing**, not LLM reasoning: apply page limit and human MANUAL ONLINE/ONLINE/NEXT/FINISH/CANCEL (online choices only in manual mode). If next page, use `manual_transition` or separately approved `click_next_offline`, rediscover at C, and repeat D–J only for a distinct complete form. An unchanged reviewed structure pauses for recovery, not execution. Publish eligible portable answers with `publish_confirmed_snapshot` as soon as they are explicitly confirmed, independently of page review. Later consented searches (including on the current page) use the latest snapshot; newly learned values are not automatically mapped during the same run. At loop end, close offline or call `manual_online` only with configured paths and explicit TRANSMIT. |
+| K | Next page or final manual handoff | LLM/agent decision | **Local orchestrator routing**, not LLM reasoning: apply page limit and human AGENT NEXT/MANUAL ONLINE/ONLINE/NEXT/FINISH/CANCEL (online choices unavailable in offline-only auto-next mode). If next page, use separately approved `click_next_online`, `manual_transition` or `click_next_offline`, rediscover at C, and repeat D–J only for a distinct complete form. An unchanged reviewed structure pauses for recovery, not execution. Publish eligible portable answers with `publish_confirmed_snapshot` as soon as they are explicitly confirmed, independently of page review. Later consented searches (including on the current page) use the latest snapshot; newly learned values are not automatically mapped during the same run. At loop end, close offline or call `manual_online` only with configured paths and explicit TRANSMIT. |
 
 #### Edge accounting (all 10 directed edges)
 
@@ -298,11 +299,13 @@ flowchart TD
     J --> K{"Approval 2: review actual form / REVIEWED?"}
     K -->|Cancel| X
     K -->|Yes| L{"Another page?"}
+    L -->|AGENT NEXT| M5["Preview target; CLICK ONLINE NEXT; one click; re-isolate and verify"]
     L -->|MANUAL ONLINE| M4["CONNECT consent; human Save and Continue with native HTTP"]
     L -->|ONLINE| M2["Review verified exact paths; TRANSMIT; human Save and Continue"]
     L -->|NEXT offline| M3["Human offline navigation or approved offline Next"]
     M2 --> D
     M4 --> D
+    M5 --> D
     M3 --> D
     L -->|FINISH or limit| N{"Online handoff configured and TRANSMIT authorized?"}
     N -->|Yes| O["Human-only network handoff / manual submission"]
@@ -313,7 +316,7 @@ flowchart TD
     Q -->|"Next job or reconcile and resume stopped attempt"| C
 ```
 
-This is the end-to-end local workflow, including repeated applications through the dashboard. The CLI executes a single attempt with preexisting local profile files. Approvals 1 and 2 recur for each page; either online manual navigation mode or final transmission is a separate authorization, not an automated submission. The dashboard persists the outcome even for stopped attempts and records an applied time only after explicit user reporting.
+This is the end-to-end local workflow, including repeated applications through the dashboard. The CLI executes a single attempt with preexisting local profile files. Approvals 1 and 2 recur for each page; any agent or manual online navigation or final transmission is a separate authorization, not an automated submission. The dashboard persists the outcome even for stopped attempts and records an applied time only after explicit user reporting.
 
 ### Detailed execution flow
 
@@ -336,6 +339,8 @@ flowchart TD
     K --> R{"Approval 2: REVIEWED?"}
     R -->|Cancel| X
     R -->|Yes| L{"Next page?"}
+    L -->|AGENT NEXT| P3["Preview exact target; CLICK ONLINE NEXT; enable HTTP; click once; re-isolate"]
+    P3 --> D
     L -->|MANUAL ONLINE| P2["CONNECT consent; normal HTTP networking"]
     L -->|ONLINE| P1["Review exact paths (reuse or edit); authorize TRANSMIT"]
     P1 --> M["Human online transition; CHECK or CONTINUE"]
@@ -343,7 +348,8 @@ flowchart TD
     L -->|NEXT offline| M1["Manual offline transition or approved CLICK NEXT"]
     M --> D
     M1 --> D
-    D -->|"Repeated reviewed structure"| RC["Navigation recovery: manual online / retry offline / restricted online / finish / cancel"]
+    D -->|"Repeated reviewed structure"| RC["Navigation recovery: agent next / manual online / retry offline / restricted online / finish / cancel"]
+    RC -->|AGENT NEXT| P3
     RC -->|MANUAL ONLINE| P2
     RC -->|ONLINE| P1
     RC -->|RETRY| M1
@@ -371,7 +377,7 @@ flowchart TD
 | 7 | Show the exact local plan and PDF digest, plus all resolved question/answer pairs and provenance (including explicitly marked plan skips); require approval. With REVISE, preview a locally resolved field correction; confirm it, update local permissions and eligible memory, then repeat steps 6–7. | APPROVE / REVISE / CANCEL; APPLY / BACK / CANCEL on correction preview |
 | 8 | Call `execute_approved_plan`: execute and verify permitted Playwright form actions (including local PDF attachment) offline. Human reviews the actual form; no server-side success claim. | REVIEWED or CANCEL |
 | 9 | Reusable answers have already been published individually at answer confirmation, including confirmed draft corrections; keep them after a stop and reconcile later conflicts against the original bank. | REVIEWED completes page review; navigation consent remains separate; no extra profile save prompt |
-| 10 | Stop at the page limit or offer normal and restricted online navigation **before** any human click. Normal HTTP requires CONNECT; restricted paths require review and TRANSMIT. Navigate manually, then re-isolate before discovery. With auto-next require one more explicit confirmation. | MANUAL ONLINE / ONLINE / NEXT / FINISH / CANCEL; CONNECT or TRANSMIT; CONTINUE or CHECK; CLICK NEXT when enabled |
+| 10 | Stop at the page limit or offer AGENT NEXT (preview exact intermediate button and separately authorize one native HTTP click), manual normal HTTP with CONNECT, restricted paths with TRANSMIT, or offline. Verify a stable distinct form and re-isolate before planning. | AGENT NEXT / MANUAL ONLINE / ONLINE / NEXT / FINISH / CANCEL; CLICK ONLINE NEXT, CONNECT or TRANSMIT; CONTINUE or CHECK for manual modes; CLICK NEXT in offline-only mode |
 | 11 | Rediscover and repeat steps 4–10. No stale actions, field IDs or newly typed answers carry automatically across pages; later authorized semantic searches can use the updated bank. | Fresh approval/review |
 | 12 | Finish offline (temporary browser closes) or, only when POST paths were explicitly configured and separately authorized, perform restricted manual online handoff. | TRANSMIT or CANCEL; human controls any online actions |
 | 13 (dashboard) | Write attempt outcome in the ledger; retain profile/cache and any approved reusable answers for the next URL. | Mark submitted only after actual submission; start next job |
@@ -491,21 +497,27 @@ flowchart TD
 | Initial sign-in | Ordinary browser networking, fresh context, human finds form. | Human |
 | Read-only inspection mode | Same authorized host, GET/HEAD only, redirects rejected; no form filling. | Local inspection |
 | Offline preparation / Next | Offline mode, deny HTTP and WebSocket requests; service workers blocked. No arbitrary selectors, network requests, automated final Submit or online fallback. | Local, only with explicit human approval |
+| Agent next-page transition (normal HTTP) | Separate nonce-bound CLICK ONLINE NEXT; one deterministic intermediate button click; only structural verification while online; restore offline and deny-all HTTP before next planning. | Human-approved local executor |
 | Manual next-page transition (normal HTTP) | Separate CONNECT consent each time; native HTTP(S) requests, methods, queries, redirects and origins allowed; WebSockets/service workers remain blocked. Restore offline and deny-all HTTP routing before discovery. | Human |
 | Restricted manual transition / final handoff | If enabled, exact same-host GET/HEAD and explicitly allowed POST paths, no redirects/retries; manual actions only, re-isolation after transition. | Human |
 | Receipt verification | Optional endpoint-specific metadata contract; local attachment alone does not prove server receipt or successful application. | Local verifier |
 
 The browser policies are not an OS firewall. They do not prevent the operator from interacting outside the intended workflow or undo already authorized remote changes. Do not authorize endpoints without understanding their effects.
 
-Offline Next accepts only a unique, visible, enabled native `button[type="button"]` labeled Next or Next step without form-action or supported exclusion attributes. It checks the reviewed snapshot again after CLICK NEXT, resolves the control anew, clicks once, and waits briefly for a distinct complete form. It cannot be combined with manual online POST allowlists; if it fails, stop rather than retrying or opening the network. Custom navigation, authentication challenges, server-backed steps and final submission remain human-controlled.
+Offline Next accepts only a unique, visible, enabled native `button[type="button"]` labeled Next or Next step without form-action or supported exclusion attributes. It checks the reviewed snapshot again after CLICK NEXT, resolves the control anew, clicks once, and waits briefly for a distinct complete form. It cannot be combined with manual online POST allowlists; if it fails, stop rather than retrying or opening the network. Custom or ambiguous navigation, authentication challenges and final submission remain human-controlled. Server-backed intermediate buttons can use the separately approved online click tool below.
 
-### Proactive manual page navigation and recovery
+### Approval-gated page navigation and recovery
 
-Workday Save and Continue and other server-backed transitions may return a network error while browser networking is isolated. The manual-navigation decision after every reviewed page (before the page limit) proactively offers MANUAL ONLINE for normal HTTP networking (recommended for server-backed forms), ONLINE for restricted paths, NEXT for offline navigation, FINISH or CANCEL. The default settings do not turn networking on automatically. Explicit offline Next automation is a mutually exclusive mode.
+Workday Save and Continue and other server-backed transitions may return a network error while browser networking is isolated. The navigation decision after every reviewed page (before the page limit) proactively offers AGENT NEXT (recommended for server-backed forms), MANUAL ONLINE for normal HTTP networking, ONLINE for restricted paths, NEXT for offline navigation, FINISH or CANCEL. The default settings do not turn networking on automatically. Explicit offline Next automation is a mutually exclusive mode.
 
 ```mermaid
 flowchart TD
     A["Reviewed page"] --> Q{"Navigation decision (offline browser)"}
+    Q -->|AGENT NEXT| K{"Unique supported target and explicit CLICK ONLINE NEXT?"}
+    K -->|Approved| B3["Recheck; native HTTP; one click; stable distinct form; re-isolate"]
+    K -->|No unique target| F
+    K -->|Cancel| X
+    B3 --> D
     Q -->|MANUAL ONLINE| J{"Explicit CONNECT?"}
     J -->|Yes| B2["Human Save and Continue with native HTTP"]
     J -->|Cancel| X
@@ -523,6 +535,7 @@ flowchart TD
     D -->|Yes| E["Fresh planning and approval"]
     D -->|Incomplete or unsafe origin| X
     D -->|Already reviewed| F{"Navigation recovery / candidates after DISCOVER"}
+    F -->|AGENT NEXT| K
     F -->|MANUAL ONLINE| J
     F -->|RETRY offline| B1
     F -->|"ONLINE or discovered candidates available after DISCOVER"| G
@@ -532,13 +545,14 @@ flowchart TD
     Q -->|CANCEL| X
 ```
 
+- AGENT NEXT is a local deterministic tool, never a managed-model browser capability. Isolate before discovering a unique visible enabled native non-submit button labeled Next, Next step, Save and Continue, or Save & Continue. Only the known Workday `bottom-navigation-next-button` with the exact intermediate save label may additionally be a native submit-type button; final Submit, conflicting accessibility labels, form-action overrides and ambiguity are rejected. Preview the target and native HTTP consequences, then require the distinct nonce-bound CLICK ONLINE NEXT consent. Revalidate the reviewed form, same authorized main tab, unique original DOM element and descriptor both before and after reconnecting. Click once (no force, Enter, guessed selector or automatic retry), poll local structural metadata for a stable distinct complete form, and re-isolate in a shared finally-guarded native HTTP window. Verify the stable form again offline. Unchanged and unavailable outcomes enter bounded navigation recovery without plan replay; uncertain changed forms or unsafe origin changes stop. Cancellation cooperatively re-isolates and does not undo prior transmissions. The Pydantic `NextNavigationResult` reports status, click attempt and network authorization; LangSmith records the sanitized status and click-attempt flag. Only the local orchestration invokes this tool, and no final submission or receipt verification is authorized.
 - MANUAL ONLINE is a distinct human-only phase, with no endpoint allowlist. Selecting the option only opens a nonce-bound CONNECT consent; networking stays isolated until the exact affirmative decision. After consent, remove deny-all HTTP routing and set offline false, letting Chromium perform its own requests including query-bearing POSTs, other methods, redirects and cross-origin resources. This is broader than restricted routing and may transmit/autosave applicant data immediately. The existing WebSocket deny handler and blocked service workers are retained. No request observation, receipt verification, agent clicks, field operations, discovery, or LLM planning during this phase. On CONTINUE, CHECK, cancellation, browser closure or exception, restore offline mode and deny-all HTTP routing in a finally block; a failed restoration stops the run. Recheck the original authorized origin and distinct complete structure before any next plan. This option never changes the final restricted handoff or persists consent for later pages.
 - Choosing ONLINE only opens the local path configuration/review, with networking still offline. When no candidates are known, DISCOVER starts a guided human-controlled offline observation attempt; a repeated distinct-check with observed candidates goes straight to selection. USE PATHS or EDIT PATHS for previous proposals without additional observations; BACK or blank/invalid input returns to the navigation decision. TRANSMIT is separate and required for **every** restricted online transition. NEXT and RETRY always remain offline even with saved paths. No automated browser clicks in manual mode; human control only.
 - Same-host GET/HEAD and exact query-free verified POST paths are permitted only in the approved manual phase; no redirects, retries, other methods or origins in this restricted mode. Authorization may transmit applicant data immediately. Temporary transition paths can be reused within the attempt but are not persisted to tracker settings or propagated to the separate configured final handoff. Existing configured upload receipt endpoints must remain in a restricted transition allowlist.
 - During offline or restricted manual navigation, observe up to 20 bounded, query-free exact same-host POST path candidates not in the selected allowlist, without authorizing or forwarding those requests. These are transient local hints, cleared on a new attempt or distinct page; no request bodies, headers, query strings or paths go to the managed planner or LangSmith. If no verified path is available, an offline diagnostic attempt may surface candidates. A Pydantic `NavigationEndpointPrompt` serializes prompt-scoped IDs, exact paths and their source (observed or previous) to the local UI. The checkbox list is initially unselected; the CLI lists the same IDs. The nonce-bound response contains selected IDs, which are resolved against the exact prompt and validated again for bounds, syntax and configured receipt requirements. Manual entry and retry remain available; selected IDs do not authorize anything until the separate exact-host/path TRANSMIT prompt. No path values are stored in the tracker or exported to LangSmith. Some sites do not issue requests while offline, so not every request is observable or supported; never guess endpoints.
 - CONTINUE, labeled **Next page is visible**, is an operator acknowledgment rather than proof of navigation. CHECK, labeled **Navigation failed / check page**, requests isolated discovery without asserting success. Both re-isolate before any new snapshot or plan. The orchestrator compares the redacted URL and structural fields against all reviewed snapshots; incomplete/unsafe discovery still stops.
 - A repeated reviewed structure records discovery as `not_completed`; no duplicate plan/actions and no additional page slot consumed. The browser stays open. Recovery is bounded to three human-directed retries per intended next page; at the limit the user can FINISH or CANCEL. Finishing reviewed pages is not evidence of submission.
-- The dashboard uses Page navigation choice, Manual online navigation consent, Navigation allowlist, Navigation candidate selection, Manual online authorization, Manual navigation and Navigation recovery checkpoints. LangSmith records proposed, selected and actually authorized endpoint counts, selected network mode, separate normal-network authorization flag, online consent, CONTINUE/CHECK/CANCEL acknowledgment, discovery request, and distinct/repeated discovery outcome without endpoint paths. No new agent-callable browser capability is introduced.
+- The dashboard uses Page navigation choice, Agent online navigation approval, Manual online navigation consent, Navigation allowlist, Navigation candidate selection, Manual online authorization, Manual navigation and Navigation recovery checkpoints. LangSmith records proposed, selected and actually authorized endpoint counts, selected network mode, separate normal-network authorization flag, online consent, CONTINUE/CHECK/CANCEL acknowledgment, discovery request, and distinct/repeated discovery outcome without endpoint paths. No new managed-model-callable browser capability is introduced.
 
 ## 6. Research and verification
 
@@ -616,13 +630,13 @@ flowchart TD
 | 4. Resolve | Answer directly or authorize joint semantic search; review the current question/answer and provenance in either branch. | Map evidence locally; for consented search, send the exact preview of cached resume and latest eligible Q&A to the selected model. The same model plans using opaque references and cannot issue browser mutations. Each eligible answer immediately updates the canonical bank, database mirror and next semantic-search evidence. |
 | 5. Approval 1 | APPROVE exact proposed page plan, revise via written feedback, or cancel. | Preview a locally resolved correction, confirm it, and regenerate the plan before approval; then call the shared `execute_approved_plan` tool to perform and verify offline Playwright fill/select/check/attach actions. |
 | 6. Approval 2 | Review actual Chromium form and confirm REVIEWED or cancel. | Require review of verified controls before navigation; confirmed Q&A has already been saved. |
-| 7. Reuse / continue | Review the updated Common application questions table; MANUAL ONLINE / ONLINE / NEXT / FINISH / CANCEL, with separate CONNECT or TRANSMIT consent for online navigation. | Canonical JSON and database mirror update at each answer confirmation, before the next question or draft. Later searches see the updated bank; deterministic mapping uses the initial run bank. Repeat 3–7 on more pages as applicable. |
+| 7. Reuse / continue | Review the updated Common application questions table; AGENT NEXT / MANUAL ONLINE / ONLINE / NEXT / FINISH / CANCEL, with separate CLICK ONLINE NEXT, CONNECT or TRANSMIT consent. | Canonical JSON and database mirror update at each answer confirmation, before the next question or draft. Later searches see the updated bank; deterministic mapping uses the initial run bank. Repeat 3–7 on more pages as applicable. |
 | 8. Final handoff | If exact same-host POST paths were configured, approve TRANSMIT, manually complete the reviewed form and close the tab. | Restrict permitted online requests; no automated Submit, sign-in, upload retry or submission verification. |
 | 9. Track and repeat | Mark submitted only after personally submitting; enter next job URL. | Write finished attempt status; stamp `applied_time` only on explicit human report. |
 
 At draft approval the user can enter local written feedback, such as "GitHub link is wrong, should be https://github.com/my-profile instead". The local resolver identifies one supported control and exact replacement (or skip); ambiguous text requires an explicit field and value. It previews the correction, awaits APPLY, updates the local permission mapping and applicable answer memory, and generates a fresh managed plan using only opaque references. BACK keeps the draft; CANCEL stops. Each revised draft needs independent APPROVE, and a page permits up to ten revisions. Raw feedback and corrected values are not sent to the managed planner or LangSmith. Existing conflicting saved answers are preserved.
 
-The dashboard defaults to seven pages (1–10 configurable), `gpt-6-luna` (unless `OPENAI_AGENT_MODEL` overrides it), and offering collective LLM semantic search. The model dropdown lists all IDs from the authenticated, paginated Models API, with explicit refresh and the documented Agents-model fallback if the catalog is unavailable. Catalog membership does not establish Agents API compatibility. The selected model is fixed for the attempt and reused on resume. Every semantic search still requires exact-input review and consent. The CLI uses its own defaults: one page and semantic-search opt-in. Offline Next is opt-in, after review and explicit CLICK NEXT, and cannot be combined with allowed online POST paths. Without online handoff, preparation closes the isolated browser; a local PDF attachment is not a verified server upload. Server-backed navigation proactively offers native HTTP or restricted online configuration before the human clicks Next; final submission remains separately authorized and manual. Optional upload receipt contracts and structural feedback capture remain CLI-only.
+The dashboard defaults to seven pages (1–10 configurable), `gpt-6-luna` (unless `OPENAI_AGENT_MODEL` overrides it), and offering collective LLM semantic search. The model dropdown lists all IDs from the authenticated, paginated Models API, with explicit refresh and the documented Agents-model fallback if the catalog is unavailable. Catalog membership does not establish Agents API compatibility. The selected model is fixed for the attempt and reused on resume. Every semantic search still requires exact-input review and consent. The CLI uses its own defaults: one page and semantic-search opt-in. Offline Next is opt-in, after review and explicit CLICK NEXT, and cannot be combined with allowed online POST paths. Without online handoff, preparation closes the isolated browser; a local PDF attachment is not a verified server upload. Server-backed navigation proactively offers an approval-gated agent Next click with native HTTP, manual normal HTTP, or restricted online configuration; final submission remains separately authorized and manual. Optional upload receipt contracts and structural feedback capture remain CLI-only.
 
 ### Data and refresh policy
 

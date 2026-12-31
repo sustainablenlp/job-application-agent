@@ -330,6 +330,30 @@ class MultiPageTests(unittest.TestCase):
         self.draft.assert_called_once()
         self.execute.assert_called_once()
 
+    def test_agent_next_choice_requires_explicit_selection_and_is_not_offline_auto_next(self):
+        from job_application_agent.approved_executor import _next_page_decision
+        self.assertEqual(_next_page_decision(Mock(side_effect=["AGENT NEXT", "CANCEL"]), self.show),
+                         "AGENT NEXT")
+        self.assertEqual(_next_page_decision(Mock(side_effect=["AGENT NEXT", "CANCEL"]), self.show,
+                                             auto_next=True), "CANCEL")
+
+    def test_agent_next_advances_without_manual_handoff_and_recovers_without_replay(self):
+        from job_application_agent.tool_contracts import NextNavigationResult
+        first, second = form("First"), form("Second")
+        with patch("job_application_agent.approved_executor.click_next_online", side_effect=[
+            NextNavigationResult(status="unchanged", click_attempted=True, network_authorized=True),
+            NextNavigationResult(status="advanced", click_attempted=True, network_authorized=True),
+        ]) as click:
+            result = self.run_pages([first, first, second], [
+                "RESOLVE", "one", "APPROVE", "REVIEWED", "AGENT NEXT", "AGENT NEXT",
+                "RESOLVE", "two", "APPROVE", "REVIEWED",
+            ])
+        self.assertEqual(result, [{"First": "one"}, {"Second": "two"}])
+        self.assertEqual(click.call_count, 2)
+        self.assertEqual(self.execute.call_count, 2)
+        self.assertEqual(self.draft.call_count, 2)
+        self.transition.assert_not_called()
+
     def test_manual_online_navigation_choice_is_available_before_first_click(self):
         from job_application_agent.approved_executor import _next_page_decision
         self.assertEqual(_next_page_decision(Mock(side_effect=["MANUAL ONLINE", "CANCEL"]), self.show),

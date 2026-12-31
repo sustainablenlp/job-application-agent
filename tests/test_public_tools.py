@@ -42,7 +42,7 @@ class PublicToolsTests(unittest.TestCase):
     def test_all_catalog_entries_have_pydantic_contracts_and_safe_registration(self):
         from pydantic import BaseModel
         from inspect import signature
-        self.assertEqual(len(api.TOOL_CATALOG), 40)
+        self.assertEqual(len(api.TOOL_CATALOG), 41)
         for spec in api.TOOL_CATALOG:
             with self.subTest(tool=spec.name):
                 self.assertTrue(issubclass(spec.input_model, BaseModel))

@@ -14,6 +14,7 @@ const statuses = {
 const decisionLabels = {
   START: "Prepare & open browser", CONTINUE: "Continue", RESOLVE: "Answer questions",
   APPROVE: "Approve offline actions", REVISE: "Revise draft", APPLY: "Confirm correction", BACK: "Keep current draft", REVIEWED: "Reviewed in browser",
+  "AGENT NEXT": "Agent: Save and Continue", "CLICK ONLINE NEXT": "Approve agent click & online save",
   "MANUAL ONLINE": "Manual online navigation", CONNECT: "Authorize normal browser networking",
   NEXT: "Next page", RETRY: "Retry offline navigation", ONLINE: "Configure restricted online navigation", FINISH: "Finish preparation", CANCEL: "Cancel",
   "CLICK NEXT": "Approve Next click", TRANSMIT: "Authorize manual online",

@@ -152,6 +152,22 @@ def _wait_for_transition(page, *, ask, show):
     return False
 
 
+@contextmanager
+def native_http_window(context):
+    """Open native HTTP only within a separately authorized navigation phase."""
+    try:
+        # Remove only HTTP routing; WebSockets and service workers remain blocked.
+        context.unroute_all(behavior="wait")
+        context.set_offline(False)
+        yield
+    finally:
+        # Never continue to discovery if either restoration operation fails.
+        try:
+            context.set_offline(True)
+        finally:
+            context.route("**/*", lambda route: route.abort())
+
+
 def _normal_online_transition(context, page, host, *, ask, show, upload_expectation=None):
     """Temporarily restore native browser HTTP networking for human navigation only."""
     show("Normal browser HTTP(S) networking is broader than restricted online navigation: "
@@ -168,23 +184,11 @@ def _normal_online_transition(context, page, host, *, ask, show, upload_expectat
     if not approved:
         return False
     _check_tab(page, host)
-    try:
-        # Remove only HTTP routing. The context's WebSocket deny handler and
-        # blocked service workers remain installed. Native browser networking
-        # preserves the site's own request, redirect and cookie handling.
-        context.unroute_all(behavior="wait")
-        context.set_offline(False)
+    with native_http_window(context):
         show("Normal HTTP(S) networking is now enabled. In your application browser, click Save and Continue "
              "yourself, not Submit. Wait for the next form to finish loading, then choose Next page is visible. "
              "If the page is unchanged or reports an error, choose Navigation failed / check page.")
         return _wait_for_transition(page, ask=ask, show=show)
-    finally:
-        # Re-isolate on success, CHECK, cancellation, browser closure or error.
-        # Do not return to discovery if either isolation operation fails.
-        try:
-            context.set_offline(True)
-        finally:
-            context.route("**/*", lambda route: route.abort())
 
 
 def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None,

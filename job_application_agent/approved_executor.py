@@ -14,7 +14,7 @@ from job_application_agent.tools import (
     launch_chromium, open_application, validate_application_url as validate_url,
     DEFAULT_BROWSER, BROWSER_LABELS, validate_browser,
     validate_post_paths, load_upload_receipt_contract, upload_expectation as make_upload_expectation,
-    publish_confirmed_snapshot, execute_approved_plan, click_next_offline,
+    publish_confirmed_snapshot, execute_approved_plan, click_next_offline, click_next_online,
     ask_questions, evidence_session, needs_human_input,
 )
 from job_application_agent.telemetry import span, record_current, record_ancestor
@@ -364,7 +364,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
 def _next_page_decision(ask, show, *, auto_next=False):
     prompt = (prompts.NEXT_PAGE_PROMPT.format(navigation="offer an offline Next click")
               if auto_next else prompts.NEXT_PAGE_MANUAL_PROMPT)
-    allowed = {"NEXT", "FINISH", "CANCEL"} if auto_next else {"MANUAL ONLINE", "ONLINE", "NEXT", "FINISH", "CANCEL"}
+    allowed = {"NEXT", "FINISH", "CANCEL"} if auto_next else {"AGENT NEXT", "MANUAL ONLINE", "ONLINE", "NEXT", "FINISH", "CANCEL"}
     while True:
         decision = ask(prompt).strip().upper()
         if decision in allowed:
@@ -460,6 +460,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
     navigation_paths = online_paths
     observed_posts = set()
     review_discovered = False
+    expect_repeat_after_click = False
 
     def learn(question, value):
         nonlocal latest_evidence
@@ -486,8 +487,11 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                     # execute another plan for an already reviewed structure.
                     signature = (schema.url, schema.fields)
                     if signature not in seen:
+                        if expect_repeat_after_click:
+                            raise ManagedError("Page changed after an unverified agent click; reconcile before resuming.")
                         discovery.record(discovery_status="complete")
                         break
+                    expect_repeat_after_click = False
                     discovery.record(discovery_status="repeated", failure_reason="repeat_snapshot")
                     discovery.finish("not_completed")
                 if capture is not None:
@@ -495,7 +499,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                 show("The browser still shows an already reviewed application page (no distinct form detected). "
                      "No new plan or browser actions were performed. Your confirmed answers are saved. "
                      "Check validation messages before continuing. For Workday and other server-backed forms, "
-                     "choose Manual online navigation and separately authorize networking before clicking Save and Continue.")
+                     "choose Agent: Save and Continue to approve one click, or Manual online navigation.")
                 with span("navigation", mode="recovery", page_number=number, retry_count=retries,
                           available_post_path_count=len(navigation_paths)) as navigation:
                     while True:
@@ -523,7 +527,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                             navigation.finish("cancelled")
                             page_trace.finish("cancelled")
                             return None
-                        if not limited and (decision == "RETRY" or (decision == "MANUAL ONLINE" and not auto_next)):
+                        if not limited and (decision == "RETRY" or (decision in {"MANUAL ONLINE", "AGENT NEXT"} and not auto_next)):
                             transition_paths = ()
                             break
                         if not limited and not auto_next and decision == "ONLINE":
@@ -541,16 +545,24 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                     retries += 1
                     page_trace.record(navigation_retry_count=retries)
                     normal_network = decision == "MANUAL ONLINE"
+                    agent_next = decision == "AGENT NEXT"
                     navigation.record(decision=decision.lower().replace(" ", "_"), retry_count=retries,
                                       selected_post_path_count=len(transition_paths), online_authorized=False, authorized_post_path_count=0,
-                                      network_mode="manual_online" if normal_network else
+                                      network_mode="agent_online" if agent_next else "manual_online" if normal_network else
                                       "restricted_online" if transition_paths else "offline")
-                    # A recovery attempt is always human navigation, never an
-                    # automatic replay of the earlier click. TRANSMIT remains
-                    # mandatory if any network endpoints are authorized.
-                    moved = manual_transition(context, page, host, transition_paths, ask=ask, show=show,
-                                              upload_expectation=upload_expectation, observed_posts=observed_posts,
-                                              normal_network=normal_network)
+                    # Recovery never automatically replays a click. Either
+                    # explicit agent-click consent or manual navigation is required.
+                    if agent_next:
+                        observed_posts.clear()
+                        result = click_next_online(context, page, host, schema, ask=ask, show=show, cancelled=cancelled)
+                        moved = result.status != "cancelled"
+                        expect_repeat_after_click = result.status in {"unchanged", "unavailable"}
+                        navigation.record(auto_click_status=result.status, auto_click_attempted=result.click_attempted,
+                                          transition_confirmed=result.status == "advanced")
+                    else:
+                        moved = manual_transition(context, page, host, transition_paths, ask=ask, show=show,
+                                                  upload_expectation=upload_expectation, observed_posts=observed_posts,
+                                                  normal_network=normal_network)
                     navigation.record(discovery_requested=moved, observed_post_path_count=len(observed_posts))
                     if not moved:
                         navigation.finish("cancelled")
@@ -599,6 +611,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                         transition_paths = ()
                     break
                 normal_network = decision == "MANUAL ONLINE"
+                agent_next = decision == "AGENT NEXT"
                 navigation.record(decision=decision.lower().replace(" ", "_"), transition_confirmed=False)
                 if decision == "CANCEL":
                     navigation.finish("cancelled")
@@ -607,11 +620,18 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                 if decision == "FINISH":
                     break
                 navigation.record(selected_post_path_count=len(transition_paths), online_authorized=False, authorized_post_path_count=0,
-                                  network_mode="offline_next" if auto_next else "manual_online" if normal_network else
+                                  network_mode="offline_next" if auto_next else "agent_online" if agent_next else "manual_online" if normal_network else
                                   "restricted_online" if transition_paths else "offline")
                 if auto_next:
                     moved = click_next_offline(context, page, host, schema, ask=ask, show=show)
                     navigation.record(transition_confirmed=moved)
+                elif agent_next:
+                    observed_posts.clear()
+                    result = click_next_online(context, page, host, schema, ask=ask, show=show, cancelled=cancelled)
+                    moved = result.status != "cancelled"
+                    expect_repeat_after_click = result.status in {"unchanged", "unavailable"}
+                    navigation.record(auto_click_status=result.status, auto_click_attempted=result.click_attempted,
+                                      transition_confirmed=result.status == "advanced")
                 else:
                     moved = manual_transition(context, page, host, transition_paths, ask=ask, show=show,
                                               upload_expectation=upload_expectation, observed_posts=observed_posts,

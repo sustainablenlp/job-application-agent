@@ -100,6 +100,15 @@ class SearchSemanticOutput(ToolModel):
     conflict: bool = False
 
 
+class NextNavigationResult(ToolModel):
+    """Observed outcome of one separately approved click, not submission evidence."""
+    status: Literal["advanced", "unchanged", "unavailable", "cancelled"] = Field(
+        description="Whether a distinct complete next form was verified, the reviewed page remained, "
+                    "no unique supported target was available, or the operator cancelled.")
+    click_attempted: bool = Field(description="Whether Playwright attempted the single approved click.")
+    network_authorized: bool = Field(description="Whether the operator explicitly authorized native HTTP networking.")
+
+
 class PlanActionReference(ToolModel):
     field: str
     action: ActionType | Literal["skip"]

@@ -12,7 +12,7 @@ from typing import Any, Literal
 from job_application_agent import prompts
 from job_application_agent.tool_contracts import (
     ToolSpec, TOOL_REGISTRY, application_tool, Answers, Candidates,
-    InspectMappingInput, InspectMappingOutput, LookupAnswerInput, LookupAnswerOutput,
+    InspectMappingInput, InspectMappingOutput, LookupAnswerInput, LookupAnswerOutput, NextNavigationResult,
     SearchResumeInput, SearchResumeOutput, SearchSemanticInput, SearchSemanticOutput,
 )
 from job_application_agent.discovery import FormSchema
@@ -201,6 +201,11 @@ def click_next_offline(context, page, host, schema, *, ask=input, show=print):
     return run(context, page, host, schema, ask=ask, show=show)
 
 
+def click_next_online(context, page, host, schema, *, ask=input, show=print, cancelled=None):
+    from job_application_agent.browser_actions import click_next_online as run
+    return run(context, page, host, schema, ask=ask, show=show, cancelled=cancelled)
+
+
 def validate_application_url(url):
     from job_application_agent.managed import validate_url
     return validate_url(url)
@@ -321,6 +326,7 @@ _TOOL_DESCRIPTIONS = (
     ("draft_form_plan", "managed+local", "Fresh Agents API plan and local validation."),
     ("execute_approved_plan", "human+local", "Verified offline Playwright fill/select/check/ARIA/PDF attachment; no server upload."),
     ("click_next_offline", "human+local", "One reviewed native Next button click while offline."),
+    ("click_next_online", "human+local", "One separately consented, deterministic Next/Save and Continue click with native HTTP, then offline verification."),
     ("validate_application_url", "local", "Validate the authorized HTTPS host."),
     ("validate_post_paths", "local", "Validate exact manual POST endpoint allowlist."),
     ("read_only_request_allowed", "local", "Same-host GET/HEAD decision."),
@@ -371,6 +377,7 @@ _CONTRACTS = {
     "draft_form_plan": ({"model": str}, ("client", "schema", "permitted", "show"), DiscoveryPlan),
     "execute_approved_plan": ({"approved": bool}, ("page", "schema", "plan", "permitted", "pdf", "observe"), int),
     "click_next_offline": ({"host": str}, ("context", "page", "schema", "ask", "show"), bool),
+    "click_next_online": ({"host": str}, ("context", "page", "schema", "ask", "show", "cancelled"), NextNavigationResult),
     "validate_application_url": ({"url": str}, (), str),
     "validate_post_paths": ({"paths": _PATHS}, (), frozenset[str]),
     "read_only_request_allowed": ({"method": str, "url": str, "host": str}, (), bool),
@@ -453,6 +460,7 @@ _RESULT_DESCRIPTIONS = {
     "draft_form_plan": "Locally validated action plan with unresolved requirements.",
     "execute_approved_plan": "Number of locally executed and verified actions; not server submission.",
     "click_next_offline": "Whether the explicitly approved offline navigation completed.",
+    "click_next_online": "Click attempt, consent, and verified transition outcome; no submission evidence.",
     "validate_application_url": "Validated HTTPS hostname.",
     "validate_post_paths": "Validated set of exact manual POST paths.",
     "read_only_request_allowed": "Whether the request passes the same-host read-only policy.",
