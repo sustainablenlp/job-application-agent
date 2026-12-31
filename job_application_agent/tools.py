@@ -232,10 +232,10 @@ def route_manual(route, host, paths, diagnostics=None, receipt_verifier=None):
 
 
 def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None,
-                      observed_posts=None):
+                      observed_posts=None, normal_network=False):
     from job_application_agent.online_handoff import manual_transition as run
     return run(context, page, host, paths, ask=ask, show=show, upload_expectation=upload_expectation,
-               observed_posts=observed_posts)
+               observed_posts=observed_posts, normal_network=normal_network)
 
 
 def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None, cancelled=None):
@@ -327,7 +327,7 @@ _TOOL_DESCRIPTIONS = (
     ("manual_request_allowed", "local", "Restricted manual online routing decision."),
     ("route_read_only", "local", "Read-only network route, no redirects/retries."),
     ("route_manual", "human+local", "Forward only authorized manual-phase requests."),
-    ("manual_transition", "human+local", "Human navigation and re-isolation."),
+    ("manual_transition", "human+local", "Human navigation with offline, restricted or separately consented normal HTTP networking, then re-isolation."),
     ("manual_online", "human+local", "Explicit TRANSMIT handoff, no automated actions."),
     ("network_diagnostics", "local", "Aggregate request outcomes without request data."),
     ("load_upload_receipt_contract", "local", "Validate exact upload receipt contract."),
@@ -377,7 +377,7 @@ _CONTRACTS = {
     "manual_request_allowed": ({"method": str, "url": str, "host": str, "paths": _PATHS}, (), bool),
     "route_read_only": ({"host": str}, ("route", "diagnostics"), None),
     "route_manual": ({"host": str, "paths": _PATHS}, ("route", "diagnostics", "receipt_verifier"), None),
-    "manual_transition": ({"host": str, "paths": _PATHS}, ("context", "page", "ask", "show", "upload_expectation", "observed_posts"), bool),
+    "manual_transition": ({"host": str, "paths": _PATHS, "normal_network": bool}, ("context", "page", "ask", "show", "upload_expectation", "observed_posts"), bool),
     "manual_online": ({"host": str, "paths": _PATHS}, ("context", "page", "ask", "show", "upload_expectation", "cancelled"), bool),
     "network_diagnostics": ({}, (), Any),
     "load_upload_receipt_contract": ({"path": Path, "allowed_paths": _PATHS}, (), ReceiptContract),
@@ -427,6 +427,7 @@ _INPUT_DESCRIPTIONS = {
     "upload_receipt": "Optional local receipt-contract JSON path.",
     "capture_feedback": "Whether to offer capture of structural feedback after browser closure.",
     "auto_next": "Whether to offer separately approved offline Next navigation.",
+    "normal_network": "Offer separate CONNECT consent for normal browser HTTP(S) networking during human-only navigation; mutually exclusive with restricted POST paths.",
 }
 _RESULT_DESCRIPTIONS = {
     "read_resume": "Extracted private PDF text; no model or telemetry transmission.",

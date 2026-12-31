@@ -364,7 +364,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
 def _next_page_decision(ask, show, *, auto_next=False):
     prompt = (prompts.NEXT_PAGE_PROMPT.format(navigation="offer an offline Next click")
               if auto_next else prompts.NEXT_PAGE_MANUAL_PROMPT)
-    allowed = {"NEXT", "FINISH", "CANCEL"} if auto_next else {"ONLINE", "NEXT", "FINISH", "CANCEL"}
+    allowed = {"NEXT", "FINISH", "CANCEL"} if auto_next else {"MANUAL ONLINE", "ONLINE", "NEXT", "FINISH", "CANCEL"}
     while True:
         decision = ask(prompt).strip().upper()
         if decision in allowed:
@@ -494,8 +494,8 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                     capture.phase("page_navigation")
                 show("The browser still shows an already reviewed application page (no distinct form detected). "
                      "No new plan or browser actions were performed. Your confirmed answers are saved. "
-                     "Check validation messages and navigate to the next step in Chromium before continuing. "
-                     "Server-backed transitions may require separately authorized online requests.")
+                     "Check validation messages before continuing. For Workday and other server-backed forms, "
+                     "choose Manual online navigation and separately authorize networking before clicking Save and Continue.")
                 with span("navigation", mode="recovery", page_number=number, retry_count=retries,
                           available_post_path_count=len(navigation_paths)) as navigation:
                     while True:
@@ -523,7 +523,7 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                             navigation.finish("cancelled")
                             page_trace.finish("cancelled")
                             return None
-                        if not limited and decision == "RETRY":
+                        if not limited and (decision == "RETRY" or (decision == "MANUAL ONLINE" and not auto_next)):
                             transition_paths = ()
                             break
                         if not limited and not auto_next and decision == "ONLINE":
@@ -540,14 +540,17 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                         show("Choose one of the displayed navigation recovery decisions.")
                     retries += 1
                     page_trace.record(navigation_retry_count=retries)
-                    navigation.record(decision=decision.lower(), retry_count=retries,
+                    normal_network = decision == "MANUAL ONLINE"
+                    navigation.record(decision=decision.lower().replace(" ", "_"), retry_count=retries,
                                       selected_post_path_count=len(transition_paths), online_authorized=False, authorized_post_path_count=0,
-                                      network_mode="restricted_online" if transition_paths else "offline")
+                                      network_mode="manual_online" if normal_network else
+                                      "restricted_online" if transition_paths else "offline")
                     # A recovery attempt is always human navigation, never an
                     # automatic replay of the earlier click. TRANSMIT remains
                     # mandatory if any network endpoints are authorized.
                     moved = manual_transition(context, page, host, transition_paths, ask=ask, show=show,
-                                              upload_expectation=upload_expectation, observed_posts=observed_posts)
+                                              upload_expectation=upload_expectation, observed_posts=observed_posts,
+                                              normal_network=normal_network)
                     navigation.record(discovery_requested=moved, observed_post_path_count=len(observed_posts))
                     if not moved:
                         navigation.finish("cancelled")
@@ -595,7 +598,8 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                     else:
                         transition_paths = ()
                     break
-                navigation.record(decision=decision.lower(), transition_confirmed=False)
+                normal_network = decision == "MANUAL ONLINE"
+                navigation.record(decision=decision.lower().replace(" ", "_"), transition_confirmed=False)
                 if decision == "CANCEL":
                     navigation.finish("cancelled")
                     page_trace.finish("cancelled")
@@ -603,14 +607,15 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                 if decision == "FINISH":
                     break
                 navigation.record(selected_post_path_count=len(transition_paths), online_authorized=False, authorized_post_path_count=0,
-                                  network_mode="offline_next" if auto_next else
+                                  network_mode="offline_next" if auto_next else "manual_online" if normal_network else
                                   "restricted_online" if transition_paths else "offline")
                 if auto_next:
                     moved = click_next_offline(context, page, host, schema, ask=ask, show=show)
                     navigation.record(transition_confirmed=moved)
                 else:
                     moved = manual_transition(context, page, host, transition_paths, ask=ask, show=show,
-                                              upload_expectation=upload_expectation, observed_posts=observed_posts)
+                                              upload_expectation=upload_expectation, observed_posts=observed_posts,
+                                              normal_network=normal_network)
                 navigation.record(discovery_requested=moved, observed_post_path_count=len(observed_posts))
                 if not moved:
                     navigation.finish("cancelled")

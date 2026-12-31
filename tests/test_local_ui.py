@@ -409,6 +409,36 @@ class UIHTTPTests(unittest.TestCase):
         final = self.wait(lambda s: not s["busy"])
         self.assertEqual({row["question"]: row["answer"] for row in final["profile"]["answers"]}["Languages"], "French")
 
+    def test_manual_online_navigation_has_separate_nonce_bound_consent(self):
+        self.profile()
+
+        def navigation(*args, ask, show, **kwargs):
+            self.assertEqual(ask(prompts.NEXT_PAGE_MANUAL_PROMPT), "MANUAL ONLINE")
+            show("Normal HTTP networking may transmit applicant data.")
+            self.assertEqual(ask(prompts.NORMAL_NETWORK_PROMPT), "CONNECT")
+            return ask(prompts.TRANSITION_PROMPT) == "CONTINUE"
+
+        self.runner.side_effect = navigation
+        run_id = self.post("/api/applications", {"url": "https://jobs.example.com/app"})["id"]
+        state = self.wait(lambda s: s["run"]["prompt"] is not None)
+        first = state["run"]["prompt"]
+        self.assertIn("MANUAL ONLINE", first["choices"])
+        self.assertEqual(self.request("/api/respond", {
+            "run_id": run_id, "prompt_id": first["id"], "value": "CONNECT"})[0], 400)
+        self.answer("MANUAL ONLINE")
+        state = self.wait(lambda s: s["run"]["prompt"] and s["run"]["prompt"]["text"] == prompts.NORMAL_NETWORK_PROMPT)
+        consent = state["run"]["prompt"]
+        self.assertEqual(consent["choices"], ["CONNECT", "CANCEL"])
+        self.assertIn("transmit applicant data", " ".join(consent["context"]))
+        self.assertEqual(state["applications"][0]["runs"][0]["stage"], "Manual online navigation consent")
+        for prompt_id, value in ((first["id"], "CONNECT"), (consent["id"], "TRANSMIT"), (consent["id"], "CONTINUE")):
+            self.assertEqual(self.request("/api/respond", {
+                "run_id": run_id, "prompt_id": prompt_id, "value": value})[0], 400)
+        self.answer("CONNECT")
+        self.answer("CONTINUE")
+        final = self.wait(lambda s: not s["busy"])
+        self.assertEqual(final["run"]["status"], "prepared")
+
     def test_page_navigation_proactively_offers_online_review_and_failure_check(self):
         self.profile()
 
@@ -423,7 +453,7 @@ class UIHTTPTests(unittest.TestCase):
         run_id = self.post("/api/applications", {"url": "https://jobs.example.com/app"})["id"]
         state = self.wait(lambda s: s["run"]["prompt"] is not None)
         prompt = state["run"]["prompt"]
-        self.assertEqual(prompt["choices"], ["ONLINE", "NEXT", "FINISH", "CANCEL"])
+        self.assertEqual(prompt["choices"], ["MANUAL ONLINE", "ONLINE", "NEXT", "FINISH", "CANCEL"])
         self.assertEqual(state["applications"][0]["runs"][0]["stage"], "Page navigation choice")
         self.assertEqual(self.request("/api/respond", {
             "run_id": run_id, "prompt_id": prompt["id"], "value": "TRANSMIT"})[0], 400)
@@ -491,7 +521,7 @@ class UIHTTPTests(unittest.TestCase):
         state = self.wait(lambda s: s["run"]["prompt"] is not None)
         self.assertTrue(state["busy"])
         prompt = state["run"]["prompt"]
-        self.assertEqual(prompt["choices"], ["RETRY", "ONLINE", "FINISH", "CANCEL"])
+        self.assertEqual(prompt["choices"], ["MANUAL ONLINE", "RETRY", "ONLINE", "FINISH", "CANCEL"])
         self.assertEqual(state["applications"][0]["runs"][0]["stage"], "Navigation recovery")
         self.assertEqual(self.request("/api/respond", {
             "run_id": run_id, "prompt_id": prompt["id"], "value": "TRANSMIT"})[0], 400)

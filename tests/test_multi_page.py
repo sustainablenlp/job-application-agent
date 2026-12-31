@@ -330,6 +330,36 @@ class MultiPageTests(unittest.TestCase):
         self.draft.assert_called_once()
         self.execute.assert_called_once()
 
+    def test_manual_online_navigation_choice_is_available_before_first_click(self):
+        from job_application_agent.approved_executor import _next_page_decision
+        self.assertEqual(_next_page_decision(Mock(side_effect=["MANUAL ONLINE", "CANCEL"]), self.show),
+                         "MANUAL ONLINE")
+        self.assertEqual(_next_page_decision(Mock(side_effect=["MANUAL ONLINE", "CANCEL"]), self.show,
+                                             auto_next=True), "CANCEL")
+
+    def test_manual_online_transition_on_initial_page_and_recovery(self):
+        first, second, third = form("First"), form("Second"), form("Third")
+        from job_application_agent.telemetry import required_trace
+        trace_client = Mock()
+        with patch("job_application_agent.telemetry._new_client", return_value=(trace_client, "test")):
+            with required_trace("application"):
+                reviewed = self.run_pages([first, first, second, third], [
+                    "RESOLVE", "one", "APPROVE", "REVIEWED", "MANUAL ONLINE",
+                    "MANUAL ONLINE", "RESOLVE", "two", "APPROVE", "REVIEWED", "NEXT",
+                    "RESOLVE", "three", "APPROVE", "REVIEWED",
+                ], max_pages=3)
+        self.assertEqual(reviewed, [{"First": "one"}, {"Second": "two"}, {"Third": "three"}])
+        self.assertEqual([c.kwargs.get("normal_network", False) for c in self.transition.call_args_list],
+                         [True, True, False])
+        self.assertEqual([c.args[3] for c in self.transition.call_args_list], [(), (), ()])
+        self.assertEqual(self.execute.call_count, 3)
+        self.assertEqual(self.draft.call_count, 3)
+        nav_ids = [c.kwargs["id"] for c in trace_client.create_run.call_args_list if c.kwargs["name"] == "navigation"]
+        nav_outputs = [c.kwargs["outputs"] for c in trace_client.update_run.call_args_list if c.args[0] in nav_ids]
+        self.assertEqual([n["network_mode"] for n in nav_outputs], ["manual_online", "manual_online", "offline"])
+        self.assertEqual([n["decision"] for n in nav_outputs], ["manual_online", "manual_online", "next"])
+        self.page.click.assert_not_called()
+
     def test_proactive_online_navigation_before_any_failed_page(self):
         first, second = form("First"), form("Second")
         from job_application_agent.telemetry import required_trace

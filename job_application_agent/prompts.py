@@ -214,14 +214,20 @@ PREPARE_CONTINUE_PROMPT = 'CONTINUE to isolate browser offline, or CANCEL: '
 
 NEXT_PAGE_PROMPT = "NEXT to {navigation}, FINISH preparation, or CANCEL: "
 
-NEXT_PAGE_MANUAL_PROMPT = ("Page reviewed. ONLINE to review restricted online navigation (recommended for server-backed "
-                           "Save and Continue), NEXT to navigate offline, FINISH preparation, or CANCEL: ")
+NEXT_PAGE_MANUAL_PROMPT = ("Page reviewed. MANUAL ONLINE for normal browser networking (recommended for server-backed "
+                           "Save and Continue), ONLINE for restricted online navigation, NEXT for offline navigation, "
+                           "FINISH preparation, or CANCEL: ")
 
 CLICK_NEXT_PROMPT = 'CLICK NEXT to perform one offline navigation click, or CANCEL: '
 
 TRANSMIT_PROMPT = 'Type TRANSMIT to authorize these requests and take manual control, or CANCEL: '
 
-NAVIGATION_RECOVERY_PROMPT = 'Still on a reviewed page: RETRY manual offline navigation, ONLINE to configure restricted online navigation, FINISH preparation, or CANCEL: '
+NORMAL_NETWORK_PROMPT = ('CONNECT to authorize normal browser HTTP(S) networking for this manual next-page transition, '
+                         'or CANCEL: ')
+
+NAVIGATION_RECOVERY_PROMPT = ('Still on a reviewed page: MANUAL ONLINE for normal browser networking, '
+                              'RETRY manual offline navigation, ONLINE for restricted online navigation, '
+                              'FINISH preparation, or CANCEL: ')
 
 NAVIGATION_RECOVERY_OFFLINE_PROMPT = 'Still on a reviewed page: RETRY manual offline navigation, FINISH preparation, or CANCEL: '
 

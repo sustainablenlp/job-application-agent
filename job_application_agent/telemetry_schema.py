@@ -13,7 +13,7 @@ ACTIONS = frozenset({"fill", "upload", "select", "aria_select", "check", "skip",
 ATS = frozenset({"generic", "workday", "greenhouse", "lever", "ashby", "other"})
 CACHE = frozenset({"new", "updated", "unchanged", "refresh_required"})
 DECISIONS = frozenset({"approve", "revise", "cancel", "decline", "continue", "finish",
-                       "next", "retry", "online", "discover", "apply", "back", "skip", "other"})
+                       "next", "retry", "online", "manual_online", "discover", "apply", "back", "skip", "other"})
 FAILURES = frozenset({"incomplete_discovery", "repeat_snapshot", "page_changed", "form_changed",
                       "control_missing_or_ambiguous", "control_hidden", "control_disabled",
                       "unsupported_control", "control_not_editable", "playwright_timeout",
@@ -138,7 +138,8 @@ CONTRACTS = {
         "Decision, retry/allowlist counts and transition acknowledgment (not proof of a new page).",
         {"mode": frozenset({"manual", "offline_next", "recovery"}), **counts("page_number", "retry_count", "authorized_post_path_count", "available_post_path_count")},
         {"decision": DECISIONS, "transition_confirmed": FLAG, "discovery_requested": FLAG,
-         "online_authorized": FLAG, "network_mode": frozenset({"offline", "restricted_online", "offline_next"}),
+         "online_authorized": FLAG, "normal_network_authorized": FLAG,
+         "network_mode": frozenset({"offline", "restricted_online", "manual_online", "offline_next"}),
          "transition_response": frozenset({"continue", "check", "cancel"}),
          **counts("retry_count", "selected_post_path_count", "authorized_post_path_count", "observed_post_path_count")}),
     "answer_memory": contract("Publish eligible confirmed reusable answers to the local snapshot.",

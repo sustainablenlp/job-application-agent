@@ -152,15 +152,57 @@ def _wait_for_transition(page, *, ask, show):
     return False
 
 
+def _normal_online_transition(context, page, host, *, ask, show, upload_expectation=None):
+    """Temporarily restore native browser HTTP networking for human navigation only."""
+    show("Normal browser HTTP(S) networking is broader than restricted online navigation: "
+         "all request methods, query strings, redirects and other origins may be accessed by the site. "
+         "Applicant information and attachments may be transmitted or autosaved immediately. "
+         "Existing WebSocket and service-worker blocking remains in effect.")
+    show("You alone control the application browser during this phase. Do not submit; return to "
+         f"the next fully loaded form on https://{host} before choosing Continue or Check. "
+         "The agent will not click, fill, upload, inspect or plan while networking is enabled.")
+    if upload_expectation is not None:
+        show("This mode does not verify upload receipts; the separately configured restricted handoff is unchanged.")
+    approved = _manual_decision(prompts.NORMAL_NETWORK_PROMPT, "CONNECT", ask, show)
+    record_current("navigation", online_authorized=approved, normal_network_authorized=approved)
+    if not approved:
+        return False
+    _check_tab(page, host)
+    try:
+        # Remove only HTTP routing. The context's WebSocket deny handler and
+        # blocked service workers remain installed. Native browser networking
+        # preserves the site's own request, redirect and cookie handling.
+        context.unroute_all(behavior="wait")
+        context.set_offline(False)
+        show("Normal HTTP(S) networking is now enabled. In your application browser, click Save and Continue "
+             "yourself, not Submit. Wait for the next form to finish loading, then choose Next page is visible. "
+             "If the page is unchanged or reports an error, choose Navigation failed / check page.")
+        return _wait_for_transition(page, ask=ask, show=show)
+    finally:
+        # Re-isolate on success, CHECK, cancellation, browser closure or error.
+        # Do not return to discovery if either isolation operation fails.
+        try:
+            context.set_offline(True)
+        finally:
+            context.route("**/*", lambda route: route.abort())
+
+
 def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None,
-                      observed_posts=None):
+                      observed_posts=None, normal_network=False):
     """Human-only next-page navigation; return with networking isolated.
 
     During a manual attempt, optionally record bounded query-free same-host
     POST path candidates not already in the selected allowlist. This is not
     authorization. Never capture body/header/query values or persist paths.
     """
+    if normal_network and paths:
+        raise ValueError("Normal browser networking cannot be combined with restricted POST paths.")
     _check_tab(page, host)
+    if normal_network:
+        if observed_posts is not None:
+            observed_posts.clear()
+        return _normal_online_transition(context, page, host, ask=ask, show=show,
+                                         upload_expectation=upload_expectation)
 
     def observe(request):
         if len(observed_posts) >= 20 or request.method != "POST":
@@ -181,7 +223,7 @@ def manual_transition(context, page, host, paths, *, ask=input, show=print, uplo
         page.on("request", observe)
     try:
         if not paths:
-            show("In Chromium, click Next or Save and Continue on the application form. Wait until the next page is fully visible before choosing Continue here. Networking is disabled; server-backed transitions may fail. If the form stays unchanged or reports a network error, choose CHECK to inspect it and offer recovery. Do not submit.")
+            show("In the application browser, click Next or Save and Continue on the application form. Wait until the next page is fully visible before choosing Continue here. Networking is disabled; server-backed transitions may fail. If the form stays unchanged or reports a network error, choose CHECK to inspect it and offer recovery. Do not submit.")
             return _wait_for_transition(page, ask=ask, show=show)
         with _restricted_online(context, page, host, paths, ask=ask, show=show,
                                 upload_expectation=upload_expectation) as authorized:
