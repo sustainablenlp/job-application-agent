@@ -773,7 +773,7 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         expect(page.get_by_role("textbox", name="Your answer")).to_be_visible()
                         expect(page.locator("#prompt-context")).to_contain_text("Languages")
                         page.get_by_role("textbox", name="Your answer").fill("English")
-                        page.get_by_role("button", name="Send answer", exact=True).click()
+                        page.get_by_role("button", name="Confirm question answer", exact=True).click()
                         expect(page.locator("#prompt-context")).to_contain_text("Question: 'Languages'")
                         expect(page.locator("#prompt-context")).to_contain_text("Answer: 'English'")
                         expect(page.locator("#prompt-context")).to_contain_text("Source: Entered by user")
@@ -805,7 +805,7 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                         with patch("job_application_agent.semantic_evidence._run_turn", return_value=json.dumps({
                             "resume": ["r001"], "answers": ["q001", "q003"],
                             "suggestion": {"value": "Python, SQL and Java", "sources": ["r001", "q001", "q003"]},
-                            "conflict": False
+                            "conflict": False, "confidence": "high"
                         })) as search:
                             page.get_by_role("button", name="Start application").click()
                             for label in ("Prepare & open browser", "Reuse cache", "Continue", "Answer questions"):
@@ -818,8 +818,8 @@ class LocalUIBrowserIntegrationTests(unittest.TestCase):
                             expect(page.locator("#prompt-context")).to_contain_text("Answer: 'Python, SQL and Java'")
                             expect(page.locator("#prompt-context")).to_contain_text("Saved Q&A source q001")
                             expect(page.locator("#prompt-context")).to_contain_text("Cached resume source r001")
-                            page.get_by_role("textbox", name="Your answer").fill("USE draft")
-                            page.get_by_role("button", name="Send answer", exact=True).click()
+                            expect(page.locator("#prompt-context")).to_contain_text("confidence: high")
+                            page.get_by_role("button", name="Use suggested answer", exact=True).click()
                             expect(page.locator("#prompt-context")).to_contain_text("Question: 'Programming languages'")
                             expect(page.locator("#prompt-context")).to_contain_text("Answer: 'Python, SQL and Java'")
                             expect(page.locator("#prompt-context")).to_contain_text("Source: Semantic search (draft)")

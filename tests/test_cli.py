@@ -276,3 +276,15 @@ class CommandLineTests(unittest.TestCase):
         ):
             self.assertEqual(main(), 1)
             client.assert_not_called()
+
+    def test_application_cli_semantic_search_default_and_opt_out(self):
+        for flags, expected in [([], True), (["--no-semantic-search"], False), (["--semantic-search"], True)]:
+            with (
+                self.subTest(flags=flags),
+                patch("sys.argv", ["agent", "prepare-offline", "https://jobs.example.com/app",
+                    "--resume", "resume.pdf", "--answers", "answers.json", *flags]),
+                patch("job_application_agent.__main__.AgentsClient"),
+                patch("job_application_agent.tools.prepare_application", return_value=True) as prepare,
+            ):
+                self.assertEqual(main(), 0)
+                self.assertEqual(prepare.call_args.kwargs["semantic_search"], expected)

@@ -344,7 +344,7 @@ class UIHTTPTests(unittest.TestCase):
     @patch("job_application_agent.semantic_evidence._run_turn", return_value=json.dumps({
         "resume": ["r001"], "answers": ["q001", "q002"],
         "suggestion": {"value": "Python, SQL and Java", "sources": ["r001", "q001", "q002"]},
-        "conflict": False}))
+        "conflict": False, "confidence": "high"}))
     def test_semantic_search_combines_cached_resume_and_saved_answers_and_reviews_pair(self, turn):
         self.post("/api/resume", synthetic_pdf(), content_type="application/pdf")
         saved = {"Database experience": "SQL", "Other programming languages": "Java"}
@@ -364,8 +364,12 @@ class UIHTTPTests(unittest.TestCase):
             {"id": "q002", "kind": "answer", "question": "Other programming languages", "answer": "Java"},
         ])
         self.assertIn("1 cached resume excerpts and 2 saved Q&A entries", " ".join(consent["context"]))
+        state = self.wait(lambda s: s["run"]["prompt"] and s["run"]["prompt"]["text"] == prompts.ANSWER_ENTRY_WITH_SUGGESTIONS)
+        self.assertNotIn("Languages", {row["question"] for row in state["profile"]["answers"]})
         prompt = self.answer("USE draft")
         self.assertEqual(prompt["text"], prompts.ANSWER_ENTRY_WITH_SUGGESTIONS)
+        self.assertEqual(prompt["kind"], "answer_review")
+        self.assertEqual(prompt["confidence"], "high")
         context = " ".join(prompt["context"])
         pair = "Question: 'Languages'\nAnswer: 'Python, SQL and Java'"
         self.assertIn(pair, context)
@@ -386,6 +390,24 @@ class UIHTTPTests(unittest.TestCase):
         rows = {r["question"]: r for r in final["profile"]["answers"]}
         self.assertEqual(rows["Languages"]["answer"], "Python, SQL and Java")
         self.assertFalse(rows["Languages"]["needs_review"])
+
+    @patch("job_application_agent.semantic_evidence._run_turn", return_value=json.dumps({
+        "resume": ["r001"], "answers": [], "suggestion": None, "conflict": False, "confidence": "low"}))
+    def test_no_match_waits_for_human_before_publishing(self, turn):
+        self.profile()
+        self.post("/api/applications", {"url": "https://jobs.example.com/app"})
+        for value in ("START", "y", "CONTINUE", "RESOLVE", "SEARCH"):
+            self.answer(value)
+        state = self.wait(lambda s: s["run"]["prompt"] and s["run"]["prompt"]["text"] == prompts.ANSWER_ENTRY)
+        self.assertIn("confidence: low", " ".join(state["run"]["prompt"]["context"]))
+        self.assertNotIn("Languages", {row["question"] for row in state["profile"]["answers"]})
+        self.answer("English")
+        state = self.wait(lambda s: s["run"]["prompt"] and s["run"]["prompt"]["text"] == prompts.OFFLINE_APPROVAL_PROMPT)
+        self.assertEqual({row["question"]: row["answer"] for row in state["profile"]["answers"]}["Languages"], "English")
+        self.assertEqual(load_common_answers(self.service.profile.answers)["Languages"], "English")
+        self.answer("CANCEL")
+        self.wait(lambda s: not s["busy"])
+        turn.assert_called_once()
 
     def test_live_answer_and_written_correction_survive_cancel(self):
         self.profile()

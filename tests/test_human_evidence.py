@@ -116,3 +116,30 @@ class HumanEvidenceTests(unittest.TestCase):
                                           evidence_tools=tools), {})
         self.assertEqual(resolve_required(schema, {}, ask=lambda _: "USE q999", show=Mock(),
                                           evidence_tools=tools), {})
+
+    def test_low_confidence_requires_direct_human_adjudication(self):
+        tools = Mock()
+        tools.call.return_value = {"resume": [], "answers": [{"id": "q001", "source_question": "Other", "value": "No"}],
+                                   "confidence": "low", "search_status": "no_match"}
+        schema = NS(fields=[field("f1", "Current question")])
+        persist = Mock()
+        shown = []
+        self.assertEqual(resolve_required(schema, {}, ask=lambda _: "USE q001", show=shown.append,
+                           evidence_tools=tools, on_answer=persist), {})
+        persist.assert_not_called()
+        self.assertIn("low", " ".join(shown))
+        def answer(_):
+            persist.assert_not_called()
+            return "Yes"
+        result = resolve_required(schema, {}, ask=answer, show=shown.append, evidence_tools=tools, on_answer=persist)
+        self.assertEqual(result["f1"].value, "Yes")
+        persist.assert_called_once_with("Current question", "Yes")
+
+    def test_semantic_first_routes_contact_and_alias_to_review(self):
+        from job_application_agent.private_planning import private_mappings
+        schema = NS(fields=[field("f1", "LinkedIn URI", "url"),
+                            field("f2", "Willing to relocate"),
+                            field("f3", "First name")])
+        mapped = private_mappings(schema, {"linkedin_url": ["https://linkedin.com/in/example"]},
+                  {"Are you willing to relocate?": "Yes", "First name": "Example"}, semantic_first=True)
+        self.assertEqual(set(mapped), {"f3"})

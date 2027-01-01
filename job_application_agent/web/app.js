@@ -310,8 +310,15 @@ function renderPrompt(run) {
     } else {
       const input = node("textarea"); input.placeholder = "Enter an answer or source reference…";
       input.maxLength = 4000; input.setAttribute("aria-label", "Your answer");
-      controls.append(input, responseButton("Send answer", "primary", () => submit(input.value)),
-        responseButton("Skip", "secondary", () => submit("")));
+      if (prompt.kind === "answer_review") {
+        controls.append(responseButton("Use suggested answer", "primary", () => submit("USE draft")));
+        input.placeholder = "Enter a different answer or source reference…";
+      }
+      const confirm = responseButton("Confirm question answer", prompt.kind === "answer_review" ? "secondary" : "primary",
+        () => submit(input.value));
+      confirm.disabled = true;
+      input.addEventListener("input", () => { confirm.disabled = !input.value.trim(); });
+      controls.append(input, confirm, responseButton("Skip", "secondary", () => submit("")));
     }
   }
 }

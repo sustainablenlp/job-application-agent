@@ -83,7 +83,8 @@ def _main() -> int:
     prep.add_argument("--resume", type=Path, required=True)
     prep.add_argument("--answers", type=Path, required=True)
     prep.add_argument("--resume-cache", type=Path, default=Path("data/resume-cache.json"))
-    prep.add_argument("--semantic-search", action="store_true", help="Offer managed LLM evidence search with an exact input preview and per-query consent.")
+    prep.add_argument("--semantic-search", action=argparse.BooleanOptionalAction, default=True,
+                      help="Offer managed LLM evidence search by default, with exact preview and per-query consent.")
     prep.add_argument("--model", default=os.getenv("OPENAI_AGENT_MODEL") or DEFAULT_MODEL)
     prep.add_argument("--browser", choices=BROWSER_LABELS, default=DEFAULT_BROWSER,
                       help="Use Playwright Chrome for Testing (default) or locally installed Google Chrome.")

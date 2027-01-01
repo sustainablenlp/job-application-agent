@@ -29,6 +29,18 @@ def _sources(candidates, answers):
             ref = f"r{len(rows) + 1:03d}"
             rows.append({"id": ref, "kind": "resume", "section": section, "text": line})
             by_id[ref] = {"section": section, "line_index": index, "text": line}
+    # Structured contact candidates include link targets that may not occur in
+    # visible text. Keep their values individually selectable, not whole lines.
+    for key in ("email", "phone", "linkedin_url", "website_urls"):
+        for index, value in enumerate(candidates.get(key, [])):
+            if not value.strip() or len(value) > 1000:
+                continue
+            # Avoid duplicating the same URL in the generic website list.
+            if key == "website_urls" and value in candidates.get("linkedin_url", []):
+                continue
+            ref = f"r{len(rows) + 1:03d}"
+            rows.append({"id": ref, "kind": "resume", "section": key, "text": value})
+            by_id[ref] = {"section": key, "line_index": index, "text": value}
     for index, question in enumerate(sorted(answers), 1):
         if not question.strip() or len(question) > 500:
             continue
@@ -85,6 +97,18 @@ def parse_semantic_result(output, by_id):
                     result["suggestion"] = {"id": "draft", **draft}
             if conflict:
                 result["conflict"] = True
+        confidence = parsed.get("confidence")
+        if result.get("conflict") or confidence == "low":
+            result.pop("suggestion", None)
+            confidence = "low"
+        elif confidence is not None and "suggestion" not in result:
+            confidence = "low"
+        elif confidence is None:
+            # Older reference-only/draft responses are reviewable, never rated high.
+            confidence = "unrated" if any(result.values()) else "low"
+        found = not result.get("conflict") and confidence != "low" and (
+            "suggestion" in result or bool(result["resume"] or result["answers"]))
+        result.update(confidence=confidence, search_status="found" if found else "no_match")
         return result
     except (ValueError, TypeError, KeyError, RecursionError):
         raise ManagedError("Semantic search did not return valid source references or a bounded draft.") from None
@@ -114,19 +138,20 @@ class SemanticEvidenceSearch:
             return self._search(query, trace, resume_count)
 
     def _search(self, query, trace, resume_count):
-        empty = {"resume": [], "answers": []}
+        def empty(status):
+            return {"resume": [], "answers": [], "confidence": "unrated", "search_status": status}
         if not self._rows:
             trace.record(search_status="no_sources")
             trace.finish("not_completed")
-            return empty
+            return empty("no_sources")
         # ensure_ascii also escapes terminal controls in the exact outbound preview.
         message = json.dumps({"query": query, "candidates": self._rows}, ensure_ascii=True)
         if len(self._rows) > MAX_CANDIDATES or len(message.encode("utf-8")) > MAX_INPUT_BYTES:
             trace.record(search_status="over_budget")
             trace.finish("not_completed")
             self._show("Semantic search input exceeds its bounded budget; answer locally instead.")
-            return empty
-        self._show("Optional managed semantic search. The exact JSON below would be sent to OpenAI; "
+            return empty("over_budget")
+        self._show("Recommended managed semantic search. The exact JSON below would be sent to OpenAI; "
                    "it contains eligible resume excerpts and saved question/answer values together. "
                    "Review before authorizing, or answer directly without sending this input. Search output is only a suggestion.")
         self._show(f"Combined source corpus: {resume_count} cached resume excerpts and "
@@ -135,7 +160,7 @@ class SemanticEvidenceSearch:
         if self._ask(SEMANTIC_SEARCH_CONFIRM).strip() != "SEARCH":
             trace.record(search_status="declined")
             trace.finish("not_completed")
-            return empty
+            return empty("declined")
         trace.record(search_status="authorized", authorized=True)
         payload = create_draft_payload(self._model)
         payload["agent"]["instructions"] = SEMANTIC_EVIDENCE_INSTRUCTIONS
@@ -151,5 +176,6 @@ class SemanticEvidenceSearch:
             raise
         trace.record(search_status="validated", resume_match_count=len(result["resume"]),
                      answer_match_count=len(result["answers"]), draft_available="suggestion" in result,
-                     conflicting_evidence=bool(result.get("conflict")))
+                     conflicting_evidence=bool(result.get("conflict")), confidence=result["confidence"],
+                     answer_status=result["search_status"])
         return result

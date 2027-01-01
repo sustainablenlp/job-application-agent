@@ -123,7 +123,7 @@ class RunBridge:
             if self._pending is not None:
                 raise ManagedError("Concurrent UI prompts are not supported.")
             self._candidate_prompt = message if isinstance(message, prompts.NavigationEndpointPrompt) else None
-            text = self._candidate_prompt.text if self._candidate_prompt else message
+            text = message.text if isinstance(message, (prompts.NavigationEndpointPrompt, prompts.AnswerReviewPrompt)) else message
             pending = {"id": uuid4().hex, "text": text,
                        "choices": list(CHOICES[text]) if text in CHOICES else None,
                        "context": list(self._context)}
@@ -131,6 +131,10 @@ class RunBridge:
                 pending["kind"] = "navigation_candidates"
                 pending["endpoint_candidates"] = [candidate.model_dump(mode="json")
                                                   for candidate in self._candidate_prompt.candidates]
+            elif isinstance(message, prompts.AnswerReviewPrompt):
+                pending["kind"] = "answer_review"
+                pending["suggested_value"] = message.suggested_value
+                pending["confidence"] = message.confidence
             elif text == prompts.NAVIGATION_PATHS_PROMPT:
                 pending["kind"] = "navigation_paths"
             self._context, self._context_bytes = [], 0
@@ -374,7 +378,7 @@ class LocalUI:
 
     def _work(self, bridge, application_id, url, options, run_digest):
         def ask(message):
-            text = message.text if isinstance(message, prompts.NavigationEndpointPrompt) else message
+            text = message.text if isinstance(message, (prompts.NavigationEndpointPrompt, prompts.AnswerReviewPrompt)) else message
             if stage := CHECKPOINTS.get(text):
                 self.store.checkpoint(bridge.id, stage=stage)
             return bridge.ask(message)

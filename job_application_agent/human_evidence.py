@@ -1,7 +1,7 @@
 """Explicit local question resolution, scoped to the current form snapshot."""
 from collections import Counter
 from job_application_agent.discovered_planning import Mapping
-from job_application_agent.prompts import ANSWER_ENTRY, ANSWER_ENTRY_WITH_SUGGESTIONS
+from job_application_agent.prompts import ANSWER_ENTRY, ANSWER_ENTRY_WITH_SUGGESTIONS, AnswerReviewPrompt
 
 _SUPPORTED = {"text", "textarea", "email", "url", "tel", "select", "aria_listbox", "checkbox", "radio"}
 
@@ -106,7 +106,15 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
             # question and allowed values for the subsequent local answer prompt.
             for line in question_context:
                 show(line)
-            if any(suggestions.values()):
+            status = suggestions.get("search_status")
+            confidence = suggestions.get("confidence", "unrated")
+            if status == "found":
+                show(f"Answer found — evidence confidence: {confidence}. Review, edit, or skip before saving.")
+            elif status == "no_match":
+                show("No sufficiently supported answer found — evidence confidence: low. Enter your verified answer or skip.")
+            elif status in {"declined", "no_sources", "over_budget"}:
+                show("Semantic search not performed. Enter your verified answer or skip.")
+            if suggestions["resume"] or suggestions["answers"] or suggestions.get("conflict"):
                 show("LLM-retrieved local evidence suggestions (not verified equivalent answers; check relevance and currency):")
                 for candidate in suggestions["answers"]:
                     show(f"Saved Q&A source {candidate['id']}:\n"
@@ -116,7 +124,7 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
                          + repr(candidate["text"]))
                 if suggestions.get("conflict"):
                     show("Potential conflicting evidence; type your own verified answer.")
-                else:
+                elif status != "no_match" and confidence != "low":
                     for candidate in suggestions["answers"]:
                         choices[candidate["id"]] = candidate["value"]
                     for candidate in suggestions["resume"]:
@@ -126,7 +134,10 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
                         show("Proposed combined answer (verify cited evidence; USE draft to confirm):\n"
                              + question_answer(question, draft["value"])
                              + "\nSources: " + ", ".join(draft["sources"]))
-        value = ask(ANSWER_ENTRY_WITH_SUGGESTIONS if choices else ANSWER_ENTRY).strip()
+        prompt = ANSWER_ENTRY_WITH_SUGGESTIONS if choices else ANSWER_ENTRY
+        if choices.get("draft") and (options is None or choices["draft"] in options):
+            prompt = AnswerReviewPrompt(suggested_value=choices["draft"], confidence=confidence)
+        value = ask(prompt).strip()
         source = "Entered by user"
         if value.startswith("USE "):
             ref = value.removeprefix("USE ").strip()
@@ -158,10 +169,10 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
         if confirmed_fields is not None:
             confirmed_fields[selected.id] = question
         increment_current("human_resolution", "direct_answer_count" if source == "Entered by user" else "semantic_answer_count")
-        if on_answer is not None:
-            on_answer(question, value)
         show("Selected answer (pending page approval):\n" + question_answer(question, value)
              + "\nSource: " + source)
+        if on_answer is not None:
+            on_answer(question, value)
     return result
 
 

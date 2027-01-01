@@ -229,7 +229,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
         capture.phase("mapping")
     with span("mapping", field_count=len(schema.fields), resume_candidate_count=candidate_count(candidates),
               saved_answer_count=len(configured)) as mapping:
-        permitted = private_mappings(schema, candidates, configured)
+        permitted = private_mappings(schema, candidates, configured, semantic_first=semantic_search)
         mapping.record(mapped_field_count=len(permitted))
     if feedback is not None:
         feedback.mapped(permitted)
@@ -651,7 +651,7 @@ def validate_navigation_options(max_pages, auto_next, online_paths):
 
 
 def prepare_offline(client, url, model, resume: Path, answers: Path, cache: Path, *, online_paths=(),
-                    semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
+                    semantic_search=True, max_pages=1, upload_receipt=None, capture_feedback=False,
                     auto_next=False, ask=input, show=print, cancelled=None, profile_updated=None, browser=DEFAULT_BROWSER):
     if not capture_feedback:
         return _prepare_offline(client, url, model, resume, answers, cache, online_paths=online_paths,

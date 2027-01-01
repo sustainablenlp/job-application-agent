@@ -34,7 +34,7 @@ Open **http://127.0.0.1:8765**. The Make target installs dependencies and Playwr
 - **Save unknown:** save a question with a blank answer for later resolution. Remove questions individually, or choose **Use empty answer bank** to start without common answers.
 - Review and confirm any changed or stale nonblank answer individually, including after uploading a different resume. Starting or resuming requires a valid resume cache, an answer bank, no unsaved edits in the dashboard, and no unconfirmed or stale nonblank answers.
 
-The Seed User Profile consists of the PDF, resume evidence cache keyed by PDF SHA-256, and canonical answer JSON under ignored `data/local-ui/`. Do not commit applicant data.
+The Seed User Profile consists of the PDF, resume evidence cache keyed by PDF SHA-256, and canonical answer JSON under ignored `data/local-ui/`. Cache schema v4 includes verbatim header/unsectioned text and PDF hyperlink targets (including LinkedIn profile URIs); links are extracted locally, never opened. **Existing installations:** upload the same resume PDF again if the dashboard reports “Cache refresh needed” to rebuild the old cache without replacing confirmed Q&A. Do not commit applicant data.
 
 ### 2. Configure and prepare an application
 
@@ -55,11 +55,13 @@ Both choices use a fresh isolated Playwright browser context, not your existing 
 
 Select **Start application**, then **Prepare & open browser** when prompted. Choose **Reuse cache** for unchanged resume evidence or refresh extraction. Handle sign-in and initial navigation manually. Choose server-backed searchable dropdowns (e.g. the Workday phone country code) manually while the browser is online, then select **Continue**. Choose **Answer questions** when prompted to resolve unfamiliar controls.
 
-For each unresolved supported question:
+Semantic search is the default resolution path for every supported question without an exact, previously confirmed Q&A match. Resume-derived contact fields and curated aliases are evidence, not automatically accepted answers. The resume upload itself remains a local file mapping.
 
-- **Answer directly:** enter your answer locally; no semantic-search request is made for that question.
-- **Authorize semantic search:** review the current question and exact outbound evidence preview. The selected LLM searches the cached resume and all eligible saved Q&A together. Review the cited suggestion and select `USE draft`, `USE <candidate ID>`, or type your own answer.
-- Both branches display the selected question, answer and source. A valid answer you enter or explicitly accept is immediately saved if reusable and appears in **Common application questions** on the next refresh, without waiting for the next page, draft approval or browser execution. Blank answers and unselected suggestions are not saved.
+- **Authorize semantic search** (recommended): review the current question and exact outbound evidence preview. The selected LLM searches cached resume text, extracted contact URLs (including PDF hyperlinks), and all eligible saved Q&A together.
+- **Answer found:** review the proposed answer, cited sources, and qualitative confidence (medium/high; older responses may be unrated). Click **Use suggested answer**, enter an edited or independent answer and click **Confirm question answer**, or skip.
+- **No sufficiently supported answer found** (low confidence or conflicting evidence): enter your own verified answer and click **Confirm question answer**, or skip. Low-confidence candidate text is not selectable as a proposed answer.
+- **Answer directly:** decline the search and enter/confirm an answer locally; no semantic-search request is made for that question. The option to turn off semantic search remains available.
+- Only explicit human adjudication of a valid, reusable answer updates **Common application questions** and the Seed User Profile immediately, before the next question or page approval. The current question, answer and source are displayed; blank, unselected, conflicting, sensitive and application-specific answers are not cached. Confidence is a model-estimated qualitative rating, not a calibrated probability.
 
 #### Review and revise the agent draft
 
@@ -113,7 +115,7 @@ Place your PDF and JSON answer bank in the ignored `data/` directory.
 make prepare-offline ARGS='https://jobs.example.com/application --resume data/resume.pdf --answers data/answers.json'
 ```
 
-Set `OPENAI_AGENT_MODEL` to override the default managed model or pass `--model` for a CLI invocation. The CLI also defaults to Chrome for Testing; pass `--browser chrome` to use locally installed Google Chrome. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces. At plan approval, type `REVISE` and your feedback (or `REVISE <feedback>`), then `APPLY`, `BACK` or `CANCEL`; a revised plan still needs `APPROVE`. The CLI retains its own defaults (one page, semantic search opt-in) and uses the supplied local answer JSON directly; the per-row dashboard review gate applies to the dashboard.
+Set `OPENAI_AGENT_MODEL` to override the default managed model or pass `--model` for a CLI invocation. The CLI also defaults to Chrome for Testing; pass `--browser chrome` to use locally installed Google Chrome. Both interfaces use the same agent, tools and resume cache logic, including required LangSmith traces. At plan approval, type `REVISE` and your feedback (or `REVISE <feedback>`), then `APPLY`, `BACK` or `CANCEL`; a revised plan still needs `APPROVE`. The CLI retains a one-page default and now offers semantic search by default (use `--no-semantic-search` to opt out) and uses the supplied local answer JSON directly; the per-row dashboard review gate applies to the dashboard.
 
 ## Required telemetry and observability
 
@@ -125,7 +127,7 @@ LangSmith is mandatory for live application preparation, dashboard startup, and 
 | --- | --- |
 | Cache reuse and common answers | `resume_read.cache_status`, `cache_action`, `answer_load.saved_answer_count` |
 | Form discovery and planning | `discovery.field_count`, `manual_selector_count`, `planning.fill_count`, `unresolved_required_count` |
-| Direct answer vs. semantic search | `human_resolution.direct_answer_count`, `semantic_answer_count`, `semantic_search.authorized`, source and match counts |
+| Direct answer vs. semantic search | `human_resolution.direct_answer_count`, `semantic_answer_count`, `semantic_search.authorized`, source and match counts, qualitative confidence and found/no-match status |
 | Managed Agents API HTTP failure | `managed_turn.session_acknowledged`, `http_status`, `api_operation`, allowlisted `api_error_code` and `api_error_parameter` |
 | Browser actionability or verification failure | `execution.phase`, `preflight_passed_count`, `applied_action_count`, `failure_reason`; child `verification.verified_control_count` |
 | Page navigation / repeated page | `discovery.discovery_status`, `navigation.decision`, `network_mode`, `online_authorized`, `selected_post_path_count`, `authorized_post_path_count`, `transition_response`, `retry_count` |
@@ -147,10 +149,10 @@ Missing credentials or an ingestion failure stops the live workflow at the next 
 
 See the [canonical agent orchestration diagram](docs/architecture.md#agent-orchestration-overview) and its [node](docs/architecture.md#node-accounting-a-k) / [edge](docs/architecture.md#edge-accounting-all-10-directed-edges) classifications (LLM/agent decision, tool call, stopping criteria), [detailed execution flow](docs/architecture.md#detailed-execution-flow), and [local dashboard architecture](docs/architecture.md#9-local-dashboard-and-persistence). Both UI and CLI call `tools.prepare_application`.
 
-- Form discovery and mapping are fresh for every application page; they use the Seed User Profile, not a cached employer form. Unknown required and eligible optional questions are asked locally; blank skips. New, explicitly confirmed answers are eligible for immediate local caching; contradictory, sensitive and application-specific answers remain excluded.
+- Form discovery and mapping are fresh for every application page; they use the Seed User Profile, not a cached employer form. Exact, previously confirmed answers can be reused; other required and eligible optional questions default to consented semantic search followed by human review; blank skips. New, explicitly confirmed answers are eligible for immediate local caching; contradictory, sensitive and application-specific answers remain excluded.
 - Each page has a fresh snapshot and managed plan, **APPROVE** before execution, and **REVIEWED** after verifying the actual form in Chromium. Written draft feedback can revise one supported field at a time; preview and confirm the correction, then approve the new draft independently.
 - The managed planner receives opaque field/action references, not raw resume/answer values. Only `inspect_mapping` is a native managed function.
-- Optional LLM semantic search runs in a separate no-tools session: preview the exact query, eligible resume excerpts and saved Q&A **including answer values**, authorize with `SEARCH`, then review jointly retrieved evidence and any source-cited combined draft. The current application question, matching saved Q&A pairs, cached resume excerpts, and any source-cited proposed answer are shown locally. Explicitly `USE draft`, `USE <candidate ID>` or type an answer. Choose **Answer directly** in the dashboard (or type `ANSWER` or press Enter at the CLI consent prompt) to decline the search and enter a local answer instead. Declining sends nothing to semantic search; blank at the subsequent answer prompt skips the question. Both paths display the selected question/answer pair and source in local activity; the complete set of resolved questions and answers for the current page is shown again at page approval, including any plan-skipped answers. No SentenceTransformer or embedding model is needed.
+- Default LLM semantic search for unresolved questions runs in a separate no-tools session: preview the exact query, eligible resume excerpts, header text, contact links and saved Q&A **including answer values**, authorize with `SEARCH`, then review jointly retrieved evidence and any source-cited combined draft. The current application question, matching saved Q&A pairs, cached resume excerpts, and any source-cited proposed answer are shown locally. Review the qualitative confidence and explicitly `USE draft`, `USE <candidate ID>` or type an answer (low-confidence/no-match results require direct human input or skip). Choose **Answer directly** in the dashboard (or type `ANSWER` or press Enter at the CLI consent prompt) to decline the search and enter a local answer instead. Declining sends nothing to semantic search; blank at the subsequent answer prompt skips the question. Both paths display the selected question/answer pair and source in local activity; the complete set of resolved questions and answers for the current page is shown again at page approval, including any plan-skipped answers. No SentenceTransformer or embedding model is needed.
 - The browser is isolated before automated actions. The agent never clicks final Submit or automates sign-in, CAPTCHA, or server-backed navigation.
 
 ## Public tool interface
@@ -159,7 +161,7 @@ Use [tools.py](tools.py) from the checkout or `job_application_agent.tools` as t
 
 | Tool group | Capabilities | Owner |
 | --- | --- | --- |
-| Resume & answer evidence | Read/extract PDF, freshness/cache, load common answers, exact/curated lookup and keyword search; opt-in LLM semantic retrieval | Local + optional managed |
+| Resume & answer evidence | Read/extract PDF, freshness/cache, load common answers, exact/curated lookup and keyword search; default consent-gated LLM semantic retrieval | Local + authorized managed |
 | Human input & memory | Confirm, detect new questions, ask, resolve written corrections locally, merge and cache explicitly confirmed reusable answers | Human + local |
 | Browser | `launch_chromium`, `open_application`, `snapshot_form`: launch and discover | Local + human |
 | Form execution | `execute_approved_plan`: approved Playwright fill/select/check/attach and verification; `click_next_offline` for reviewed navigation | Local + human approval |

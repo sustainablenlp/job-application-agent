@@ -101,7 +101,7 @@ class PublicToolsTests(unittest.TestCase):
                 self.assertEqual(read.call_count, 3)
                 ask.assert_called_once()
                 record = json.loads(cache.read_text())
-                record["schema_version"] = 2
+                record["schema_version"] = 3
                 cache.write_text(json.dumps(record))
                 self.assertEqual(api.resume_status(pdf, cache), "refresh_required")
                 api.load_resume_evidence(pdf, cache, ask=ask)
@@ -122,3 +122,20 @@ class PublicToolsTests(unittest.TestCase):
                 api.load_common_answers(path)
         result = api.extract_resume("https://www.linkedin.com/in/alex-example https://linkedin.com/company/example https://example.com/in/example")
         self.assertEqual(result["linkedin_url"], ["https://www.linkedin.com/in/alex-example"])
+
+    def test_linkedin_pdf_hyperlink_annotation_and_bare_url(self):
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.annotations import Link
+        from io import BytesIO
+        from test_local_ui import synthetic_pdf
+
+        writer = PdfWriter(clone_from=PdfReader(BytesIO(synthetic_pdf("LinkedIn"))))
+        url = "https://www.linkedin.com/in/example-profile"
+        writer.add_annotation(0, Link(rect=(10, 600, 100, 620), url=url))
+        with tempfile.TemporaryDirectory() as directory:
+            pdf = Path(directory) / "resume.pdf"
+            writer.write(pdf)
+            candidates = api.extract_resume(api.read_resume(pdf))
+            self.assertEqual(candidates["linkedin_url"], [url])
+        self.assertEqual(api.extract_resume("LinkedIn: linkedin.com/in/example-profile.")["linkedin_url"],
+                         ["https://linkedin.com/in/example-profile"])

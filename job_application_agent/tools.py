@@ -69,9 +69,9 @@ def search_semantic_evidence(candidates, answers, query, *, client, model, ask=i
         "search_semantic_evidence", {"query": query})
 
 
-def map_fields(schema, candidates, answers):
+def map_fields(schema, candidates, answers, *, semantic_first=False):
     from job_application_agent.private_planning import private_mappings
-    return private_mappings(schema, candidates, answers)
+    return private_mappings(schema, candidates, answers, semantic_first=semantic_first)
 
 
 def needs_human_input(schema, permitted, *, include_optional=True):
@@ -269,7 +269,7 @@ def upload_receipt_verifier(expectation):
 
 
 def prepare_application(client, url, model, resume, answers, cache, *, online_paths=(),
-                        semantic_search=False, max_pages=1, upload_receipt=None, capture_feedback=False,
+                        semantic_search=True, max_pages=1, upload_receipt=None, capture_feedback=False,
                         auto_next=False, ask=input, show=print, cancelled=None, trace_started=None, profile_updated=None,
                         browser=DEFAULT_BROWSER):
     from job_application_agent.approved_executor import prepare_offline
@@ -360,7 +360,7 @@ _CONTRACTS = {
     "lookup_common_answer": (LookupAnswerInput, ("answers",), LookupAnswerOutput),
     "search_resume": (SearchResumeInput, ("candidates",), SearchResumeOutput),
     "search_semantic_evidence": (SearchSemanticInput, ("candidates", "answers", "client", "model", "ask", "show"), SearchSemanticOutput),
-    "map_fields": ({"candidates": Candidates, "answers": Answers}, ("schema",), _MAPPINGS),
+    "map_fields": ({"candidates": Candidates, "answers": Answers, "semantic_first": bool}, ("schema",), _MAPPINGS),
     "needs_human_input": ({"include_optional": bool}, ("schema", "permitted"), bool),
     "confirm": ({"prompt": str, "positive": str}, ("ask", "show"), bool),
     "ask_questions": ({"include_optional": bool}, ("schema", "permitted", "ask", "show", "confirmed", "evidence_tools", "observe", "confirmed_fields", "on_answer"), _MAPPINGS),

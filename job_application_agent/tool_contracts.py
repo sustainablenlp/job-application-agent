@@ -93,11 +93,17 @@ class SemanticSuggestion(ToolModel):
     sources: list[str]
 
 
+SemanticConfidence = Literal["low", "medium", "high", "unrated"]
+SemanticSearchStatus = Literal["found", "no_match", "declined", "no_sources", "over_budget"]
+
+
 class SearchSemanticOutput(ToolModel):
     resume: list[SemanticResumeMatch]
     answers: list[SemanticAnswerMatch]
     suggestion: SemanticSuggestion | None = None
     conflict: bool = False
+    confidence: SemanticConfidence = Field(default="unrated", description="Model-estimated qualitative evidence confidence; not a calibrated probability.")
+    search_status: SemanticSearchStatus = Field(default="no_match", description="Whether usable evidence was found, not found, or search did not run.")
 
 
 class NextNavigationResult(ToolModel):
@@ -132,6 +138,8 @@ class SemanticDraftReference(ToolModel):
 class SemanticDraftReferenceOutput(SemanticReferenceOutput):
     suggestion: SemanticDraftReference | None
     conflict: bool
+    confidence: Literal["low", "medium", "high"] | None = Field(default=None,
+        description="Qualitative support for the proposed answer; low if no grounded draft.")
 
 
 class SemanticModelOutput(RootModel[SemanticDraftReferenceOutput | SemanticReferenceOutput]):

@@ -38,10 +38,11 @@ class SemanticEvidenceTests(unittest.TestCase):
         self.assertIsNone(turn.call_args.kwargs["host"])
         data = json.loads(message)
         self.assertEqual(data["query"], self.query)
-        self.assertEqual(len(data["candidates"]), 4)
+        self.assertEqual(len(data["candidates"]), 5)
         self.assertIn("PRIVATE_ANSWER", message)
         self.assertIn("Will you require sponsorship in the future?", message)
-        for secret in ("excluded-contact@example.invalid", "Unanswered"):
+        self.assertIn("excluded-contact@example.invalid", message)
+        for secret in ("Unanswered",):
             self.assertNotIn(secret, message)
         self.assertIn(message, [c.args[0] for c in self.show.call_args_list])
 
@@ -98,14 +99,14 @@ class SemanticEvidenceTests(unittest.TestCase):
         ask = Mock(return_value="")
         search = SemanticEvidenceSearch(self.candidates, self.answers, client=self.client,
                                          model="m", ask=ask, show=self.show)
-        self.assertEqual(search.search(self.query), {"resume": [], "answers": []})
+        self.assertEqual(search.search(self.query), {"resume": [], "answers": [], "confidence": "unrated", "search_status": "declined"})
         ask.assert_called_once()
         ask.return_value = "ANSWER"
-        self.assertEqual(search.search(self.query), {"resume": [], "answers": []})
+        self.assertEqual(search.search(self.query), {"resume": [], "answers": [], "confidence": "unrated", "search_status": "declined"})
         self.assertEqual(ask.call_count, 2)
         empty = SemanticEvidenceSearch({}, {"Unknown": None}, client=self.client,
                                        model="m", ask=ask, show=self.show)
-        self.assertEqual(empty.search(self.query), {"resume": [], "answers": []})
+        self.assertEqual(empty.search(self.query), {"resume": [], "answers": [], "confidence": "unrated", "search_status": "no_sources"})
         self.assertEqual(ask.call_count, 2)
         turn.assert_not_called()
         self.client.assert_not_called()
@@ -115,10 +116,10 @@ class SemanticEvidenceTests(unittest.TestCase):
         ask = Mock(return_value="SEARCH")
         search = SemanticEvidenceSearch({}, {"Are you willing to relocate?": "Yes",
             "Willing to relocate": "No"}, client=self.client, model="m", ask=ask, show=self.show)
-        self.assertEqual(search.search(self.query), {"resume": [], "answers": []})
+        self.assertEqual(search.search(self.query), {"resume": [], "answers": [], "confidence": "unrated", "search_status": "no_sources"})
         big = SemanticEvidenceSearch({"section_skills": ["line"] * (MAX_CANDIDATES + 1)}, {},
                                      client=self.client, model="m", ask=ask, show=self.show)
-        self.assertEqual(big.search(self.query), {"resume": [], "answers": []})
+        self.assertEqual(big.search(self.query), {"resume": [], "answers": [], "confidence": "unrated", "search_status": "over_budget"})
         ask.assert_not_called()
         turn.assert_not_called()
 
@@ -151,3 +152,21 @@ class SemanticEvidenceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tools.call("search_semantic_evidence", {"query": query})
         search.assert_not_called()
+
+    @patch("job_application_agent.semantic_evidence._run_turn")
+    def test_linkedin_contact_and_confidence_in_collective_search(self, turn):
+        url = "https://linkedin.com/in/example"
+        search = SemanticEvidenceSearch({"linkedin_url": [url]}, {"Name": "Example"},
+            client=self.client, model="m", ask=lambda _: "SEARCH", show=self.show)
+        turn.return_value = json.dumps({"resume": ["r001"], "answers": [],
+            "suggestion": {"value": url, "sources": ["r001"]}, "conflict": False, "confidence": "high"})
+        result = search.search("LinkedIn URI")
+        self.assertEqual((result["search_status"], result["confidence"]), ("found", "high"))
+        self.assertEqual(result["suggestion"]["value"], url)
+        self.assertIn(url, turn.call_args.args[2])
+        self.assertIn("Example", turn.call_args.args[2])
+        turn.return_value = json.dumps({"resume": ["r001"], "answers": [], "suggestion": None,
+            "conflict": False, "confidence": "low"})
+        result = search.search("Unrelated question")
+        self.assertEqual((result["search_status"], result["confidence"]), ("no_match", "low"))
+        self.assertNotIn("suggestion", result)

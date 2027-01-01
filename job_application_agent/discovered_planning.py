@@ -20,7 +20,7 @@ KNOWN_LABELS = {
     "first_name": {"first name", "given name", "legal first name", "first name legal"},
     "last_name": {"last name", "family name", "surname", "legal last name", "last name legal"},
     "email": {"email", "email address", "e mail", "e mail address"},
-    "linkedin_url": {"linkedin", "linkedin url", "linkedin profile", "linkedin profile url"},
+    "linkedin_url": {"linkedin", "linkedin url", "linkedin profile", "linkedin profile url", "linkedin uri", "linkedin profile uri"},
     "experience": {"experience", "describe your experience"},
     "resume": {"resume", "résumé", "cv", "upload resume", "upload cv", "resume cv"},
 }

@@ -35,7 +35,7 @@ flowchart LR
     end
     subgraph Managed["OpenAI Agents API / environment none"]
       M["Reference-only planner"]
-      S["Optional semantic search / no tools"]
+      S["Default semantic search / consent / no tools"]
     end
     E -->|"Preview + SEARCH consent: query and source text"| S
     S -->|"Candidate IDs + optional cited draft"| E
@@ -72,7 +72,7 @@ return parse_discovered_plan(output, schema, permitted=permitted)
 | Group | Public function | Purpose / boundary |
 | --- | --- | --- |
 | Resume | `read_resume` | Read extractable PDF text locally. |
-| | `extract_resume` | Extract email, phone, URLs, LinkedIn profile candidates and recognized verbatim resume sections. |
+| | `extract_resume` | Extract email, phone, URLs, LinkedIn profile candidates, PDF hyperlink targets and bounded verbatim resume sections/header. |
 | | `resume_status` | Compare PDF digest to cache: new, updated, unchanged or refresh_required. |
 | | `load_resume_evidence` | Ask whether matching resume is unchanged; confirm reuse or re-extract. |
 | Evidence | `load_common_answers` | Parse JSON strings/nulls; reject duplicate keys. |
@@ -235,7 +235,7 @@ Every node and edge in the compact diagram has exactly one primary classificatio
 | --- | --- | --- | --- |
 | A | Local UI / CLI | Tool call | Human initiates a run; dashboard `POST /api/applications` → `LocalUI.start` / worker, or CLI `prepare-offline`. This is entry-point dispatch, not LLM reasoning. |
 | B | prepare_application | Tool call | Public `tools.prepare_application` invokes `approved_executor.prepare_offline` and the shared bounded workflow. Requires an acknowledged LangSmith root trace (see section 10), validates configuration and obtains initial START, runs cached **User Profile Indexing** (load/refresh the PDF cache and load confirmed common answers), opens Chromium, then obtains CONTINUE from the operator. |
-| C | Discover form and resolve evidence | Tool call | `snapshot_form`, `map_fields`, `needs_human_input`, `ask_questions`; optionally `evidence_session` / consent-gated semantic search. Match fresh form controls against the Seed User Profile and resolve private values locally; incomplete snapshots stop; repeated reviewed structures enter bounded navigation recovery without replanning. |
+| C | Discover form and resolve evidence | Tool call | `snapshot_form`, `map_fields`, `needs_human_input`, `ask_questions`; `evidence_session` / default consent-gated semantic search for unresolved fields. Match fresh form controls against the Seed User Profile and resolve private values locally; incomplete snapshots stop; repeated reviewed structures enter bounded navigation recovery without replanning. |
 | D | Managed Agent: generate plan | LLM/agent decision | `draft_form_plan` invokes a fresh OpenAI Agents API session; its only native function is `inspect_mapping`. The model selects permitted opaque action/reference pairs; the local validator rejects malformed/unpermitted proposals. |
 | E | Human approval 1 | Stopping criteria | Preview the exact locally validated plan and PDF digest. APPROVE is required before execution. REVISE accepts written feedback, confirms an exact local correction and returns to fresh planning; CANCEL stops. |
 | F | execute_approved_plan | Tool call | Public `tools.execute_approved_plan(..., approved=True)` reinforces offline isolation, validates actions/mappings/snapshot and delegates to `execute_offline`. |
@@ -287,7 +287,7 @@ flowchart TD
     C --> D["Select model/settings; open Chromium, manual sign-in, discover form offline"]
     D --> E["Match local evidence"]
     E --> F{"Unanswered questions?"}
-    F -->|Yes| G["Answer directly or authorize collective semantic search; show Q&A pair"]
+    F -->|Yes| G["Default consented collective search or direct input; human review"]
     F -->|No| H["OpenAI Agents API planner"]
     G --> M["Publish confirmed Q&A; refresh dashboard"]
     M --> H
@@ -372,7 +372,7 @@ flowchart TD
 | 2 | **User Profile Indexing**: load common answers; load PDF and cache. A matching current cache is reused only on confirmation. | y/yes to reuse; otherwise re-extract |
 | 3 | Open fresh headed Chromium. Human handles authentication, finds the intended form and selects any server-backed searchable dropdowns manually before offline isolation. | CONTINUE or CANCEL |
 | 4 | Disable networking, discover supported visible controls, block incomplete snapshots; on a repeated reviewed structure, offer manual navigation recovery before permitting a new plan. | RETRY / ONLINE (manual-only mode) / FINISH / CANCEL |
-| 5 | Match initial local evidence; for unresolved supported controls, offer direct entry or consented LLM search over cached resume and latest saved Q&A together. Display the selected question, answer and source. Immediately publish each eligible confirmed answer, even before the next question; refresh the available semantic evidence. | RESOLVE or CANCEL; ANSWER (or Enter) / SEARCH; USE draft, USE candidate ID, typed answer or blank |
+| 5 | Reuse exact confirmed Q&A and the local resume upload; other supported controls default to consented LLM search across the cached resume and latest saved Q&A, or direct entry. Display the selected question, answer and source. Immediately publish each eligible confirmed answer, even before the next question; refresh the available semantic evidence. | RESOLVE or CANCEL; ANSWER (or Enter) / SEARCH; USE draft, USE candidate ID, typed answer or blank |
 | 6 | Create a fresh Agents API session for this page, environment none. Native tool calls return permitted action/reference only. Validate the final proposal against snapshot and permissions. | — |
 | 7 | Show the exact local plan and PDF digest, plus all resolved question/answer pairs and provenance (including explicitly marked plan skips); require approval. With REVISE, preview a locally resolved field correction; confirm it, update local permissions and eligible memory, then repeat steps 6–7. | APPROVE / REVISE / CANCEL; APPLY / BACK / CANCEL on correction preview |
 | 8 | Call `execute_approved_plan`: execute and verify permitted Playwright form actions (including local PDF attachment) offline. Human reviews the actual form; no server-side success claim. | REVIEWED or CANCEL |
@@ -438,8 +438,9 @@ flowchart TD
     D -->|"SEARCH"| E["Fresh managed session / selected model / no tools"]
     P["Cached resume + latest eligible saved Q&A"] --> C
     E --> F["Validate returned source IDs"]
-    F --> G["Show question, source evidence and optional cited draft"]
-    G --> I["USE draft, USE source ID, type answer or skip"]
+    F --> G{"Grounded answer found?"}
+    G -->|Yes| I["Show Q&A, sources, confidence; accept, edit or skip"]
+    G -->|No / low confidence| H
     H --> J{"Validate selected value against control"}
     I --> J
     J -->|Blank or unsupported| K["Leave unresolved"]
@@ -453,9 +454,9 @@ flowchart TD
 ```
 
 - Replaces SentenceTransformer and cosine similarity; no model download, embedding index or vector database.
-- The model sees the unresolved question, bounded recognized resume section excerpts and all eligible non-null/non-conflicting saved question-answer pairs jointly, including their answer values. Each later search, including on the same page, sees the latest published bank, not a set of isolated per-question retrieval calls. Dedicated contact fields and browser state (cookies, selectors and application-page URLs) are not included as fields. Source text can contain personal information; inspect the exact serialized JSON preview before each `SEARCH`. Choose **Answer directly** (CLI ANSWER or Enter) to keep that question local; declining sends nothing to semantic search. The LLM cannot search arbitrary files, generate application actions or change the answer bank.
-- Each authorized search uses the same selected Agents API model as page planning in a fresh session with environment `none` and no native tools. At most 300 candidate rows and 64 KB of serialized input; larger inputs skip search without sending data. The JSON output contains up to five resume IDs and five question IDs, an optional bounded answer draft citing selected source IDs, and a conflict flag. Unknown, duplicated, cross-kind, invented or malformed references stop the search/workflow without retry. Conflicts suppress draft acceptance. The model is instructed to avoid unsupported facts; the operator verifies all content.
-- Resolve references against local source records, display the verbatim excerpt or configured value and any source-cited draft, then type `USE draft` or `USE <candidate ID>` to confirm its use, enter an independent answer, or leave blank. Both branches display the final question/answer pair and source; all resolved pairs are shown again at page approval, including plan-skipped values. Exact select/radio/checkbox option validation still applies. Only explicitly confirmed portable answers are cached immediately, even if the plan later skips the field or execution stops; unselected suggestions and blank answers do not become memory. Treat LLM matching as a suggestion, never a proof of equivalence or eligibility.
+- With semantic search enabled (the default in UI and application CLI), initial mappings reuse only exact confirmed Q&A and the resume upload. Curated aliases and extracted identifiers are searched and adjudicated rather than silently mapped. The model sees the unresolved question, bounded resume section/header/unsectioned excerpts, extracted contact candidates (including PDF URI link annotations), and all eligible non-null/non-conflicting saved Q&A jointly, including answer values. Each later search, including on the same page, sees the latest published bank, not a set of isolated per-question retrieval calls. Browser state (cookies, selectors and application-page URLs) is not included. Cache schema v4 invalidates older extracts so the same PDF can be reindexed for links and header text; no hyperlink is visited. Source text can contain personal information; inspect the exact serialized JSON preview before each `SEARCH`. Choose **Answer directly** (CLI ANSWER or Enter) to keep that question local; declining sends nothing to semantic search. The LLM cannot search arbitrary files, generate application actions or change the answer bank.
+- Each authorized search uses the same selected Agents API model as page planning in a fresh session with environment `none` and no native tools. At most 300 candidate rows and 64 KB of serialized input; larger inputs skip search without sending data. The JSON output contains up to five resume IDs and five question IDs, an optional bounded answer draft citing selected source IDs, a conflict flag, and qualitative low/medium/high evidence confidence; older valid responses without confidence are unrated (no probability is inferred). Unknown, duplicated, cross-kind, invented or malformed references stop the search/workflow without retry. Conflicts, low confidence, and lack of a grounded draft produce no-match review requiring human input or skip; no proposed draft is accepted. The model is instructed to avoid unsupported facts; the operator verifies all content.
+- Resolve references against local source records, display the verbatim excerpt or configured value and any source-cited draft, then select **Use suggested answer** (CLI `USE draft`), explicitly choose a shown supported source, enter/edit an independent answer and confirm, or skip. A no-match result has no selectable semantic answer; direct human input is still available. Both branches display the final question/answer pair and source; all resolved pairs are shown again at page approval, including plan-skipped values. Exact select/radio/checkbox option validation still applies. Only explicitly confirmed portable answers are cached immediately, even if the plan later skips the field or execution stops; unselected suggestions and blank answers do not become memory. Treat LLM matching as a suggestion, never a proof of equivalence or eligibility.
 
 ### Written feedback and draft revision
 
@@ -679,7 +680,7 @@ Run `make tests-postgres` with `JOB_AGENT_TEST_DATABASE_URL` set to an isolated 
 - The server binds to 127.0.0.1 only, with exact Host/Origin checks, per-server API token, no browser cross-origin access, no external frontend dependencies, no request logging, restrictive CSP, and no public deployment. It is designed for a trusted single operator on macOS/Linux, not a multi-tenant or remotely exposed server.
 - Profile directory permissions must be owner-only; one server locks each directory. Do not edit these private files directly during a run or point multiple profiles at the same PostgreSQL database. File and database updates are separate operations; interrupted or failed updates may require review. Data is not encrypted by the application; use local disk encryption and private backups. URLs (including query parameters) and supplied job metadata are stored locally. Never commit applicant files or credentials.
 - Prompt responses use unique IDs tied to the active job; stale or repeated responses are rejected. Manual profile edits are disabled while the worker runs; its validated per-question publication callback may still update the profile. Cancellation is cooperative, not retroactive: an in-flight managed/browser operation may finish before stopping and already-authorized network changes may persist.
-- The session activity and exact review context are in-memory only. The API key stays in the backend environment. The optional semantic-search flow still requires per-query consent to send previewed evidence to OpenAI.
+- The session activity and exact review context are in-memory only. The API key stays in the backend environment. The default semantic-search flow still requires per-query consent to send previewed evidence to OpenAI.
 - This is a local development UI and fixture-tested workflow, not a guarantee of compatibility with real hiring sites. Live Agents API and real ATS behavior still need validation.
 
 
@@ -720,7 +721,7 @@ The previous `JOB_AGENT_LANGSMITH` opt-in flag has been removed. This is explici
 | browser_open / start and sign-in gates | browser, fresh context, headed mode | launched, page opened, operator confirmation |
 | page / discovery | page number, limit, isolation state, retry count | reviewed flag, ATS category, field/required/manual-selector/blocker counts, complete/repeated/incomplete |
 | mapping / human_resolution | field and evidence counts, semantic offer or revision mode | mapped field count, direct/semantic/skipped/invalid answer counts, correction decision |
-| semantic_search | model, resume-source count, saved-Q&A-source count | authorized/declined/no sources/over budget, validated match counts, draft available, conflict flag |
+| semantic_search | model, resume-source count, saved-Q&A-source count | authorized/declined/no sources/over budget, validated match counts, draft available, conflict flag, qualitative confidence, found/no-match status |
 | planning / approval | model, field/mapping counts, revision number, action summary at approval | fill/select/check/upload/skip counts, unresolved required count, approved/revise/cancel |
 | managed_turn / managed_function | model, environment, initial streaming, function category, call number | session acknowledged, terminal state, tool-call count, output presence, cleanup status; allowed action category and response sent |
 | execution / verification / review | approved counts and isolation flag / expected control count | preflight, attempted, applied and verified counts; failed action type and fixed error reason; review confirmation |
