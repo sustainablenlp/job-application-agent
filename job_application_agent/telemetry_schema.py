@@ -62,7 +62,7 @@ def counts(*names):
 
 PLAN_COUNTS = counts("action_count", "fill_count", "upload_count", "select_count",
                      "aria_select_count", "check_count", "skip_count", "unresolved_required_count")
-DISCOVERY_COUNTS = counts("field_count", "required_count", "disabled_count", "manual_selector_count", "blocker_count")
+DISCOVERY_COUNTS = counts("field_count", "required_count", "disabled_count", "manual_selector_count", "blocker_count", "repeat_section_count", "online_resume_target_count")
 CONTRACTS = {
     "application": contract("Prepare an application with human approvals; never submit automatically.",
         "Preparation result and local page progress, not proof of submission.",
@@ -95,6 +95,16 @@ CONTRACTS = {
         "Structural counts and discovery classification, without DOM or labels.",
         {"page_number": COUNT, "already_isolated": FLAG, "navigation_retry_count": COUNT},
         {**DISCOVERY_COUNTS, "ats": ATS, "discovery_status": frozenset({"complete", "incomplete", "repeated"})}),
+    "section_setup": contract("Review resume record identities and expand one named Workday section offline.",
+        "Human approval, bounded row counts and expansion verification; no record identities.",
+        {"section": frozenset({"experience", "education", "languages", "skills"}), "existing_row_count": COUNT},
+        {"approved": FLAG, "status": frozenset({"ambiguous", "skipped", "unverified", "ready"}),
+         **counts("requested_row_count", "added_row_count", "resolved_row_count")}),
+    "resume_upload": contract("Authorize one native Workday resume attachment with temporary HTTP networking.",
+        "Authorization, attempt and attachment listing (not a verified server receipt).",
+        {"existing_attachment": FLAG},
+        {"authorized": FLAG, "attempted": FLAG, "attachment_listed": FLAG,
+         "status": frozenset({"existing", "unavailable", "skipped", "listed", "unverified"})}),
     "mapping": contract("Resolve local evidence into permitted action references.", "Number of permitted mappings.",
         counts("field_count", "resume_candidate_count", "saved_answer_count"), counts("mapped_field_count")),
     "human_resolution": contract("Resolve missing questions or confirm a local draft correction.",
@@ -179,7 +189,9 @@ def discovery_counts(schema):
     return {"field_count": len(schema.fields), "required_count": sum(f.required for f in schema.fields),
             "disabled_count": sum(f.disabled for f in schema.fields),
             "manual_selector_count": sum(f.kind == "combobox" for f in schema.fields),
-            "blocker_count": len(schema.blockers), "ats": enum_value(schema.ats, ATS)}
+            "blocker_count": len(schema.blockers), "ats": enum_value(schema.ats, ATS),
+            "repeat_section_count": len(getattr(schema, "repeat_sections", ())),
+            "online_resume_target_count": sum(getattr(f, "upload_mode", "") == "online" for f in schema.fields)}
 
 
 def candidate_count(candidates):

@@ -51,6 +51,20 @@ def finished(data):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_workday_repeat_metadata_is_part_of_snapshot(self):
+        page = Mock()
+        page.evaluate.return_value = {"auth": False, "captcha": False, "frames": 0, "truncated": False,
+            "fields": [{"kind": "file", "label": "Resume/CV", "group": "", "name": "", "required": False,
+                        "disabled": False, "locator": {"selector": "input#resume", "index": 0, "matches": 1},
+                        "options": [], "options_truncated": False, "upload_mode": "online",
+                        "attachment_listed": False}],
+            "repeat_sections": [{"key": "experience", "label": "Work Experience", "selector": "button#add",
+                                 "rows": [], "ambiguous": False}]}
+        schema = inspect_page(page, "https://tenant.wd1.myworkdayjobs.com/application")
+        self.assertEqual(len(getattr(schema, "repeat_sections", ())), 1)
+        self.assertEqual(schema.fields[0].upload_mode, "online")
+        self.assertNotEqual(schema.snapshot_id, replace(schema, repeat_sections=()).snapshot_id)
+
     def test_network_policy(self):
         self.assertTrue(allowed_request("GET", URL, "jobs.example.com"))
         self.assertTrue(allowed_request("HEAD", URL, "jobs.example.com"))

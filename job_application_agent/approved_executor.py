@@ -4,7 +4,7 @@ from pathlib import Path
 
 from job_application_agent import prompts
 from job_application_agent.discovery import COMPOSITE_TEXT_SELECTOR, NATIVE_FILL_CONTROL, inspect_page
-from job_application_agent.human_evidence import question_answer, correction_mapping
+from job_application_agent.human_evidence import question_answer, correction_mapping, _question
 from job_application_agent.draft_feedback import choose_correction
 from job_application_agent.managed import ManagedError
 from job_application_agent.tools import (
@@ -42,7 +42,7 @@ def execute_offline(page, schema, plan, permitted, pdf, *, observe=None):
             mapping.action, mapping.profile_key, mapping.value
         ) or field.disabled or not field.locator or field.locator.matches != 1:
             raise ManagedError("Unsupported or ambiguous approved action.")
-        if action.action == "fill" and field.kind not in {"text", "email", "url", "tel", "textarea"}:
+        if action.action == "fill" and field.kind not in {"text", "email", "url", "tel", "textarea", "number", "date", "month"}:
             raise ManagedError("Unsupported fill control.")
         if action.action == "upload" and field.kind != "file":
             raise ManagedError("Unsupported upload control.")
@@ -202,16 +202,20 @@ def validate_page_limit(max_pages):
 
 
 def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, semantic_search, ask, show,
-                  capture=None, cancelled=None, evidence_answers=None, on_answer=None):
+                  capture=None, cancelled=None, evidence_answers=None, on_answer=None, record_context=None):
     """One schema, revisable draft, final plan approval and browser review."""
     confirmed, confirmed_fields = {}, {}
     manual_selectors = [field for field in schema.fields if field.kind == "combobox"]
+
+    def display_label(field):
+        return (_question(field, [field], record_context) or field.label
+                or "Unlabeled control")
 
     def show_manual_selectors():
         if manual_selectors:
             show("Searchable selectors left for manual selection (the agent cannot verify their selected values):")
             for field in manual_selectors:
-                show(f"{field.id}: {field.label or 'Unlabeled searchable selector'!r}"
+                show(f"{field.id}: {display_label(field)!r}"
                      + (" (required)" if field.required else " (optional)"))
             show("Select the actual option in Chromium, not just search text. If choices need a server connection, "
                  "set them during manual sign-in/navigation before CONTINUE on a fresh or resumed attempt. Do not submit.")
@@ -238,7 +242,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
         resolution.record(direct_answer_count=0, semantic_answer_count=0, skipped_question_count=0,
                           invalid_answer_count=0, confirmed_answer_count=0)
         show_manual_selectors()
-        if needs_human_input(schema, permitted):
+        if needs_human_input(schema, permitted, record_context=record_context):
             if capture is not None:
                 capture.phase("resolution")
             if not _manual_decision(prompts.RESOLVE_QUESTIONS_PROMPT, "RESOLVE", ask, show):
@@ -255,6 +259,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
             permitted = ask_questions(schema, permitted, ask=ask, show=show,
                                       confirmed=confirmed, confirmed_fields=confirmed_fields,
                                       evidence_tools=evidence_tools, include_optional=True, on_answer=answer_confirmed,
+                                      record_context=record_context,
                                       **({"observe": feedback.resolved} if feedback is not None else {}))
         resolution.record(confirmed_answer_count=len(confirmed), mapped_field_count=len(permitted))
     def make_plan(revision_number):
@@ -281,7 +286,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
         show_manual_selectors()
         show("Draft field labels (use a field ID or exact question in feedback):")
         for field in schema.fields:
-            show(f"{field.id}: {(getattr(field, 'group', '') or field.label) if field.kind == 'radio' else field.label!r}")
+            show(f"{field.id}: {display_label(field)!r}")
         show(plan.as_json())
         show("Resume SHA-256: " + hashlib.sha256(pdf).hexdigest())
         with span("approval", revision_number=revisions, **plan_counts(plan)) as approval:
@@ -303,7 +308,7 @@ def _prepare_page(client, page, schema, model, candidates, configured, pdf, *, s
             continue
         show("Written feedback is interpreted locally. Corrected values are not sent to the managed planner.")
         with span("human_resolution", mode="draft_revision", revision_number=revisions + 1) as revision:
-            outcome, target, value = choose_correction(schema, text, ask=ask, show=show)
+            outcome, target, value = choose_correction(schema, text, ask=ask, show=show, record_context=record_context)
             revision.record(decision={"CANCEL": "cancel", "APPLY": "apply", "BACK": "back"}.get(outcome, "other"),
                             correction_applied=outcome == "APPLY", correction_skipped=outcome == "APPLY" and value is None)
             if outcome == "CANCEL":
@@ -478,14 +483,14 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
                           navigation_retry_count=retries) as discovery:
                     schema = snapshot_after_handoff(context, page, host, url, already_isolated=number > 1)
                     discovery.record(**discovery_counts(schema))
-                    if schema.blockers or not schema.fields:
+                    if schema.blockers or (not schema.fields and not schema.repeat_sections):
                         discovery.record(discovery_status="incomplete", failure_reason="incomplete_discovery")
                         if capture is not None:
                             capture.start_page().discovered(schema, "incomplete")
                         raise ManagedError("Incomplete discovery; no actions performed on this page.")
                     # Ignore handoff notices and query/fragment tokens. Never
                     # execute another plan for an already reviewed structure.
-                    signature = (schema.url, schema.fields)
+                    signature = (schema.url, schema.fields, schema.repeat_sections)
                     if signature not in seen:
                         if expect_repeat_after_click:
                             raise ManagedError("Page changed after an unverified agent click; reconcile before resuming.")
@@ -571,16 +576,29 @@ def prepare_pages(client, context, page, host, url, model, candidates, configure
             # Observations belong to the previous page, not the newly discovered form.
             observed_posts.clear()
             review_discovered = False
-            feedback = capture.start_page() if capture is not None else None
             seen.add(signature)
+            show(f"Preparing application page {number} (limit {max_pages}, ATS profile: {schema.ats}).")
+            record_context = {}
+            if schema.ats == "workday":
+                from job_application_agent.workday_sections import prepare_repeated_sections, prepare_resume_upload
+                schema = prepare_resume_upload(context, page, host, schema, pdf, ask=ask, show=show, cancelled=cancelled)
+                if schema.repeat_sections:
+                    section_evidence = (evidence_session(candidates, latest_evidence, client=client, model=model,
+                                                        ask=ask, show=show) if semantic_search else None)
+                    schema, record_context = prepare_repeated_sections(
+                        context, page, host, schema, candidates, evidence_tools=section_evidence, ask=ask,
+                        show=show, cancelled=cancelled)
+                seen.add((schema.url, schema.fields, schema.repeat_sections))
+            if not schema.fields or schema.blockers:
+                raise ManagedError("No supported fields remain after section setup. Reconcile the page before resuming.")
+            feedback = capture.start_page() if capture is not None else None
             if feedback is not None:
                 feedback.discovered(schema, "complete")
-            show(f"Preparing application page {number} (limit {max_pages}, ATS profile: {schema.ats}).")
             learned_pages.append({})
             confirmed = _prepare_page(client, page, schema, model, candidates, configured, pdf,
                                       semantic_search=semantic_search, ask=ask, show=show, capture=capture,
                                       cancelled=cancelled, evidence_answers=latest_evidence,
-                                      on_answer=learn if on_confirmed is not None else None)
+                                      on_answer=learn if on_confirmed is not None else None, record_context=record_context)
             if confirmed is None:
                 page_trace.finish("cancelled")
                 return None

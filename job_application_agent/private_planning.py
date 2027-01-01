@@ -25,9 +25,10 @@ def private_mappings(schema, candidates, answers, *, semantic_first=False):
     result = {}
     resume_labels = KNOWN_LABELS["resume"] | adapter.resume_labels
     resume_fields = [field for field in schema.fields if not field.disabled and field.kind == "file"
-                     and _normalized(field.label) in resume_labels]
+                     and _normalized(field.label) in resume_labels and not getattr(field, "upload_mode", "")]
     for field in schema.fields:
-        if field.disabled or not field.locator:
+        if (field.disabled or not field.locator or getattr(field, "repeat_section", "")
+                or getattr(field, "upload_mode", "")):
             continue
         label = _normalized(field.label)
         if (len(resume_fields) == 1 and field == resume_fields[0]

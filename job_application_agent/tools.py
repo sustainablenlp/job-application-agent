@@ -74,9 +74,9 @@ def map_fields(schema, candidates, answers, *, semantic_first=False):
     return private_mappings(schema, candidates, answers, semantic_first=semantic_first)
 
 
-def needs_human_input(schema, permitted, *, include_optional=True):
+def needs_human_input(schema, permitted, *, include_optional=True, record_context=None):
     from job_application_agent.human_evidence import needs_human_input as run
-    return run(schema, permitted, include_optional=include_optional)
+    return run(schema, permitted, include_optional=include_optional, record_context=record_context)
 
 
 def confirm(prompt, positive, ask=input, show=print):
@@ -85,11 +85,11 @@ def confirm(prompt, positive, ask=input, show=print):
 
 
 def ask_questions(schema, permitted, *, ask=input, show=print, confirmed=None, evidence_tools=None,
-                  observe=None, include_optional=True, confirmed_fields=None, on_answer=None):
+                  observe=None, include_optional=True, confirmed_fields=None, on_answer=None, record_context=None):
     from job_application_agent.human_evidence import resolve_required
     return resolve_required(schema, permitted, ask=ask, show=show, confirmed=confirmed,
                             evidence_tools=evidence_tools, observe=observe, include_optional=include_optional,
-                            confirmed_fields=confirmed_fields, on_answer=on_answer)
+                            confirmed_fields=confirmed_fields, on_answer=on_answer, record_context=record_context)
 
 
 def merge_reviewed_answers(pages):
@@ -361,9 +361,9 @@ _CONTRACTS = {
     "search_resume": (SearchResumeInput, ("candidates",), SearchResumeOutput),
     "search_semantic_evidence": (SearchSemanticInput, ("candidates", "answers", "client", "model", "ask", "show"), SearchSemanticOutput),
     "map_fields": ({"candidates": Candidates, "answers": Answers, "semantic_first": bool}, ("schema",), _MAPPINGS),
-    "needs_human_input": ({"include_optional": bool}, ("schema", "permitted"), bool),
+    "needs_human_input": ({"include_optional": bool}, ("schema", "permitted", "record_context"), bool),
     "confirm": ({"prompt": str, "positive": str}, ("ask", "show"), bool),
-    "ask_questions": ({"include_optional": bool}, ("schema", "permitted", "ask", "show", "confirmed", "evidence_tools", "observe", "confirmed_fields", "on_answer"), _MAPPINGS),
+    "ask_questions": ({"include_optional": bool}, ("schema", "permitted", "ask", "show", "confirmed", "evidence_tools", "observe", "confirmed_fields", "on_answer", "record_context"), _MAPPINGS),
     "merge_reviewed_answers": ({"pages": _BANKS}, (), Answers),
     "remember_answers": ({"path": Path, "baseline": Answers, "confirmed": Answers, "automatic": bool}, ("ask", "show"), bool),
     "publish_confirmed_snapshot": ({"path": Path, "baseline": Answers, "previous": Answers, "pages": _BANKS}, ("show",), Answers),

@@ -36,6 +36,8 @@ CHOICES = {
     prompts.NORMAL_NETWORK_PROMPT: ("CONNECT", "CANCEL"),
     prompts.SAVE_ANSWER_PROMPT: ("SAVE", ""),
     prompts.SEMANTIC_SEARCH_CONFIRM: ("SEARCH", "ANSWER"),
+    prompts.RESUME_UPLOAD_PROMPT: ("UPLOAD", "SKIP", "CANCEL"),
+    prompts.RESUME_UPLOAD_UNVERIFIED_PROMPT: ("CONTINUE", "CANCEL"),
 }
 MAX_CONTEXT_BYTES = 2_000_000
 PROMPT_TIMEOUT = 30 * 60
@@ -54,6 +56,9 @@ CHECKPOINTS = {
     prompts.DRAFT_FEEDBACK_PROMPT: "Draft feedback",
     prompts.OFFLINE_REVIEW_PROMPT: "Offline review",
     prompts.SEMANTIC_SEARCH_CONFIRM: "Semantic search consent",
+    prompts.SECTION_ENTRIES_TEXT: "Review repeat section entries",
+    prompts.RESUME_UPLOAD_PROMPT: "Resume upload consent",
+    prompts.RESUME_UPLOAD_UNVERIFIED_PROMPT: "Resume upload review",
     prompts.TRANSMIT_PROMPT: "Manual online authorization",
     prompts.NORMAL_NETWORK_PROMPT: "Manual online navigation consent",
     prompts.TRANSITION_PROMPT: "Manual navigation",
@@ -123,7 +128,7 @@ class RunBridge:
             if self._pending is not None:
                 raise ManagedError("Concurrent UI prompts are not supported.")
             self._candidate_prompt = message if isinstance(message, prompts.NavigationEndpointPrompt) else None
-            text = message.text if isinstance(message, (prompts.NavigationEndpointPrompt, prompts.AnswerReviewPrompt)) else message
+            text = message.text if isinstance(message, (prompts.NavigationEndpointPrompt, prompts.AnswerReviewPrompt, prompts.SectionEntriesPrompt)) else message
             pending = {"id": uuid4().hex, "text": text,
                        "choices": list(CHOICES[text]) if text in CHOICES else None,
                        "context": list(self._context)}
@@ -135,6 +140,11 @@ class RunBridge:
                 pending["kind"] = "answer_review"
                 pending["suggested_value"] = message.suggested_value
                 pending["confidence"] = message.confidence
+            elif isinstance(message, prompts.SectionEntriesPrompt):
+                pending["kind"] = "section_entries"
+                pending["section"] = message.section
+                pending["existing_count"] = message.existing_count
+                pending["suggested_entries"] = message.suggested_entries
             elif text == prompts.NAVIGATION_PATHS_PROMPT:
                 pending["kind"] = "navigation_paths"
             self._context, self._context_bytes = [], 0
@@ -378,7 +388,7 @@ class LocalUI:
 
     def _work(self, bridge, application_id, url, options, run_digest):
         def ask(message):
-            text = message.text if isinstance(message, (prompts.NavigationEndpointPrompt, prompts.AnswerReviewPrompt)) else message
+            text = message.text if isinstance(message, (prompts.NavigationEndpointPrompt, prompts.AnswerReviewPrompt, prompts.SectionEntriesPrompt)) else message
             if stage := CHECKPOINTS.get(text):
                 self.store.checkpoint(bridge.id, stage=stage)
             return bridge.ask(message)

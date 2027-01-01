@@ -19,6 +19,7 @@ const decisionLabels = {
   NEXT: "Next page", RETRY: "Retry offline navigation", ONLINE: "Configure restricted online navigation", FINISH: "Finish preparation", CANCEL: "Cancel",
   "CLICK NEXT": "Approve Next click", TRANSMIT: "Authorize manual online",
   CHECK: "Navigation failed / check page", "USE PATHS": "Review these paths", "EDIT PATHS": "Edit paths",
+  UPLOAD: "Approve online resume upload", SKIP: "Skip upload",
   SEARCH: "Authorize semantic search", ANSWER: "Answer directly", SAVE: "Save this answer", y: "Reuse cache", n: "Refresh extraction",
   "": "Skip"
 };
@@ -273,6 +274,17 @@ function renderPrompt(run) {
       responseButton("Enter paths manually", "secondary", () => submit("EDIT PATHS")),
       responseButton("Discover more (offline)", "secondary", () => submit("DISCOVER")),
       responseButton("Back", "secondary", () => submit("BACK")));
+  } else if (prompt.kind === "section_entries") {
+    const input = node("textarea");
+    input.rows = 6; input.maxLength = 4000;
+    input.placeholder = "One distinct resume entry per line, in the order of the rows";
+    input.setAttribute("aria-label", "Review section entries");
+    input.value = prompt.suggested_entries || "";
+    const confirm = responseButton("Confirm entries & add missing rows", "primary", () => submit(input.value));
+    const sync = () => { confirm.disabled = !input.value.trim(); };
+    input.addEventListener("input", sync); sync();
+    controls.append(input, confirm, responseButton("Skip section", "secondary", () => submit("")),
+      responseButton("Cancel", "danger", () => submit("CANCEL")));
   } else if (prompt.choices) {
     prompt.choices.filter(value => value !== "REVISE").forEach((value, index) => controls.append(responseButton(
       value === "CONTINUE" && prompt.text.startsWith("CONTINUE when the next application page")

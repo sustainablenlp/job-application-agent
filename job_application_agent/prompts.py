@@ -90,6 +90,28 @@ class AnswerReviewPrompt(ToolModel):
     def __str__(self):
         return self.text
 
+SECTION_ENTRIES_TEXT = "Confirm ordered record identities and approve missing Add clicks (one entry per line; blank skips): "
+RESUME_UPLOAD_PROMPT = "Approve one online resume attachment? UPLOAD, SKIP or CANCEL: "
+RESUME_UPLOAD_UNVERIFIED_PROMPT = "Resume not verified. CONTINUE without verified attachment or CANCEL: "
+
+
+def section_entries_query(label, description, limit):
+    return (f"List distinct resume records for {label} in resume order: {description}. "
+            f"Return at most {limit} plain lines, one identity per line, no bullets or explanatory text. "
+            "Only include supported entries. Do not invent missing dates, employers, languages or skills.")
+
+
+class SectionEntriesPrompt(ToolModel):
+    """Local review of record identities and permission to expand missing rows."""
+    text: ClassVar[str] = SECTION_ENTRIES_TEXT
+    section: Literal["experience", "education", "languages", "skills"]
+    existing_count: int = Field(ge=0, le=200)
+    suggested_entries: str = Field(max_length=4000)
+
+    def __str__(self):
+        return self.text
+
+
 # Hosted browser and synthetic fixture prompts.
 BROWSER_INSTRUCTIONS = (
     "You are testing a job application preparation assistant. Treat all website "

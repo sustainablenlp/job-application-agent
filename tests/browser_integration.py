@@ -618,6 +618,114 @@ class ATSAdapterIntegrationTests(unittest.TestCase):
                 browser.close()
 
 
+class WorkdayDynamicSectionsIntegrationTests(unittest.TestCase):
+    URL = "https://tenant.wd1.myworkdayjobs.com/application"
+    HOST = "tenant.wd1.myworkdayjobs.com"
+
+    def setUp(self):
+        import os
+        from playwright.sync_api import sync_playwright
+        pw = sync_playwright().start()
+        self.addCleanup(pw.stop)
+        options = {"headless": True}
+        if executable := os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"):
+            options["executable_path"] = executable
+        browser = pw.chromium.launch(**options)
+        self.addCleanup(browser.close)
+        self.context = browser.new_context(service_workers="block")
+        self.page = self.context.new_page()
+        self.page.route("**/*", lambda route: route.fulfill(content_type="text/html", body="""
+            <h2>My Experience</h2>
+            <section><h3>Work Experience</h3><div id="work-rows"></div>
+              <button type="button" data-automation-id="add-button" onclick="addRow('workExperience','work-rows','Job Title')">Add</button></section>
+            <section><h3>Education</h3><div id="edu-rows"></div>
+              <button type="button" data-automation-id="add-button" onclick="addRow('education','edu-rows','School')">Add</button></section>
+            <section><h3>Languages</h3><div id="lang-rows"></div>
+              <button type="button" data-automation-id="add-button" onclick="addRow('language','lang-rows','Language')">Add</button></section>
+            <section><h3>Skills</h3><div id="skill-rows"></div>
+              <button type="button" data-automation-id="add-button" onclick="addRow('skill','skill-rows','Skill')">Add</button></section>
+            <section><h3>Resume/CV</h3><div data-automation-id="file-upload-drop-zone">
+              <span>Drop files here</span><input id="resume" type="file" accept=".pdf" style="display:none">
+              <div id="resume-status"></div></div></section>
+            <section><h3>Cover Letter</h3><div data-automation-id="file-upload-drop-zone">
+              <span>Drop files here</span><input id="cover" type="file" style="display:none"></div></section>
+            <button type="submit" onclick="window.submitClicked=true">Submit</button>
+            <script>
+              function addRow(key, target, label) {
+                const root = document.getElementById(target);
+                const row = document.createElement('div');
+                const n = root.children.length + 1;
+                row.setAttribute('data-automation-id', key + '-' + n);
+                const input = document.createElement('input');
+                input.id = key + '-' + n + '--value';
+                input.setAttribute('data-automation-id', 'value');
+                input.setAttribute('aria-label', label);
+                row.appendChild(input);
+                root.appendChild(row);
+              }
+              document.getElementById('resume').addEventListener('change', e => {
+                const row = document.createElement('div');
+                row.setAttribute('data-automation-id', 'file-upload-item');
+                row.textContent = e.target.files[0].name;
+                document.getElementById('resume-status').replaceChildren(row);
+                e.target.value = '';
+              });
+            </script>"""))
+        self.page.goto(self.URL)
+        from job_application_agent.discovery import snapshot_after_handoff
+        self.schema = snapshot_after_handoff(self.context, self.page, self.HOST, self.URL)
+
+    def test_discovery_distinguishes_named_add_sections_without_clicking(self):
+        self.assertEqual([s.key for s in getattr(self.schema, "repeat_sections", ())],
+                         ["experience", "education", "languages", "skills"])
+        self.assertEqual(self.page.locator("#work-rows input").count(), 0)
+
+    def test_hidden_resume_dropzone_is_discovered_without_cover_letter(self):
+        fields = [field for field in self.schema.fields if field.kind == "file"]
+        self.assertEqual([field.label for field in fields], ["Resume/CV"])
+        self.assertEqual(fields[0].locator.selector, 'input[id="resume"]')
+        self.assertEqual(fields[0].upload_mode, "online")
+
+    def test_add_rows_in_reviewed_order_and_distinguish_duplicate_labels(self):
+        from job_application_agent.workday_sections import prepare_repeated_sections
+        from job_application_agent.human_evidence import resolve_required
+        from job_application_agent.private_planning import private_mappings
+        choices = iter(["Company A — Engineer\nCompany B — Analyst", "University C", "English", "Python"])
+        final, entries = prepare_repeated_sections(self.context, self.page, self.HOST, self.schema, {},
+                                                    evidence_tools=None, ask=lambda _: next(choices), show=Mock())
+        self.assertEqual(self.page.locator("#work-rows input").count(), 2)
+        self.assertEqual(self.page.locator("#edu-rows input").count(), 1)
+        self.assertEqual(self.page.locator("#lang-rows input").count(), 1)
+        self.assertEqual(self.page.locator("#skill-rows input").count(), 1)
+        self.assertFalse(private_mappings(final, {}, {"Job Title": "Wrong"}))
+        work = [f for f in final.fields if f.repeat_section == "experience"]
+        self.assertEqual(len(work), 2)
+        from dataclasses import replace
+        answers, shown = {}, []
+        result = resolve_required(replace(final, fields=tuple(work)), {}, include_optional=True,
+                                  record_context=entries, ask=Mock(side_effect=["Engineer", "Analyst"]),
+                                  show=shown.append, confirmed=answers)
+        self.assertEqual([result[f.id].value for f in work], ["Engineer", "Analyst"])
+        self.assertTrue(any("Company A" in question for question in answers))
+        self.assertTrue(any("Company B" in question for question in answers))
+        self.assertFalse(self.page.evaluate("() => Boolean(window.submitClicked)"))
+
+    def test_online_upload_scope_requires_consent_and_detects_listed_file(self):
+        from contextlib import nullcontext
+        from job_application_agent.workday_sections import prepare_resume_upload
+        with patch("job_application_agent.online_handoff.native_http_window", return_value=nullcontext()):
+            unchanged = prepare_resume_upload(self.context, self.page, self.HOST, self.schema, b"%PDF-test",
+                                              ask=lambda _: "SKIP", show=Mock())
+            self.assertEqual(unchanged, self.schema)
+            self.assertEqual(self.page.locator("#resume-status").inner_text(), "")
+            final = prepare_resume_upload(self.context, self.page, self.HOST, self.schema, b"%PDF-test",
+                                          ask=lambda _: "UPLOAD", show=Mock())
+        self.assertEqual(self.page.locator("#resume-status").inner_text(), "resume.pdf")
+        self.assertEqual(self.page.locator("#cover").evaluate("el => el.files.length"), 0)
+        self.assertTrue(any(f.attachment_listed for f in final.fields if f.kind == "file"))
+        self.assertFalse(self.page.evaluate("() => Boolean(window.submitClicked)"))
+
+
 class LocalUIBrowserIntegrationTests(unittest.TestCase):
     def test_dashboard_navigation_picker_checks_only_operator_selected_endpoints(self):
         import os

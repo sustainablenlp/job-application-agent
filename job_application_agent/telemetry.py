@@ -25,7 +25,7 @@ OPERATIONS = {
     "start_confirmation": "chain", "user_profile_indexing": "chain",
     "resume_read": "tool", "answer_load": "tool",
     "browser_open": "tool", "sign_in_confirmation": "chain", "page": "chain",
-    "discovery": "tool", "mapping": "tool", "human_resolution": "chain",
+    "discovery": "tool", "section_setup": "chain", "resume_upload": "tool", "mapping": "tool", "human_resolution": "chain",
     "planning": "chain", "semantic_search": "chain", "managed_turn": "llm", "managed_function": "tool",
     "approval": "chain", "execution": "tool", "verification": "tool", "review": "chain",
     "navigation": "chain", "answer_memory": "tool", "manual_handoff": "chain",

@@ -51,13 +51,13 @@ def _parse(text, targets):
     return None
 
 
-def choose_correction(schema, feedback, *, ask, show):
+def choose_correction(schema, feedback, *, ask, show, record_context=None):
     """Return (decision, target, exact value or None for skip).
 
     Ambiguous free text falls back to an explicit field and answer. Every
     extracted correction is previewed and requires an APPLY response.
     """
-    targets = correction_targets(schema)
+    targets = correction_targets(schema, record_context=record_context)
     if not targets:
         show("There are no supported, uniquely identified controls to revise on this page.")
         return "BACK", None, None

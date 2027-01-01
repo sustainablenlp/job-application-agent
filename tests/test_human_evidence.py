@@ -143,3 +143,28 @@ class HumanEvidenceTests(unittest.TestCase):
         mapped = private_mappings(schema, {"linkedin_url": ["https://linkedin.com/in/example"]},
                   {"Are you willing to relocate?": "Yes", "First name": "Example"}, semantic_first=True)
         self.assertEqual(set(mapped), {"f3"})
+
+
+    def test_repeat_record_questions_cannot_reuse_generic_saved_answer(self):
+        from job_application_agent.private_planning import private_mappings
+        schema = NS(fields=[field("f1", "Job Title", repeat_section="experience", repeat_row="1"),
+                            field("f2", "Job Title", repeat_section="experience", repeat_row="2")])
+        self.assertEqual(private_mappings(schema, {}, {"Job Title": "Wrong"}), {})
+        context = {("experience", "1"): "Employer A", ("experience", "2"): "Employer B"}
+        saved = {}
+        result = resolve_required(schema, {}, ask=Mock(side_effect=["Engineer", "Analyst"]),
+                                  show=Mock(), confirmed=saved, record_context=context)
+        self.assertEqual((result["f1"].value, result["f2"].value), ("Engineer", "Analyst"))
+        self.assertEqual(saved, {"Work Experience — Employer A: Job Title": "Engineer",
+                                 "Work Experience — Employer B: Job Title": "Analyst"})
+
+    def test_native_date_and_number_fields_in_reviewed_records(self):
+        schema = NS(fields=[field("f1", "Start Date", "month", repeat_section="experience", repeat_row="1"),
+                           field("f2", "Graduation Year", "number", repeat_section="education", repeat_row="1")])
+        context = {("experience", "1"): "Employer A", ("education", "1"): "University B"}
+        result = resolve_required(schema, {}, ask=Mock(side_effect=["2021-05", "2020"]), show=Mock(),
+                                  record_context=context)
+        self.assertEqual((result["f1"].value, result["f2"].value), ("2021-05", "2020"))
+        result = resolve_required(schema, {}, ask=Mock(side_effect=["not-a-date", "not-a-number"]), show=Mock(),
+                                  record_context=context)
+        self.assertEqual(result, {})

@@ -1,18 +1,49 @@
 """Explicit local question resolution, scoped to the current form snapshot."""
 from collections import Counter
+from datetime import date
+import re
 from job_application_agent.discovered_planning import Mapping
 from job_application_agent.prompts import ANSWER_ENTRY, ANSWER_ENTRY_WITH_SUGGESTIONS, AnswerReviewPrompt
 
-_SUPPORTED = {"text", "textarea", "email", "url", "tel", "select", "aria_listbox", "checkbox", "radio"}
+_SUPPORTED = {"text", "textarea", "email", "url", "tel", "select", "aria_listbox", "checkbox", "radio",
+              "number", "date", "month"}
+SECTION_LABELS = {"experience": "Work Experience", "education": "Education",
+                  "languages": "Languages", "skills": "Skills"}
+_FORMATS = {"date": "YYYY-MM-DD", "month": "YYYY-MM", "number": "a number (digits, optional decimal)"}
+
+
+def _record_key(field):
+    return getattr(field, "repeat_section", ""), getattr(field, "repeat_row", "")
+
+
+def _value_supported(field, value):
+    if field.kind == "number":
+        return bool(re.fullmatch(r"-?\d+(?:\.\d+)?", value))
+    if field.kind in {"date", "month"}:
+        pattern = r"\d{4}-\d{2}-\d{2}" if field.kind == "date" else r"\d{4}-\d{2}"
+        if not re.fullmatch(pattern, value):
+            return False
+        try:
+            date.fromisoformat(value if field.kind == "date" else value + "-01")
+        except ValueError:
+            return False
+    return True
 
 
 def _radio_group(field, fields):
     name = getattr(field, "name", "")
-    return [f for f in fields if f.kind == "radio" and getattr(f, "name", "") == name] if name else [field]
+    return [f for f in fields if f.kind == "radio" and getattr(f, "name", "") == name
+            and _record_key(f) == _record_key(field)] if name else [field]
 
 
-def _question(field, group):
-    return getattr(field, "group", "") if field.kind == "radio" else field.label
+def _question(field, group, record_context=None):
+    label = getattr(field, "group", "") if field.kind == "radio" else field.label
+    section, row = _record_key(field)
+    if not section:
+        return label
+    identity = (record_context or {}).get((section, row))
+    # A skipped/unidentified row is never filled from a generic answer.
+    return f"{SECTION_LABELS.get(section, section)} — {identity}: {label}" if identity and label.strip() else ""
 
 
 def _groups(schema):
@@ -47,7 +78,7 @@ def _eligible(field, group, question, counts):
     if field.kind not in _SUPPORTED or not question.strip() or counts[question.casefold().strip()] != 1:
         return False
     if field.kind == "radio":
-        if not getattr(field, "name", "") or any(getattr(f, "group", "") != question for f in group):
+        if not getattr(field, "name", "") or any(getattr(f, "group", "") != getattr(field, "group", "") for f in group):
             return False
     elif not _unique_control(field):
         return False
@@ -55,16 +86,16 @@ def _eligible(field, group, question, counts):
     return options is None or bool(options)
 
 
-def needs_human_input(schema, permitted, *, include_optional=True):
+def needs_human_input(schema, permitted, *, include_optional=True, record_context=None):
     """Required unknowns surface even when unsupported; optional only if askable."""
     groups = list(_groups(schema))
-    counts = Counter(_question(f, g).casefold().strip() for f, g in groups)
+    counts = Counter(_question(f, g, record_context).casefold().strip() for f, g in groups)
     for field, group in groups:
         if any(f.id in permitted for f in group):
             continue
         if any(f.required for f in group):
             return True
-        if include_optional and _eligible(field, group, _question(field, group), counts):
+        if include_optional and _eligible(field, group, _question(field, group, record_context), counts):
             return True
     return False
 
@@ -75,17 +106,17 @@ def question_answer(question, value):
 
 
 def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None, evidence_tools=None,
-                     observe=None, include_optional=False, confirmed_fields=None, on_answer=None):
+                     observe=None, include_optional=False, confirmed_fields=None, on_answer=None, record_context=None):
     """Ask for exact human answers; blank skips. Never infer or transmit values."""
     from job_application_agent.telemetry import increment_current
     result = dict(permitted)
     groups = list(_groups(schema))
-    counts = Counter(_question(f, g).casefold().strip() for f, g in groups)
+    counts = Counter(_question(f, g, record_context).casefold().strip() for f, g in groups)
     for field, group in groups:
         if ((not include_optional and not any(f.required for f in group))
                 or any(f.id in result for f in group)):
             continue
-        question = _question(field, group)
+        question = _question(field, group, record_context)
         if not _eligible(field, group, question, counts):
             if observe is not None:
                 for member in group:
@@ -97,11 +128,15 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
         ]
         if options is not None:
             question_context.append("Allowed answers: " + repr(options))
+        if field.kind in _FORMATS:
+            question_context.append("Required format: " + _FORMATS[field.kind])
         for line in question_context:
             show(line)
         choices = {}
         if evidence_tools is not None and len(question) <= 500:
-            suggestions = evidence_tools.call("search_semantic_evidence", {"query": question})
+            query = question + (f" (answer format: {_FORMATS[field.kind]})" if field.kind in _FORMATS else "")
+            suggestions = (evidence_tools.call("search_semantic_evidence", {"query": query})
+                           if len(query) <= 500 else {"resume": [], "answers": []})
             # The consent prompt consumes the dashboard's context. Restore the
             # question and allowed values for the subsequent local answer prompt.
             for line in question_context:
@@ -135,7 +170,7 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
                              + question_answer(question, draft["value"])
                              + "\nSources: " + ", ".join(draft["sources"]))
         prompt = ANSWER_ENTRY_WITH_SUGGESTIONS if choices else ANSWER_ENTRY
-        if choices.get("draft") and (options is None or choices["draft"] in options):
+        if choices.get("draft") and (options is None or choices["draft"] in options) and _value_supported(field, choices["draft"]):
             prompt = AnswerReviewPrompt(suggested_value=choices["draft"], confidence=confidence)
         value = ask(prompt).strip()
         source = "Entered by user"
@@ -150,7 +185,7 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
                     for member in group:
                         observe(member.id, "invalid")
                 continue
-        if not value or len(value) > 4000 or (options is not None and value not in options):
+        if not value or len(value) > 4000 or not _value_supported(field, value) or (options is not None and value not in options):
             increment_current("human_resolution", "invalid_answer_count" if value else "skipped_question_count")
             if observe is not None:
                 for member in group:
@@ -176,18 +211,18 @@ def resolve_required(schema, permitted, *, ask=input, show=print, confirmed=None
     return result
 
 
-def correction_targets(schema):
+def correction_targets(schema, *, record_context=None):
     """Eligible field/group targets for local, explicit corrections."""
     groups = list(_groups(schema))
-    counts = Counter(_question(f, g).casefold().strip() for f, g in groups)
-    return [(field, group, _question(field, group), _options(field, group))
-            for field, group in groups if _eligible(field, group, _question(field, group), counts)]
+    counts = Counter(_question(f, g, record_context).casefold().strip() for f, g in groups)
+    return [(field, group, _question(field, group, record_context), _options(field, group))
+            for field, group in groups if _eligible(field, group, _question(field, group, record_context), counts)]
 
 
 def correction_mapping(target, value):
     field, group, question, options = target
     if (not isinstance(value, str) or not value.strip() or len(value) > 4000
-            or (options is not None and value not in options)):
+            or not _value_supported(field, value) or (options is not None and value not in options)):
         raise ValueError("Enter a nonblank answer or an exact supported choice.")
     selected = next(f for f in group if f.label == value) if field.kind == "radio" else field
     action = {"select": "select", "aria_listbox": "aria_select", "checkbox": "check", "radio": "check"}.get(field.kind, "fill")
