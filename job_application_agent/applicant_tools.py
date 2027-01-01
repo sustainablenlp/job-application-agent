@@ -56,6 +56,22 @@ def read_resume(path: Path) -> str:
     return text + ("\n\nCONTACT LINKS:\n" + "\n".join(links) if links else "")
 
 
+def linkedin_profile_url(value: str) -> str | None:
+    """Return a validated personal profile URL, without tracking parameters."""
+    value = value.rstrip(".,;:!?)]")
+    if not value.startswith(("http://", "https://")):
+        value = "https://" + value
+    try:
+        url = urlsplit(value)
+        if (url.scheme in {"http", "https"} and url.hostname in {"linkedin.com", "www.linkedin.com"}
+                and not url.username and not url.password and url.port is None
+                and re.fullmatch(r"/in/[A-Za-z0-9_-]+/?", url.path)):
+            return f"https://{url.hostname}{url.path}"
+    except ValueError:
+        pass
+    return None
+
+
 def resume_candidates(text: str) -> dict:
     """Return evidence candidates, not verified applicant facts."""
     patterns = {
@@ -70,20 +86,15 @@ def resume_candidates(text: str) -> dict:
     urls = candidates["website_urls"] + re.findall(
         r"(?<![^\s(\[<:])(?:www\.)?linkedin\.com/in/[A-Za-z0-9_-]+/?(?=$|[\s.,;:!?()<>\]\?#])",
         text, flags=re.IGNORECASE)
+    profile_paths = set()
     for value in urls:
-        value = value.rstrip(".,;:!?)]")
-        if not value.startswith(("http://", "https://")):
-            value = "https://" + value
-        try:
-            url = urlsplit(value)
-            if (url.scheme in {"http", "https"} and url.hostname in {"linkedin.com", "www.linkedin.com"}
-                    and not url.username and not url.password and url.port is None
-                    and re.fullmatch(r"/in/[A-Za-z0-9_-]+/?", url.path)):
-                canonical = f"https://{url.hostname}{url.path}"
-                if canonical not in linkedin:
-                    linkedin.append(canonical)
-        except ValueError:
-            continue
+        if canonical := linkedin_profile_url(value):
+            # www/no-www and trailing slash variants denote the same profile;
+            # retain the first actual extracted URL instead of manufacturing one.
+            profile_path = urlsplit(canonical).path.rstrip("/")
+            if profile_path not in profile_paths:
+                profile_paths.add(profile_path)
+                linkedin.append(canonical)
     candidates["linkedin_url"] = linkedin
     candidates.update(section_candidates(text))
     return candidates

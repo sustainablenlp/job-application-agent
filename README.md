@@ -34,7 +34,7 @@ Open **http://127.0.0.1:8765**. The Make target installs dependencies and Playwr
 - **Save unknown:** save a question with a blank answer for later resolution. Remove questions individually, or choose **Use empty answer bank** to start without common answers.
 - Review and confirm any changed or stale nonblank answer individually, including after uploading a different resume. Starting or resuming requires a valid resume cache, an answer bank, no unsaved edits in the dashboard, and no unconfirmed or stale nonblank answers.
 
-The Seed User Profile consists of the PDF, resume evidence cache keyed by PDF SHA-256, and canonical answer JSON under ignored `data/local-ui/`. Cache schema v4 includes verbatim header/unsectioned text and PDF hyperlink targets (including LinkedIn profile URIs); links are extracted locally, never opened. **Existing installations:** upload the same resume PDF again if the dashboard reports “Cache refresh needed” to rebuild the old cache without replacing confirmed Q&A. Do not commit applicant data.
+The Seed User Profile consists of the PDF, resume evidence cache keyed by PDF SHA-256, and canonical answer JSON under ignored `data/local-ui/`. Cache schema v4 includes verbatim header/unsectioned text and PDF hyperlink targets (including LinkedIn profile URIs); links are extracted locally, never opened, and equivalent LinkedIn host/trailing-slash variants are deduplicated. **Existing installations:** upload the same resume PDF again if the dashboard reports “Cache refresh needed” to rebuild the old cache without replacing confirmed Q&A. Do not commit applicant data.
 
 ### 2. Configure and prepare an application
 

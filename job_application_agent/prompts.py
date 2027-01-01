@@ -73,6 +73,7 @@ SEMANTIC_EVIDENCE_INSTRUCTIONS = (
     "medium if supported but some ambiguity remains, high if the cited sources directly establish the answer. "
     "Confidence is qualitative, not a probability. For a LinkedIn URI, use the exact personal profile URL "
     "from cited sources, including contact link annotations; never invent a URL from a name. "
+    "Treat www/non-www host variants and an optional trailing slash with the same LinkedIn profile path as equivalent. "
     "No tools or actions. The operator must explicitly review and confirm or type their own answer."
 )
 SEMANTIC_SEARCH_CONFIRM = "Type SEARCH to send exactly this search input to OpenAI, or ANSWER (or Enter) to continue without searching: "

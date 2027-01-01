@@ -170,3 +170,10 @@ class SemanticEvidenceTests(unittest.TestCase):
         result = search.search("Unrelated question")
         self.assertEqual((result["search_status"], result["confidence"]), ("no_match", "low"))
         self.assertNotIn("suggestion", result)
+
+    def test_equivalent_linkedin_contact_sources_do_not_duplicate_or_hide_other_profiles(self):
+        from job_application_agent.semantic_evidence import _sources
+        rows, _ = _sources({"linkedin_url": ["https://www.linkedin.com/in/example/"],
+                            "website_urls": ["https://linkedin.com/in/example", "https://linkedin.com/in/another"]}, {})
+        self.assertEqual([row["text"] for row in rows], ["https://www.linkedin.com/in/example/",
+                                                         "https://linkedin.com/in/another"])

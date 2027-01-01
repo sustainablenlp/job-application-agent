@@ -139,3 +139,9 @@ class PublicToolsTests(unittest.TestCase):
             self.assertEqual(candidates["linkedin_url"], [url])
         self.assertEqual(api.extract_resume("LinkedIn: linkedin.com/in/example-profile.")["linkedin_url"],
                          ["https://linkedin.com/in/example-profile"])
+
+    def test_equivalent_linkedin_host_and_trailing_slash_variants_are_deduplicated(self):
+        result = api.extract_resume("https://www.linkedin.com/in/example/ https://linkedin.com/in/example")
+        self.assertEqual(result["linkedin_url"], ["https://www.linkedin.com/in/example/"])
+        result = api.extract_resume("https://www.linkedin.com/in/example https://linkedin.com/in/another")
+        self.assertEqual(len(result["linkedin_url"]), 2)

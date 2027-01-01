@@ -4,7 +4,9 @@ The operator sees the exact outgoing query and all eligible source texts, includ
 saved answers, before authorizing the managed turn.
 """
 import json
+from urllib.parse import urlsplit
 
+from job_application_agent.applicant_tools import linkedin_profile_url
 from job_application_agent.evidence_matching import resolve_answer
 from job_application_agent.managed import ManagedError, _run_turn, create_draft_payload
 from job_application_agent.prompts import SEMANTIC_EVIDENCE_INSTRUCTIONS, SEMANTIC_SEARCH_CONFIRM
@@ -31,13 +33,16 @@ def _sources(candidates, answers):
             by_id[ref] = {"section": section, "line_index": index, "text": line}
     # Structured contact candidates include link targets that may not occur in
     # visible text. Keep their values individually selectable, not whole lines.
+    linkedin_paths = {urlsplit(url).path.rstrip("/") for value in candidates.get("linkedin_url", [])
+                      if (url := linkedin_profile_url(value))}
     for key in ("email", "phone", "linkedin_url", "website_urls"):
         for index, value in enumerate(candidates.get(key, [])):
             if not value.strip() or len(value) > 1000:
                 continue
             # Avoid duplicating the same URL in the generic website list.
-            if key == "website_urls" and value in candidates.get("linkedin_url", []):
-                continue
+            if key == "website_urls" and (url := linkedin_profile_url(value)):
+                if urlsplit(url).path.rstrip("/") in linkedin_paths:
+                    continue
             ref = f"r{len(rows) + 1:03d}"
             rows.append({"id": ref, "kind": "resume", "section": key, "text": value})
             by_id[ref] = {"section": key, "line_index": index, "text": value}
