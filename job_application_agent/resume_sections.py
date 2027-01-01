@@ -14,9 +14,9 @@ HEADINGS = {
 
 
 def section_candidates(text):
-    """Return verbatim lines under recognized headings, preserving source order."""
+    """Return bounded verbatim lines, including header and unsectioned evidence."""
     result = {}
-    current = None
+    current = "unsectioned"
     for raw in text.splitlines():
         line = raw.strip()
         if not line:
@@ -26,10 +26,8 @@ def section_candidates(text):
             current = HEADINGS[heading]
             continue
         if len(line) <= 80 and line.isupper() and line.endswith(":"):
-            current = None
-            continue
-        if current:
-            lines = result.setdefault("section_" + current, [])
-            if len(lines) < 100 and len(line) <= 1000:
-                lines.append(line)
+            current = "unsectioned"
+        lines = result.setdefault("section_" + current, [])
+        if len(lines) < 100 and len(line) <= 1000:
+            lines.append(line)
     return result

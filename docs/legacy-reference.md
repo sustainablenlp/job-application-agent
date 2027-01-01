@@ -1,5 +1,7 @@
 # Historical implementation reference (through PR #30)
 
+Historical notes only: the public tool interface now uses [Pydantic execution contracts and managed function registration](architecture.md#typed-tool-contracts-and-managed-invocation). descriptions of optional or generic LangSmith telemetry below are superseded by [required LangSmith telemetry](architecture.md#10-required-langsmith-telemetry) and the [operation-specific observability schema v2](architecture.md#observability-schema-v2) in the current runtime. The historical commands and milestones below are preserved as reference, not current instructions.
+
 This is the previous README, retained for research commands and earlier implementation details. For the current interface and workflow, use the [README](../README.md) and [architecture](architecture.md); historical descriptions may no longer apply.
 
 # job-application-agent

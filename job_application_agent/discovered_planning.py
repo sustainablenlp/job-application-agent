@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from job_application_agent import prompts
+from job_application_agent.tool_contracts import PlanReferenceOutput
 from job_application_agent.discovery import FormSchema
 from job_application_agent.prompts import BASELINE, planner_instructions
 from job_application_agent.managed import (
@@ -19,7 +20,7 @@ KNOWN_LABELS = {
     "first_name": {"first name", "given name", "legal first name", "first name legal"},
     "last_name": {"last name", "family name", "surname", "legal last name", "last name legal"},
     "email": {"email", "email address", "e mail", "e mail address"},
-    "linkedin_url": {"linkedin", "linkedin url", "linkedin profile", "linkedin profile url"},
+    "linkedin_url": {"linkedin", "linkedin url", "linkedin profile", "linkedin profile url", "linkedin uri", "linkedin profile uri"},
     "experience": {"experience", "describe your experience"},
     "resume": {"resume", "résumé", "cv", "upload resume", "upload cv", "resume cv"},
 }
@@ -98,15 +99,11 @@ def parse_discovered_plan(text: str, schema: FormSchema, *, permitted: dict[str,
     mappings = allowed_mappings(schema) if permitted is None else permitted
     fields = {field.id: field for field in schema.fields}
     try:
-        raw = json.loads(text)
-        if type(raw) is not dict or set(raw) != {"actions"} or type(raw["actions"]) is not list:
-            raise ValueError
+        raw = PlanReferenceOutput.model_validate_json(text)
         seen: set[str] = set()
         actions = []
-        for item in raw["actions"]:
-            if type(item) is not dict or set(item) != {"field", "action", "profile_key"}:
-                raise ValueError
-            field, action, key = item["field"], item["action"], item["profile_key"]
+        for item in raw.actions:
+            field, action, key = item.field, item.action, item.profile_key
             if type(field) is not str or field not in fields or field in seen:
                 raise ValueError
             seen.add(field)

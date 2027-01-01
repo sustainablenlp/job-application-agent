@@ -44,3 +44,32 @@ jobs:
 
       - name: Test real GEPA engine with mocked managed calls
         run: make tests-gepa
+
+  postgres:
+    name: Local UI PostgreSQL integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: job_agent
+          POSTGRES_PASSWORD: test-password
+          POSTGRES_DB: job_agent_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U job_agent -d job_agent_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      JOB_AGENT_TEST_DATABASE_URL: postgresql://job_agent:test-password@127.0.0.1:55432/job_agent_test
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test PostgreSQL store contract
+        run: make tests-postgres

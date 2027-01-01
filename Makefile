@@ -24,7 +24,7 @@ export JOB_URL SESSION_ID OPENAI_AGENT_MODEL
 
 # Match the dedicated target's prerequisites for generic CLI dispatch.
 RUN_DEPENDENCY := resolve-requirements
-ifneq ($(filter demo-local inspect-local draft-local prepare-offline,$(firstword $(ARGS))),)
+ifneq ($(filter demo-local inspect-local draft-local prepare-offline ui,$(firstword $(ARGS))),)
 RUN_DEPENDENCY := install-browser
 endif
 ifeq ($(firstword $(ARGS)),evaluate)
@@ -34,9 +34,6 @@ endif
 endif
 ifeq ($(firstword $(ARGS)),optimize-prompts)
 RUN_DEPENDENCY := install-optimizer
-endif
-ifneq ($(filter session-status session-turns cleanup review-feedback tools,$(firstword $(ARGS))),)
-RUN_DEPENDENCY := venv
 endif
 
 run: $(RUN_DEPENDENCY)
@@ -68,13 +65,13 @@ inspect-authenticated: install-browser
 draft-authenticated: install-browser
 	"$(VENV_PYTHON)" -m job_application_agent draft-local --human-login $(ARGS)
 
-session-status: venv
+session-status: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent session-status
 
-session-turns: venv
+session-turns: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent session-turns
 
-cleanup: venv
+cleanup: resolve-requirements
 	"$(VENV_PYTHON)" -m job_application_agent cleanup
 
 serve-fixture: venv
@@ -113,3 +110,30 @@ install-optimizer: resolve-requirements
 tests-gepa: install-optimizer
 	"$(VENV_PYTHON)" -c 'import gepa'
 	"$(VENV_PYTHON)" -m unittest discover -s tests -p test_gepa_optimizer.py
+
+# Local single-user dashboard and optional PostgreSQL storage.
+.PHONY: ui install-ui-postgres tests-postgres
+ui: install-browser
+	"$(VENV_PYTHON)" -m job_application_agent ui $(ARGS)
+
+install-ui-postgres: resolve-requirements
+	"$(VENV_PYTHON)" -m pip install --disable-pip-version-check '.[postgres]'
+
+tests-postgres: install-ui-postgres
+	@test -n "$$JOB_AGENT_TEST_DATABASE_URL" || { echo "Set JOB_AGENT_TEST_DATABASE_URL to an isolated local test database"; exit 1; }
+	"$(VENV_PYTHON)" -m unittest discover -s tests -p test_ui_store.py
+
+# Required external telemetry smoke check, no OpenAI or browser required.
+.PHONY: telemetry-check
+telemetry-check: resolve-requirements
+	"$(VENV_PYTHON)" -m job_application_agent telemetry-check
+
+# Explicit synthetic managed API smoke check; requires both API keys, no browser.
+.PHONY: agents-check
+agents-check: resolve-requirements
+	"$(VENV_PYTHON)" -m job_application_agent agents-check $(ARGS)
+
+# Inspect Pydantic input/output contracts without credentials or a browser.
+.PHONY: tools
+tools: resolve-requirements
+	"$(VENV_PYTHON)" -m job_application_agent tools

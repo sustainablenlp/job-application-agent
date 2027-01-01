@@ -39,7 +39,7 @@ class MakefileTests(unittest.TestCase):
                 self.assertEqual(output.count("-m playwright install"), 1)
 
     def test_non_browser_targets_do_not_install_chromium(self):
-        for args in [["all"], ["tests"], ["evaluate"], ["run", "ARGS=evaluate"], ["inspect"], ["draft"], ["demo"], ["run", "ARGS=--help"]]:
+        for args in [["all"], ["tests"], ["agents-check"], ["evaluate"], ["run", "ARGS=evaluate"], ["inspect"], ["draft"], ["demo"], ["run", "ARGS=--help"]]:
             with self.subTest(args=args):
                 self.assertNotIn("-m playwright install", self.dry_run(*args))
 
@@ -60,8 +60,7 @@ class MakefileTests(unittest.TestCase):
 
     def test_standard_library_targets_need_only_venv(self):
         for args in [
-            ["venv"], ["serve-fixture"], ["session-status"], ["session-turns"], ["cleanup"],
-            ["run", "ARGS=session-status"], ["run", "ARGS=session-turns"], ["run", "ARGS=cleanup"], ["run", "ARGS=review-feedback feedback.json"],
+            ["venv"], ["serve-fixture"],
         ]:
             with self.subTest(args=args):
                 output = self.dry_run(*args)
@@ -72,11 +71,18 @@ class MakefileTests(unittest.TestCase):
     def test_package_targets_resolve_requirements_before_launch(self):
         for args, command in [
             (["tests"], "-m unittest discover -s tests"),
+            (["agents-check"], "-m job_application_agent agents-check"),
             (["inspect"], "-m job_application_agent inspect"),
             (["draft"], "-m job_application_agent draft"),
             (["demo"], "-m job_application_agent demo"),
             (["run", "ARGS=--help"], "-m job_application_agent --help"),
             (["install-browser"], "-m playwright install"),
+            (["tools"], "-m job_application_agent tools"),
+            (["run", "ARGS=tools"], "-m job_application_agent tools"),
+            (["session-status"], "-m job_application_agent session-status"),
+            (["session-turns"], "-m job_application_agent session-turns"),
+            (["cleanup"], "-m job_application_agent cleanup"),
+            (["run", "ARGS=review-feedback feedback.json"], "-m job_application_agent review-feedback"),
         ]:
             with self.subTest(args=args):
                 output = self.dry_run(*args)

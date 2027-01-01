@@ -25,3 +25,12 @@ class EvidenceToolTests(unittest.TestCase):
                            ("lookup_common_answer", {"question": 1})]:
             with self.assertRaises(ValueError):
                 self.tools.call(name, args)
+
+    def test_bad_semantic_result_rejected_without_answer_value(self):
+        from unittest.mock import Mock
+        tools = EvidenceTools({}, {}, semantic_search=Mock(search=Mock(return_value={
+            "resume": [], "answers": [], "unexpected": "PRIVATE_TOKEN"
+        })))
+        with self.assertRaisesRegex(ValueError, "Invalid tool result") as error:
+            tools.call("search_semantic_evidence", {"query": "question"})
+        self.assertNotIn("PRIVATE_TOKEN", str(error.exception))

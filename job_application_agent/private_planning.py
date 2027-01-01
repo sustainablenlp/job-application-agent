@@ -12,15 +12,23 @@ def _resolved(tools, question):
     return evidence["value"] if evidence else None
 
 
-def private_mappings(schema, candidates, answers):
+def private_mappings(schema, candidates, answers, *, semantic_first=False):
     tools = EvidenceTools(candidates, answers)
     adapter = select_adapter(getattr(schema, "url", ""))
+    # Only already-adjudicated exact Q&A may bypass semantic search. The
+    # curated alias resolver still guards against conflicting/null aliases.
+    def answer_for(question):
+        if semantic_first and lookup_answer(answers, question) is None:
+            return None
+        return _resolved(tools, question)
+
     result = {}
     resume_labels = KNOWN_LABELS["resume"] | adapter.resume_labels
     resume_fields = [field for field in schema.fields if not field.disabled and field.kind == "file"
-                     and _normalized(field.label) in resume_labels]
+                     and _normalized(field.label) in resume_labels and not getattr(field, "upload_mode", "")]
     for field in schema.fields:
-        if field.disabled or not field.locator:
+        if (field.disabled or not field.locator or getattr(field, "repeat_section", "")
+                or getattr(field, "upload_mode", "")):
             continue
         label = _normalized(field.label)
         if (len(resume_fields) == 1 and field == resume_fields[0]
@@ -34,14 +42,14 @@ def private_mappings(schema, candidates, answers):
             continue
         if field.kind == "radio":
             if field.group and field.name and field.label and field.locator.matches == 1:
-                answer = _resolved(tools, field.group)
+                answer = answer_for(field.group)
                 group = [f for f in schema.fields if f.kind == "radio" and f.name == field.name]
                 if (answer == field.label and all(f.group == field.group for f in group)
                         and sum(f.label == answer for f in group) == 1):
                     result[field.id] = Mapping("check", "configured_answer", "true")
             continue
         if field.kind in {"select", "aria_listbox"}:
-            answer = _resolved(tools, field.label)
+            answer = answer_for(field.label)
             if answer and not field.options_truncated:
                 matches = [o for o in field.options if o.label == answer]
                 if len(matches) == 1 and not matches[0].disabled:
@@ -49,9 +57,11 @@ def private_mappings(schema, candidates, answers):
             continue
         if field.kind not in {"text", "textarea", "email", "url", "tel"}:
             continue
-        answer = _resolved(tools, field.label)
+        answer = answer_for(field.label)
         if answer is not None and answer.strip():
             result[field.id] = Mapping("fill", "configured_answer", answer)
+            continue
+        if semantic_first:
             continue
         key = None
         if label in KNOWN_LABELS["email"] and field.kind in {"text", "email"}:

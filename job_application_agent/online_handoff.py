@@ -9,6 +9,7 @@ from job_application_agent.network_diagnostics import NetworkDiagnostics
 from job_application_agent.managed import ManagedError
 from job_application_agent.discovery import allowed_request, _manual_decision
 from job_application_agent.upload_receipt import UploadReceiptVerifier
+from job_application_agent.telemetry import record_current
 
 
 def validate_paths(paths):
@@ -77,8 +78,10 @@ def _restricted_online(context, page, host, paths, *, ask, show, upload_expectat
     show("Same-host GET/HEAD requests are also allowed. Endpoint rules cannot distinguish upload from submission within a shared API.")
     if upload_expectation is not None:
         show("Opt-in local receipt verification on the configured upload endpoint. Only a matching status, attachment ID and expected PDF SHA-256 count; no receipt values are reported.")
-    if not _manual_decision(prompts.TRANSMIT_PROMPT,
-                            "TRANSMIT", ask, show):
+    approved = _manual_decision(prompts.TRANSMIT_PROMPT, "TRANSMIT", ask, show)
+    record_current("navigation", online_authorized=approved,
+                   authorized_post_path_count=len(paths) if approved else 0)
+    if not approved:
         yield False
         return
     _check_tab(page, host)
@@ -115,10 +118,14 @@ def _wait_for_transition(page, *, ask, show):
 
     def read_decision():
         try:
-            decisions.put(_manual_decision(
-                prompts.TRANSITION_PROMPT,
-                "CONTINUE", ask, show,
-            ))
+            while True:
+                decision = ask(prompts.TRANSITION_PROMPT).strip().upper()
+                if decision in {"CONTINUE", "CHECK", "CANCEL"}:
+                    # Both acknowledgments permit isolated discovery, not a
+                    # claim that the server actually advanced the application.
+                    decisions.put(decision)
+                    return
+                show("Choose CONTINUE, CHECK or CANCEL.")
         except BaseException as exc:
             decisions.put(exc)
 
@@ -139,31 +146,109 @@ def _wait_for_transition(page, *, ask, show):
         else:
             if isinstance(decision, BaseException):
                 raise decision
-            return decision
+            record_current("navigation", transition_response=decision.lower(),
+                           transition_confirmed=decision == "CONTINUE")
+            return decision != "CANCEL"
     return False
 
 
-def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
-    """Human-only next-page navigation; return with networking isolated."""
+@contextmanager
+def native_http_window(context):
+    """Open native HTTP only within a separately authorized navigation phase."""
+    try:
+        # Remove only HTTP routing; WebSockets and service workers remain blocked.
+        context.unroute_all(behavior="wait")
+        context.set_offline(False)
+        yield
+    finally:
+        # Never continue to discovery if either restoration operation fails.
+        try:
+            context.set_offline(True)
+        finally:
+            context.route("**/*", lambda route: route.abort())
+
+
+def _normal_online_transition(context, page, host, *, ask, show, upload_expectation=None):
+    """Temporarily restore native browser HTTP networking for human navigation only."""
+    show("Normal browser HTTP(S) networking is broader than restricted online navigation: "
+         "all request methods, query strings, redirects and other origins may be accessed by the site. "
+         "Applicant information and attachments may be transmitted or autosaved immediately. "
+         "Existing WebSocket and service-worker blocking remains in effect.")
+    show("You alone control the application browser during this phase. Do not submit; return to "
+         f"the next fully loaded form on https://{host} before choosing Continue or Check. "
+         "The agent will not click, fill, upload, inspect or plan while networking is enabled.")
+    if upload_expectation is not None:
+        show("This mode does not verify upload receipts; the separately configured restricted handoff is unchanged.")
+    approved = _manual_decision(prompts.NORMAL_NETWORK_PROMPT, "CONNECT", ask, show)
+    record_current("navigation", online_authorized=approved, normal_network_authorized=approved)
+    if not approved:
+        return False
     _check_tab(page, host)
-    if not paths:
-        show("Navigate to the next application step manually in this tab. Networking remains disabled; server-backed transitions may not work. Do not submit.")
-        return _wait_for_transition(page, ask=ask, show=show)
-    with _restricted_online(context, page, host, paths, ask=ask, show=show,
-                            upload_expectation=upload_expectation) as authorized:
-        if not authorized:
-            return False
-        show("Navigate manually to the next application step in this tab. Do not submit. Wait for the new form to finish loading before CONTINUE.")
+    with native_http_window(context):
+        show("Normal HTTP(S) networking is now enabled. In your application browser, click Save and Continue "
+             "yourself, not Submit. Wait for the next form to finish loading, then choose Next page is visible. "
+             "If the page is unchanged or reports an error, choose Navigation failed / check page.")
         return _wait_for_transition(page, ask=ask, show=show)
 
 
-def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None):
+def manual_transition(context, page, host, paths, *, ask=input, show=print, upload_expectation=None,
+                      observed_posts=None, normal_network=False):
+    """Human-only next-page navigation; return with networking isolated.
+
+    During a manual attempt, optionally record bounded query-free same-host
+    POST path candidates not already in the selected allowlist. This is not
+    authorization. Never capture body/header/query values or persist paths.
+    """
+    if normal_network and paths:
+        raise ValueError("Normal browser networking cannot be combined with restricted POST paths.")
+    _check_tab(page, host)
+    if normal_network:
+        if observed_posts is not None:
+            observed_posts.clear()
+        return _normal_online_transition(context, page, host, ask=ask, show=show,
+                                         upload_expectation=upload_expectation)
+
+    def observe(request):
+        if len(observed_posts) >= 20 or request.method != "POST":
+            return
+        if not allowed_request("GET", request.url, host):
+            return
+        parts = urlsplit(request.url)
+        if parts.query or parts.fragment or not parts.path or len(parts.path) > 500 or parts.path in paths:
+            return
+        try:
+            validate_paths([parts.path])
+        except ValueError:
+            return
+        observed_posts.add(parts.path)
+
+    if observed_posts is not None:
+        observed_posts.clear()
+        page.on("request", observe)
+    try:
+        if not paths:
+            show("In the application browser, click Next or Save and Continue on the application form. Wait until the next page is fully visible before choosing Continue here. Networking is disabled; server-backed transitions may fail. If the form stays unchanged or reports a network error, choose CHECK to inspect it and offer recovery. Do not submit.")
+            return _wait_for_transition(page, ask=ask, show=show)
+        with _restricted_online(context, page, host, paths, ask=ask, show=show,
+                                upload_expectation=upload_expectation) as authorized:
+            if not authorized:
+                return False
+            show("Navigate manually to the next application step in this tab. Do not submit. Wait for the new form to finish loading before CONTINUE. If navigation fails or the form stays unchanged, choose CHECK to return offline and inspect it.")
+            return _wait_for_transition(page, ask=ask, show=show)
+    finally:
+        if observed_posts is not None:
+            page.remove_listener("request", observe)
+
+
+def manual_online(context, page, host, paths, *, ask=input, show=print, upload_expectation=None, cancelled=None):
     with _restricted_online(context, page, host, paths, ask=ask, show=show,
                             upload_expectation=upload_expectation) as authorized:
         if not authorized:
             return False
         show("Manual control only. Re-select the PDF if needed. Close the application tab when finished. Only an explicitly configured matching upload receipt can be reported; submission is not verified.")
         while not page.is_closed():
+            if cancelled is not None and cancelled():
+                return False
             try:
                 page.wait_for_timeout(250)
             except Exception:

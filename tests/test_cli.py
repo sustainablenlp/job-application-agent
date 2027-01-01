@@ -4,12 +4,21 @@ import os
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from job_application_agent.__main__ import main
 
 
 class CommandLineTests(unittest.TestCase):
+    def setUp(self):
+        # Live CLI dispatch tests use a fake synchronous LangSmith transport.
+        # Required-credential/failure behavior is tested separately.
+        self.telemetry_client = Mock()
+        patcher = patch("job_application_agent.telemetry._new_client",
+                        return_value=(self.telemetry_client, "synthetic-test"))
+        self.telemetry_factory = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_module_launches_and_prints_help(self) -> None:
         result = subprocess.run(
             [sys.executable, "-m", "job_application_agent"],
@@ -21,13 +30,16 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn("usage: job-application-agent", result.stdout)
 
     def test_demo_requires_confirmation_before_api(self) -> None:
-        result = subprocess.run(
-            [sys.executable, "-m", "job_application_agent", "demo",
-             "https://test.example.com/application.html"],
-            input="no\n", capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Demo cancelled", result.stdout)
+        with (
+            patch("sys.argv", ["agent", "demo", "https://test.example.com/application.html"]),
+            patch("builtins.input", return_value="no"),
+            patch("builtins.print") as show,
+            patch("job_application_agent.__main__.AgentsClient") as client,
+        ):
+            self.assertEqual(main(), 1)
+            client.assert_not_called()
+            show.assert_any_call("Demo cancelled.")
+            self.telemetry_client.create_run.assert_called_once()
 
     def test_model_default_and_override_precedence(self) -> None:
         url = "https://test.example.com/application.html"
@@ -55,6 +67,22 @@ class CommandLineTests(unittest.TestCase):
                     self.assertEqual(main(), 0)
                     operation.assert_called_once()
                     self.assertEqual(operation.call_args.args[2], expected)
+
+    def test_agents_check_uses_synthetic_evidence_and_required_trace(self):
+        with (
+            patch("sys.argv", ["agent", "agents-check", "--model", "model"]),
+            patch("job_application_agent.__main__.AgentsClient") as client,
+            patch("job_application_agent.tools.search_semantic_evidence",
+                  return_value={"resume": [{"id": "r001"}], "answers": []}) as search,
+            patch("builtins.print") as show,
+        ):
+            self.assertEqual(main(), 0)
+        self.telemetry_client.create_run.assert_called_once()
+        client.assert_called_once()
+        self.assertEqual(search.call_args.args[0], {"section_skills": ["Python"]})
+        self.assertEqual(search.call_args.kwargs["model"], "model")
+        self.assertEqual(search.call_args.kwargs["ask"]("synthetic"), "SEARCH")
+        show.assert_any_call("Agents API semantic search verified.")
 
     def test_semantic_evidence_cli_is_explicitly_managed(self):
         with (
@@ -97,7 +125,7 @@ class CommandLineTests(unittest.TestCase):
 
     def test_prepare_offline_page_limit_forwarded(self):
         args = ["agent", "prepare-offline", "https://example.com/application",
-                "--resume", "resume.pdf", "--answers", "answers.json", "--max-pages", "3"]
+                "--resume", "resume.pdf", "--answers", "answers.json", "--max-pages", "3", "--browser", "chrome"]
         with (
             patch("sys.argv", args),
             patch("job_application_agent.__main__.AgentsClient"),
@@ -105,6 +133,7 @@ class CommandLineTests(unittest.TestCase):
         ):
             self.assertEqual(main(), 0)
             self.assertEqual(prepare.call_args.kwargs["max_pages"], 3)
+            self.assertEqual(prepare.call_args.kwargs["browser"], "chrome")
 
     def test_invalid_page_limit_stops_before_client_creation(self):
         with (
@@ -138,6 +167,7 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(main(), 0)
             client.assert_not_called()
             self.assertIn('"gate_passed": true', show.call_args.args[0])
+            self.telemetry_factory.assert_not_called()
 
     def test_evaluation_gate_failure_has_nonzero_exit(self):
         with (
@@ -246,3 +276,15 @@ class CommandLineTests(unittest.TestCase):
         ):
             self.assertEqual(main(), 1)
             client.assert_not_called()
+
+    def test_application_cli_semantic_search_default_and_opt_out(self):
+        for flags, expected in [([], True), (["--no-semantic-search"], False), (["--semantic-search"], True)]:
+            with (
+                self.subTest(flags=flags),
+                patch("sys.argv", ["agent", "prepare-offline", "https://jobs.example.com/app",
+                    "--resume", "resume.pdf", "--answers", "answers.json", *flags]),
+                patch("job_application_agent.__main__.AgentsClient"),
+                patch("job_application_agent.tools.prepare_application", return_value=True) as prepare,
+            ):
+                self.assertEqual(main(), 0)
+                self.assertEqual(prepare.call_args.kwargs["semantic_search"], expected)

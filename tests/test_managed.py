@@ -2,6 +2,7 @@
 
 import base64
 import io
+from urllib.error import HTTPError
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,6 +36,33 @@ def approval(origin="https://jobs.example.com"):
 
 
 class ManagedTests(unittest.TestCase):
+    def test_model_catalog_paginates_and_sends_no_applicant_data(self):
+        client = AgentsClient("synthetic-key")
+        client._opener = Mock()
+        client._opener.open.side_effect = [
+            io.BytesIO(json.dumps({"data": [{"id": "gpt-6.3-astra"}, {"id": "gpt-6-luna"}],
+                                   "has_more": True, "last_id": "gpt-6-luna"}).encode()),
+            io.BytesIO(json.dumps({"data": [{"id": "gpt-6.2-sol"}, {"id": "gpt-6-luna"}],
+                                   "has_more": False}).encode()),
+        ]
+        self.assertEqual(client.list_models(), ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"])
+        first, second = [call.args[0] for call in client._opener.open.call_args_list]
+        self.assertTrue(first.full_url.startswith("https://api.openai.com/v1/models?"))
+        self.assertIn("after=gpt-6-luna", second.full_url)
+        self.assertEqual(first.get_method(), "GET")
+        self.assertEqual(first.get_header("Authorization"), "Bearer synthetic-key")
+        self.assertIsNone(first.data)
+        self.assertIsNone(second.data)
+
+    def test_model_catalog_invalid_response_and_cursor_fail_safely(self):
+        client = AgentsClient("synthetic-key")
+        client._opener = Mock()
+        for response in ({"data": [{"id": "<script>private"}]},
+                         {"data": [], "has_more": True, "last_id": ""}):
+            client._opener.open.return_value = io.BytesIO(json.dumps(response).encode())
+            with self.assertRaisesRegex(ManagedError, r"^OpenAI model catalog could not be loaded\.$"):
+                client.list_models()
+
     def test_url_validation(self):
         self.assertEqual(validate_url(URL), "jobs.example.com")
         for url in ["http://jobs.example.com", "https://user@jobs.example.com",
@@ -160,3 +188,51 @@ class ManagedTests(unittest.TestCase):
         self.assertEqual(request.full_url, "https://api.openai.com/v1/agents/sessions")
         self.assertEqual(request.get_header("Openai-beta"), "agents=v1")
         self.assertEqual(request.get_header("Authorization"), "Bearer test-key")
+
+
+class InitialInputTransportTests(unittest.TestCase):
+    def test_no_environment_request_has_initial_input_and_stream_and_no_duplicate_send(self):
+        from job_application_agent.managed import _run_turn
+        client = AgentsClient("test-key")
+        client._opener = Mock()
+        client._opener.open.side_effect = [
+            stream(event("agent.session.created", session={"id": "sess_test"}),
+                   event("agent.session.turn.output_text.done", text="answer"),
+                   event("agent.session.turn.completed", turn={"subagent_id": None})),
+            io.BytesIO(b'{"deleted":true}'),
+        ]
+        payload = {"agent": {"model": "model", "tools": []}, "environment": {"type": "none"}}
+        show = Mock()
+        self.assertEqual(_run_turn(client, payload, "synthetic initial input",
+                                   host=None, show=show, show_output=False), "answer")
+        start, delete = [call.args[0] for call in client._opener.open.call_args_list]
+        self.assertEqual(start.get_method(), "POST")
+        self.assertEqual(start.full_url, "https://api.openai.com/v1/agents/sessions")
+        self.assertEqual(start.get_header("Accept"), "text/event-stream")
+        data = json.loads(start.data)
+        self.assertEqual(data["input"], [{"role": "user", "content": [{"type": "input_text", "text": "synthetic initial input"}]}])
+        self.assertTrue(data["stream"])
+        self.assertNotIn("input", payload)
+        self.assertNotIn("stream", payload)
+        self.assertEqual(delete.get_method(), "DELETE")
+        self.assertTrue(delete.full_url.endswith("/sess_test"))
+        show.assert_called_once_with("Session ID: sess_test")
+
+    def test_http_400_is_sanitized_and_does_not_retry_creation(self):
+        from job_application_agent.managed import _run_turn
+        client = AgentsClient("private-api-key")
+        client._opener = Mock()
+        error = HTTPError("https://api.openai.com/v1/agents/sessions", 400, "secret",
+            {"x-request-id": "req_synthetic"}, io.BytesIO(json.dumps({"error": {
+                "message": "private applicant answer",
+                "code": "missing_required_parameter", "param": "input"
+            }}).encode()))
+        client._opener.open.side_effect = error
+        with self.assertRaisesRegex(ManagedError, r"HTTP 400 \(create session\)") as ctx:
+            _run_turn(client, {"environment": {"type": "none"}}, "private input", host=None, show=Mock())
+        self.assertIn("Request ID: req_synthetic", str(ctx.exception))
+        self.assertIn("Parameter: input", str(ctx.exception))
+        self.assertIn("Code: missing_required_parameter", str(ctx.exception))
+        for private in ("private applicant answer", "private input", "private-api-key"):
+            self.assertNotIn(private, str(ctx.exception))
+        client._opener.open.assert_called_once()

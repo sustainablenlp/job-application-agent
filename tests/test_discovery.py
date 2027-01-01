@@ -51,6 +51,20 @@ def finished(data):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_workday_repeat_metadata_is_part_of_snapshot(self):
+        page = Mock()
+        page.evaluate.return_value = {"auth": False, "captcha": False, "frames": 0, "truncated": False,
+            "fields": [{"kind": "file", "label": "Resume/CV", "group": "", "name": "", "required": False,
+                        "disabled": False, "locator": {"selector": "input#resume", "index": 0, "matches": 1},
+                        "options": [], "options_truncated": False, "upload_mode": "online",
+                        "attachment_listed": False}],
+            "repeat_sections": [{"key": "experience", "label": "Work Experience", "selector": "button#add",
+                                 "rows": [], "ambiguous": False}]}
+        schema = inspect_page(page, "https://tenant.wd1.myworkdayjobs.com/application")
+        self.assertEqual(len(getattr(schema, "repeat_sections", ())), 1)
+        self.assertEqual(schema.fields[0].upload_mode, "online")
+        self.assertNotEqual(schema.snapshot_id, replace(schema, repeat_sections=()).snapshot_id)
+
     def test_network_policy(self):
         self.assertTrue(allowed_request("GET", URL, "jobs.example.com"))
         self.assertTrue(allowed_request("HEAD", URL, "jobs.example.com"))
@@ -171,9 +185,13 @@ class DiscoveryTests(unittest.TestCase):
 
     @patch("job_application_agent.__main__.inspect_local")
     @patch("job_application_agent.__main__.AgentsClient")
-    def test_inspect_local_without_api_key(self, client, inspect):
+    def test_inspect_local_without_openai_api_key(self, client, inspect):
         from job_application_agent.__main__ import main
         inspect.return_value = schema()
-        with patch("sys.argv", ["agent", "inspect-local", URL]), patch("builtins.print"):
+        with (
+            patch("sys.argv", ["agent", "inspect-local", URL]),
+            patch("builtins.print"),
+            patch("job_application_agent.telemetry._new_client", return_value=(Mock(), "synthetic-test")),
+        ):
             self.assertEqual(main(), 0)
         client.assert_not_called()
